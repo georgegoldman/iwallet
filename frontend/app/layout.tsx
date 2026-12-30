@@ -16,9 +16,9 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   applicationName: 'iWallet',
-  title: 'iWallet | One Intelligent Wallet for Autonomous Finance',
+  title: 'iWallet — Hands-Free Finance From Naira to Stellar & Sui',
   description:
-    'One intelligent, non-custodial multi-chain smart wallet for autonomous finance, real-time market intelligence, and voice execution.',
+    'Move Naira or crypto hands-free while driving, riding, cooking, or bathing—schedule debts and payroll, and research tokens before you bet.',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
@@ -31,15 +31,15 @@ export const metadata: Metadata = {
     type: 'website',
     url: SITE_URL,
     siteName: 'iWallet',
-    title: 'iWallet — Speak. Send. Trade. Earn.',
+    title: 'iWallet — Your Hands Are Full. Your Money Shouldn’t Stop.',
     description:
-      'One smart wallet for sending money, splitting bills, best-price swaps, automated earning, and digital collectibles — all by voice or chat.',
+      'Talk to move Naira, Stellar, or Sui hands-free—schedule debt reminders & payroll, and run deep token research before placing bets.',
     images: [
       {
         url: '/og-image.png',
         width: 1200,
         height: 630,
-        alt: 'iWallet — Speak. Send. Trade. Money at the speed of thought.',
+        alt: 'iWallet — Hands-free finance from Naira to Stellar & Sui.',
       },
     ],
   },
@@ -47,9 +47,9 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     site: '@iwalletfi',
     creator: '@iwalletfi',
-    title: 'iWallet — Speak. Send. Trade.',
+    title: 'iWallet — Talk to Move Your Money Hands-Free.',
     description:
-      'One intelligent wallet for transfers, trading, and autonomous finance. Money at the speed of thought.',
+      'Built for busy life in Nigeria: voice transfers across ₦ NGN, Stellar & Sui, debt/payroll reminders, and deep token research.',
     images: ['/og-image.png'],
   },
   icons: {
@@ -71,15 +71,50 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
         />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var p=window.localStorage.getItem('iwallet:studio_theme:v1');if(p==='light'){window.localStorage.setItem('iwallet:studio_theme:v1','system');}var pref=p==='dark'?'dark':'system';var t=pref==='dark'?'dark':(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');var d=document.documentElement;d.dataset.theme=t;d.dataset.themePref=pref;d.style.colorScheme=t;var mc=document.querySelector('meta[name="theme-color"]');if(mc)mc.content=t==='dark'?'#0b0b0d':'#ffffff';var hasHash=window.location.hash.indexOf('id_token=')!==-1;var tabUser=window.sessionStorage.getItem('iwallet:active_user_id');var hasTabProf=Boolean(tabUser&&window.localStorage.getItem('iwallet:profile:'+tabUser));var profCount=0;for(var i=0;i<window.localStorage.length;i++){var k=window.localStorage.key(i);if(k&&k.indexOf('iwallet:profile:')===0)profCount++;}d.dataset.hasSession=(hasHash||hasTabProf||profCount===1)?'1':'0';}catch(_e){document.documentElement.dataset.theme='light';document.documentElement.dataset.themePref='system';document.documentElement.dataset.hasSession='0';}})();`,
+            __html: `(function(){try{var p=window.localStorage.getItem('iwallet:studio_theme:v1');if(p==='light'){window.localStorage.setItem('iwallet:studio_theme:v1','system');}var pref=p==='dark'?'dark':'system';var t=pref==='dark'?'dark':(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');var d=document.documentElement;d.dataset.theme=t;d.dataset.themePref=pref;d.style.colorScheme=t;var mc=document.querySelector('meta[name="theme-color"]');if(mc)mc.content=t==='dark'?'#0b0b0d':'#ffffff';var signedOut=window.sessionStorage.getItem('iwallet:signed_out')==='1';var hasHash=window.location.hash.indexOf('id_token=')!==-1;var tabUser=window.sessionStorage.getItem('iwallet:active_user_id');var hasTabProf=Boolean(tabUser&&window.localStorage.getItem('iwallet:profile:'+tabUser));var profCount=0;for(var i=0;i<window.localStorage.length;i++){var k=window.localStorage.key(i);if(k&&k.indexOf('iwallet:profile:')===0)profCount++;}d.dataset.hasSession=(!signedOut&&(hasHash||hasTabProf||profCount===1))?'1':'0';}catch(_e){document.documentElement.dataset.theme='light';document.documentElement.dataset.themePref='system';document.documentElement.dataset.hasSession='0';}})();`,
           }}
         />
         <style>{`
           :root {
+            /* Apple HIG System Typography (SF Pro on Apple devices, Inter fallback elsewhere) */
+            --iw-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
+            --iw-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
+
+            /* Apple Human Interface Guidelines (HIG) Semantic System Tokens — Light Mode */
+            --hig-bg: #ffffff;
+            --hig-bg-grouped: #f5f5f7;
+            --hig-surface: #ffffff;
+            --hig-surface-secondary: #f5f5f7;
+            --hig-glass-material: rgba(255, 255, 255, 0.78);
+            --hig-fill-secondary: rgba(118, 118, 128, 0.12);
+            --hig-fill-tertiary: rgba(118, 118, 128, 0.08);
+            --hig-label: #1d1d1f;
+            --hig-label-secondary: #6e6e73;
+            --hig-label-tertiary: #86868b;
+            --hig-separator: rgba(60, 60, 67, 0.12);
+            --hig-separator-opaque: #d2d2d7;
+            --hig-tint: #d42b00;
+            --hig-tint-soft: rgba(212, 43, 0, 0.1);
+            --hig-tint-border: rgba(212, 43, 0, 0.34);
+            --hig-green: #248a3d;
+            --hig-green-soft: rgba(36, 138, 61, 0.1);
+            --hig-green-border: rgba(36, 138, 61, 0.3);
+            --hig-orange: #b25000;
+            --hig-red: #d70015;
+            --hig-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+            --hig-shadow-md: 0 8px 28px rgba(0, 0, 0, 0.07), 0 1px 3px rgba(0, 0, 0, 0.04);
+            --hig-shadow-sheet: 0 16px 48px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
+            --hig-radius-sm: 10px;
+            --hig-radius-md: 14px;
+            --hig-radius-lg: 20px;
+            --hig-radius-xl: 24px;
+            --hig-radius-pill: 9999px;
+            --hig-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+
             /* Canonical iWallet Vermilion P-Scale derived from logo #fb3401 */
             --iw-p50: #ffefe9;
             --iw-p75: #ffd6c7;
@@ -107,57 +142,119 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --iw-brand-border: rgba(251, 52, 1, 0.3);
             --iw-brand-border-strong: rgba(251, 52, 1, 0.5);
             --iw-brand-glow: rgba(251, 52, 1, 0.22);
-            /* System-wide Kimi Light (default) tokens */
-            --iw-bg: #ffffff;
-            --iw-surface: #f9fafb;
-            --iw-surface-2: #f3f4f6;
-            --iw-surface-hover: #efeff3;
-            --iw-border: #e5e7eb;
-            --iw-border-strong: #d1d5db;
-            --iw-text: #111827;
-            --iw-text-secondary: #4b5563;
-            --iw-text-muted: #6b7280;
-            --iw-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-            --iw-canvas-wallpaper: #eae8e2;
-            --iw-glass-bg: rgba(255, 255, 255, 0.58);
-            --iw-glass-bg-strong: rgba(255, 255, 255, 0.72);
-            --iw-glass-border: rgba(255, 255, 255, 0.68);
-            --iw-glass-shadow: 0 10px 34px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
-            --iw-bubble-in-bg: rgba(255, 255, 255, 0.88);
-            --iw-bubble-out-bg: #fff2ec;
-            --iw-bubble-out-border: rgba(224, 109, 83, 0.18);
-            --iw-shimmer-base: rgba(15, 23, 42, 0.068);
-            --iw-shimmer-hi: rgba(255, 255, 255, 0.72);
-            --iw-shimmer-accent-base: rgba(255, 206, 189, 0.52);
-            --iw-shimmer-accent-hi: rgba(255, 230, 220, 0.88);
+            /* System-wide Apple HIG Light aliases */
+            --iw-bg: var(--hig-bg);
+            --iw-surface: var(--hig-surface-secondary);
+            --iw-surface-2: #ececef;
+            --iw-surface-hover: var(--hig-fill-tertiary);
+            --iw-border: var(--hig-separator);
+            --iw-border-strong: var(--hig-separator-opaque);
+            --iw-text: var(--hig-label);
+            --iw-text-secondary: var(--hig-label-secondary);
+            --iw-text-muted: var(--hig-label-tertiary);
+            --iw-shadow: var(--hig-shadow-md);
+            --iw-canvas-wallpaper: #f2f2f7;
+            --iw-glass-bg: var(--hig-glass-material);
+            --iw-glass-bg-strong: rgba(255, 255, 255, 0.86);
+            --iw-glass-border: var(--hig-separator);
+            --iw-glass-shadow: var(--hig-shadow-md);
+            --iw-bubble-in-bg: rgba(255, 255, 255, 0.94);
+            --iw-bubble-out-bg: var(--hig-surface-secondary);
+            --iw-bubble-out-border: var(--hig-separator);
+            --iw-shimmer-base: rgba(118, 118, 128, 0.10);
+            --iw-shimmer-hi: rgba(255, 255, 255, 0.80);
+            --iw-shimmer-accent-base: rgba(212, 43, 0, 0.12);
+            --iw-shimmer-accent-hi: rgba(212, 43, 0, 0.24);
           }
           html[data-theme="dark"] {
-            --iw-bg: #0b0b0d;
-            --iw-surface: #111114;
-            --iw-surface-2: #16161a;
-            --iw-surface-hover: rgba(255, 255, 255, 0.06);
-            --iw-border: rgba(255, 255, 255, 0.1);
-            --iw-border-strong: rgba(255, 255, 255, 0.18);
-            --iw-text: #f4f4f5;
-            --iw-text-secondary: #a1a1aa;
-            --iw-text-muted: #71717a;
-            --iw-shadow: 0 18px 46px rgba(0, 0, 0, 0.6);
-            --iw-canvas-wallpaper: #0b0b0d;
-            --iw-glass-bg: rgba(18, 18, 22, 0.58);
-            --iw-glass-bg-strong: rgba(20, 20, 25, 0.72);
-            --iw-glass-border: rgba(255, 255, 255, 0.12);
-            --iw-glass-shadow: 0 12px 38px rgba(0, 0, 0, 0.50), 0 1px 3px rgba(0, 0, 0, 0.28);
-            --iw-bubble-in-bg: rgba(22, 22, 26, 0.88);
-            --iw-bubble-out-bg: rgba(244, 152, 128, 0.14);
-            --iw-bubble-out-border: rgba(244, 152, 128, 0.24);
-            --iw-shimmer-base: rgba(255, 255, 255, 0.055);
-            --iw-shimmer-hi: rgba(255, 255, 255, 0.135);
-            --iw-shimmer-accent-base: rgba(244, 152, 128, 0.16);
-            --iw-shimmer-accent-hi: rgba(244, 152, 128, 0.30);
+            /* Refined Graphite Slate Dark Mode — Elevated Charcoal Depth (Zero Pitch-Black Void) */
+            --hig-bg: #12151c;
+            --hig-bg-grouped: #101319;
+            --hig-surface: #1a1e28;
+            --hig-surface-secondary: #222734;
+            --hig-glass-material: rgba(26, 30, 40, 0.82);
+            --hig-fill-secondary: rgba(148, 163, 184, 0.16);
+            --hig-fill-tertiary: rgba(148, 163, 184, 0.11);
+            --hig-label: #f3f5f9;
+            --hig-label-secondary: #a6aec0;
+            --hig-label-tertiary: #7d8699;
+            --hig-separator: rgba(255, 255, 255, 0.09);
+            --hig-separator-opaque: #2f3646;
+            --hig-tint: #fb3401;
+            --hig-tint-soft: rgba(251, 52, 1, 0.16);
+            --hig-tint-border: rgba(251, 52, 1, 0.44);
+            --hig-green: #34d399;
+            --hig-green-soft: rgba(52, 211, 153, 0.14);
+            --hig-green-border: rgba(52, 211, 153, 0.34);
+            --hig-orange: #fbbf24;
+            --hig-red: #f87171;
+            --hig-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+            --hig-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+            --hig-shadow-sheet: 0 24px 64px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+            --iw-bg: var(--hig-bg);
+            --iw-surface: var(--hig-surface);
+            --iw-surface-2: var(--hig-surface-secondary);
+            --iw-surface-hover: var(--hig-fill-tertiary);
+            --iw-border: var(--hig-separator);
+            --iw-border-strong: var(--hig-separator-opaque);
+            --iw-text: var(--hig-label);
+            --iw-text-secondary: var(--hig-label-secondary);
+            --iw-text-muted: var(--hig-label-tertiary);
+            --iw-shadow: var(--hig-shadow-md);
+            --iw-canvas-wallpaper: #12151c;
+            --iw-glass-bg: var(--hig-glass-material);
+            --iw-glass-bg-strong: rgba(26, 30, 40, 0.90);
+            --iw-glass-border: var(--hig-separator);
+            --iw-glass-shadow: var(--hig-shadow-md);
+            --iw-bubble-in-bg: rgba(28, 33, 44, 0.94);
+            --iw-bubble-out-bg: var(--hig-surface-secondary);
+            --iw-bubble-out-border: var(--hig-separator);
+            --iw-shimmer-base: rgba(148, 163, 184, 0.14);
+            --iw-shimmer-hi: rgba(255, 255, 255, 0.12);
+            --iw-shimmer-accent-base: rgba(251, 52, 1, 0.16);
+            --iw-shimmer-accent-hi: rgba(251, 52, 1, 0.30);
           }
           ::selection {
-            background: rgba(251, 52, 1, 0.22);
-            color: var(--iw-text);
+            background: rgba(212, 43, 0, 0.18);
+            color: var(--hig-label);
+          }
+          :where(a, button, select):focus-visible {
+            outline: 2px solid rgba(118, 118, 128, 0.38);
+            outline-offset: 2px;
+          }
+          :where(input, textarea):focus-visible {
+            outline: none;
+            box-shadow: none;
+          }
+          /* Apple HIG clean numeric inputs (never show jagged browser spinner arrows) */
+          input[type="number"] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+            font-variant-numeric: tabular-nums;
+          }
+          input[type="number"]::-webkit-outer-spin-button,
+          input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+          }
+          /* Apple HIG subtle tactile feedback & smooth font rendering platform-wide */
+          button:not(:disabled):active {
+            transform: scale(0.985);
+          }
+          ::-webkit-scrollbar {
+            width: 7px;
+            height: 7px;
+          }
+          ::-webkit-scrollbar-track {
+            background: transparent;
+          }
+          ::-webkit-scrollbar-thumb {
+            background: var(--hig-fill-secondary);
+            border-radius: 9999px;
+          }
+          ::-webkit-scrollbar-thumb:hover {
+            background: var(--hig-separator-opaque);
           }
           .iw-brand-link:hover {
             color: var(--iw-p200) !important;
@@ -173,7 +270,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           html {
             scroll-behavior: smooth;
           }
-          html[data-has-session="1"] .doc-home-root {
+          html[data-has-session="1"] .doc-home-root,
+          html[data-has-session="1"] .iws-home-gate {
             visibility: hidden;
           }
           @keyframes iwShimmerSweep {
@@ -249,6 +347,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             overflow-x: clip;
             overscroll-behavior-x: none;
             -webkit-tap-highlight-color: transparent;
+            font-family: var(--iw-font-sans);
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+          }
+          button, input, textarea, select {
+            font-family: inherit;
+          }
+          code, pre, kbd, samp {
+            font-family: var(--iw-font-mono);
           }
           .luma-center-scroll {
             scrollbar-width: thin;
@@ -592,7 +699,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }
         `}</style>
       </head>
-      <body style={{ margin: 0, background: 'var(--iw-bg)', color: 'var(--iw-text)', fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif', transition: 'background-color 0.2s ease, color 0.2s ease' }}>
+      <body style={{ margin: 0, background: 'var(--iw-bg)', color: 'var(--iw-text)', fontFamily: 'var(--iw-font-sans)', transition: 'background-color 0.2s ease, color 0.2s ease' }}>
         <Providers>{children}</Providers>
       </body>
     </html>

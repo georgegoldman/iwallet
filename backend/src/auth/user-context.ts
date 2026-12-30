@@ -25,7 +25,7 @@ export interface AuthUser {
   agentId?: string;
   agentName?: string;
   /** How the principal proved its identity */
-  method?: 'google' | 'apple' | 'agent-zk';
+  method?: 'google' | 'apple' | 'email' | 'agent-zk';
   /** Revocable backend session JTI when authenticated via JWT */
   sessionJti?: string;
   /** JWT expiration timestamp in epoch milliseconds */
@@ -50,7 +50,7 @@ export interface AgentExecutionContext<TMcp = unknown> {
 const storage = new AsyncLocalStorage<Readonly<AgentExecutionContext<any>>>();
 
 export class NotAuthenticatedError extends Error {
-  constructor(message = 'Authentication required: sign in with Google first.') {
+  constructor(message = 'Authentication required: please sign in first.') {
     super(message);
     this.name = 'NotAuthenticatedError';
   }

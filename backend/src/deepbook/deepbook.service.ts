@@ -31,7 +31,12 @@ import {
   withVaultMutationLock,
 } from '../iwallet_zk.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
-import { appendSuiPlatformFeeSplit } from '../fees/platform-fee.js';
+import {
+  appendSuiPlatformFeeSplit,
+  estimateAssetNotionalUsdSync,
+  isUsdStableAssetSymbol,
+  resolveAssetNotionalUsd,
+} from '../fees/platform-fee.js';
 import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 
 export const DEEPBOOK_TESTNET_PACKAGE_ID = testnetPackageIds.DEEPBOOK_PACKAGE_ID;
@@ -834,6 +839,7 @@ export interface DeepBookSwapFragmentParams {
   withdrawnCoin: ReturnType<Transaction['moveCall']>[number];
   balanceManagerId?: string;
   safeBidBaseQty?: number;
+  notionalUsd?: number | null;
   /**
    * When true (default), all swap output and remainder coins are returned directly to `identityId`.
    * When false (e.g. an atomic PTB feeding a downstream in-tx DeepBook limit order), the swap output
@@ -863,10 +869,19 @@ export function appendDeepBookSwapFragment(
   if (quote.executionMode === 'DIRECT_SWAP') {
     const dbExec = createDeepBookClient();
     const inputMeta = route.direction === 'BASE_TO_QUOTE' ? route.baseMeta : route.quoteMeta;
+    const outputMeta = route.direction === 'BASE_TO_QUOTE' ? route.quoteMeta : route.baseMeta;
     const grossRaw = BigInt(Math.max(0, Math.round(quote.inputAmount * inputMeta.scalar)));
+    const resolvedNotionalUsd =
+      params.notionalUsd ??
+      (isUsdStableAssetSymbol(inputMeta.symbol)
+        ? quote.inputAmount
+        : isUsdStableAssetSymbol(outputMeta.symbol) && quote.estimatedOutput > 0
+          ? quote.estimatedOutput
+          : estimateAssetNotionalUsdSync(inputMeta.symbol, quote.inputAmount));
     const dbFeeSplit = appendSuiPlatformFeeSplit(tx, {
       coin: withdrawnCoin,
       grossRaw,
+      notionalUsd: resolvedNotionalUsd,
       fallbackTreasuryAddress: gasStationAddress,
       assetSymbol: inputMeta.symbol,
       decimals: Math.round(Math.log10(inputMeta.scalar || 1e9)),
@@ -1259,6 +1274,14 @@ export async function prepareOrExecuteDeepBookSwap(params: {
         });
 
     const identityId = zkRes.identityId;
+    const deepBookNotionalUsd = isUsdStableAssetSymbol(route.fromMeta.symbol)
+      ? quote.inputAmount
+      : isUsdStableAssetSymbol(route.toMeta.symbol) && quote.estimatedOutput > 0
+        ? quote.estimatedOutput
+        : await resolveAssetNotionalUsd({
+            symbol: route.fromMeta.symbol,
+            amount: quote.inputAmount,
+          });
 
     appendDeepBookSwapFragment(tx, {
       identityId,
@@ -1267,6 +1290,7 @@ export async function prepareOrExecuteDeepBookSwap(params: {
       withdrawnCoin: zkRes.withdrawnCoin,
       balanceManagerId,
       safeBidBaseQty,
+      notionalUsd: deepBookNotionalUsd,
       returnProceedsToVault: true,
     });
 

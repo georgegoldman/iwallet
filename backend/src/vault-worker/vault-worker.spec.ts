@@ -22,6 +22,11 @@ import {
   type VaultSystemEvent,
 } from './vault-event-listener.service.js';
 import { VaultEventsGateway } from './vault-events.gateway.js';
+import {
+  registerVaultAutoStageTriggerHook,
+  resetAutoStageTriggerStateForTest,
+  triggerAutoStageVaultIncoming,
+} from './auto-stage-bus.js';
 
 const ALICE_VAULT = '0x' + 'a1'.repeat(32);
 const BOB_VAULT = '0x' + 'b2'.repeat(32);
@@ -593,5 +598,66 @@ describe('Vault Bag Event Listener, Staging Worker & /ws/vault-events Gateway', 
     assert.equal(aliceAlert.alert.source, 'solana_bg_cron');
     assert.equal(aliceAlert.alert.deliveries.wsClients, 2);
     assert.equal(bobAlert.alert.title, 'iWallet Solana Spike Alert: JUP +11.20% (24h)');
+  });
+
+  it('routes triggerAutoStageVaultIncoming to registered hook, ignores non-Sui addresses, and supports follow-up re-check', async () => {
+    resetAutoStageTriggerStateForTest();
+    const calls: Array<{ id: string; reason: string; agentName: string | null | undefined }> = [];
+    const unregister = registerVaultAutoStageTriggerHook((id, reason, opts) => {
+      calls.push({ id, reason, agentName: opts?.agentName });
+    });
+    cleanups.push(() => {
+      unregister();
+      resetAutoStageTriggerStateForTest();
+    });
+
+    // Non-Sui (Stellar G...) and empty addresses must be ignored cleanly
+    assert.equal(
+      triggerAutoStageVaultIncoming('GBUO4RL4RTGRFSUDUMRFMC75EWYCRTX5OE3PBIXJVDCZULOXQ2TKDR4Z', 'stellar_ignore'),
+      false
+    );
+    assert.equal(triggerAutoStageVaultIncoming('', 'empty_ignore'), false);
+    assert.equal(calls.length, 0);
+
+    // Valid Sui vault triggers immediately + schedules follow-up re-check
+    const ok = triggerAutoStageVaultIncoming(ALICE_VAULT, 'linq_naira_onramp_settled', {
+      agentName: 'alice_bot',
+      followUpDelayMs: 35,
+    });
+    assert.equal(ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.id, ALICE_VAULT);
+    assert.equal(calls[0]!.reason, 'linq_naira_onramp_settled');
+    assert.equal(calls[0]!.agentName, 'alice_bot');
+
+    await new Promise((r) => setTimeout(r, 65));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.reason, 'linq_naira_onramp_settled:followup');
+  });
+
+  it('coalesces concurrent fallback auto-stage triggers and respects cooldown', async () => {
+    resetAutoStageTriggerStateForTest();
+    cleanups.push(() => resetAutoStageTriggerStateForTest());
+
+    let runCount = 0;
+    const stageFn = async () => {
+      runCount += 1;
+      await new Promise((r) => setTimeout(r, 25));
+    };
+
+    // Fire 3 triggers back-to-back while the first is in flight:
+    // #1 starts immediately, #2/#3 coalesce into a single pending retry
+    assert.equal(triggerAutoStageVaultIncoming(BOB_VAULT, 'portfolio_read', { stageFn, cooldownMs: 5_000 }), true);
+    assert.equal(triggerAutoStageVaultIncoming(BOB_VAULT, 'portfolio_read', { stageFn, cooldownMs: 5_000 }), true);
+    assert.equal(triggerAutoStageVaultIncoming(BOB_VAULT, 'portfolio_read', { stageFn, cooldownMs: 5_000 }), true);
+    assert.equal(runCount, 1);
+
+    // Wait for first run + coalesced retry (400ms timer + 25ms run)
+    await new Promise((r) => setTimeout(r, 520));
+    assert.equal(runCount, 2);
+
+    // Immediately after completion, cooldown prevents redundant RPC calls
+    assert.equal(triggerAutoStageVaultIncoming(BOB_VAULT, 'portfolio_read', { stageFn, cooldownMs: 5_000 }), false);
+    assert.equal(runCount, 2);
   });
 });

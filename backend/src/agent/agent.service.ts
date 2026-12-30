@@ -21,10 +21,12 @@ import {
 import { formatToolProgressLabel } from '../orchestrator/briefing.js';
 import {
   describePendingZkIntentConversational,
+  isInternalOrInfraError,
   isSuccessfulToolJsonResult,
   sanitizeUserFacingReply,
   unwrapUserActionableToolError,
 } from './user-error-sanitizer.js';
+import { MCP_TOOLS_BY_NAME } from '../mcp/tools/index.js';
 import {
   assertExecutionContextParity,
   createExecutionContext,
@@ -103,6 +105,7 @@ import {
   classifyTurnDomains,
   EXPLICIT_IMAGE_URL_RE,
   EXPLICIT_NFT_STYLE_RE,
+  groundCrossChainIntent,
   groundEntitiesFromMemory,
   isDirectWalletBalanceQuery,
   isPureLiveBalanceFastPathEligible,
@@ -117,11 +120,16 @@ import {
   shouldRecallMemoryForTurn,
   SKIP_NFT_ART_PICKER_RE,
   tryDeterministicToolReply,
+  type BoundChainRails,
+  type GroundedCrossChainIntent,
   type OpenNftArtStudioFastPathParams,
   type PureDeepBookReadFastPath,
   type PureSuiPriceFastPathParams,
   type TurnDomain,
 } from './context-engine.js';
+import { lookupCrossChainBindingForUser } from '../cross-chain/cross-chain-directory.js';
+import { resolveBoundStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
+import { resolveBoundSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import {
   OutOfScopeToolError,
   assertToolAllowed,
@@ -168,6 +176,8 @@ function createOpenAIClient(): OpenAI {
       : undefined;
   return new OpenAI({
     apiKey: apiKey || 'missing-openai-key',
+    maxRetries: 3,
+    timeout: 90_000,
     ...(baseURL ? { baseURL } : {}),
   });
 }
@@ -972,6 +982,21 @@ export interface AgentTurnResult {
   historyPanel?: Record<string, any> | null;
   selectedHistoryRow?: number | null;
   sharedMemoryMeta?: SharedMemoryLineageSummary;
+  orchestration?: {
+    taskId: string;
+    complexity: string;
+    complexityScore: number;
+    executionStrategy: string;
+    stages: Array<{
+      step: number;
+      specialist: string;
+      capability: string;
+      rail: string;
+      kind: string;
+      purpose: string;
+    }>;
+    subtasksCount: number;
+  };
 }
 
 const BALANCE_MUTATING_TOOLS = new Set([
@@ -1464,6 +1489,30 @@ export class AgentService {
     }
   }
 
+  async hasActivePendingConfirmation(ctx: AgentExecutionContext): Promise<boolean> {
+    const pending = await this.readScopedPendingConfirmation(ctx).catch(() => null);
+    return Boolean(pending && (pending.domain || pending.targetAddress));
+  }
+
+  async recordOrchestratedChatTurn(params: {
+    ctx: AgentExecutionContext;
+    userText: string;
+    agentText: string;
+    steps?: ToolExecutionStep[];
+    receipts?: ExecutionReceipt[];
+    charts?: ChatChartSpec[];
+    nftArtStudio?: NftArtStudioPayload | null;
+    a2uiSurfaces?: A2UISurfaceEnvelope[];
+    pendingZkIntentId?: string;
+    persistence?: 'server' | 'client-owned';
+    turnId?: string;
+  }): Promise<void> {
+    await this.persistChatTurnAndBroadcast({
+      ...params,
+      source: 'chat',
+    });
+  }
+
   private async readScopedPendingConfirmation(
     ctx: AgentExecutionContext
   ): Promise<PendingConfirmationState | null> {
@@ -1524,12 +1573,37 @@ export class AgentService {
       domains.has('transfer') ||
       domains.has('bulk_transfer') ||
       domains.has('history') ||
-      domains.has('launchpad_curve');
+      domains.has('launchpad_curve') ||
+      domains.has('near_intents') ||
+      domains.has('stellar_rail') ||
+      domains.has('solana_rail');
+
+    const needsRailTopology =
+      domains.has('transfer') ||
+      domains.has('near_intents') ||
+      domains.has('stellar_rail') ||
+      domains.has('solana_rail');
 
     const initialLookupAddr = connectedUserAddr || ctx.vaultId || undefined;
     const initialLookupGmail = connectedGmail || undefined;
+    const railKeys = [
+      ctx.user.gmail,
+      ctx.user.address,
+      ctx.user.agentId,
+      ctx.user.sub,
+      ctx.vaultId,
+    ];
+    const ramStellarOwner = needsRailTopology ? resolveBoundStellarOwnerForUser(railKeys) : null;
+    const ramSolanaOwner = needsRailTopology ? resolveBoundSolanaOwnerForUser(railKeys) : null;
 
-    const [userIWallet, latestToken, voiceIdentity, userVoicePersona] = await Promise.all([
+    const [
+      userIWallet,
+      latestToken,
+      voiceIdentity,
+      userVoicePersona,
+      d1StellarBinding,
+      d1SolanaBinding,
+    ] = await Promise.all([
       needsVaultContext
         ? findIWalletAgentStrict(connectedUserAddr || ctx.vaultId || connectedGmail, undefined, {
             requireSpendCredentials: false,
@@ -1545,6 +1619,12 @@ export class AgentService {
           }))
         : Promise.resolve({ callName: '', pronunciation: '' }),
       getUserVoicePersonaFromDb(initialLookupAddr, initialLookupGmail),
+      needsRailTopology && !ramStellarOwner && !isTestRunnerProcess()
+        ? lookupCrossChainBindingForUser({ chain: 'stellar', keys: railKeys }).catch(() => null)
+        : Promise.resolve(null),
+      needsRailTopology && !ramSolanaOwner && !isTestRunnerProcess()
+        ? lookupCrossChainBindingForUser({ chain: 'solana', keys: railKeys }).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const custodyMode = userIWallet ? getAgentCustodyMode(userIWallet) : 'user-machine';
@@ -1553,6 +1633,17 @@ export class AgentService {
     const agentCallName = voiceIdentity.callName || labelFromSuins || '';
     const agentPronunciation = voiceIdentity.pronunciation || agentCallName;
     const groundedAliases = groundEntitiesFromMemory(userInput, recalledFacts);
+    const boundRails: BoundChainRails | null = needsRailTopology
+      ? {
+          sui: Boolean(userIWallet?.identity_id || ctx.vaultId),
+          stellar: Boolean(ramStellarOwner || d1StellarBinding?.owner_address),
+          solana: Boolean(ramSolanaOwner || d1SolanaBinding?.owner_address),
+        }
+      : null;
+    const groundedCrossChainIntent =
+      domains.has('near_intents') || domains.has('transfer') || domains.has('stellar_rail')
+        ? groundCrossChainIntent(userInput, { groundedAliases, boundRails })
+        : null;
 
     return assembleAgentContextPacket({
       agentCallName,
@@ -1572,6 +1663,8 @@ export class AgentService {
       selectedNftArtwork: params.selectedNftArtwork,
       activeBulkPayoutDraft: params.activeBulkPayoutDraft,
       sharedMemory: params.sharedMemory,
+      boundRails,
+      groundedCrossChainIntent,
     });
   }
 
@@ -1615,6 +1708,13 @@ export class AgentService {
       // If a later retry of the same tool succeeded in this turn, don't overwrite the valid answer!
       if (unwrapped.isInternal && succeededTools.has(s.tool)) continue;
 
+      const toolDef = MCP_TOOLS_BY_NAME.get(s.tool);
+      const isReadOnlyLookup = Boolean(toolDef && (toolDef.risk === 'R' || toolDef.readOnly));
+      const hasRecoveredCleanReply =
+        isReadOnlyLookup &&
+        (succeededTools.size > 0 ||
+          (reply.trim().length > 40 && !isInternalOrInfraError(null, reply)));
+
       if (unwrapped.blockedUnregisteredSubdomain) {
         blockedUnregisteredSubdomain = true;
       }
@@ -1637,7 +1737,7 @@ export class AgentService {
           metadata: { tool: s.tool },
         });
       }
-      if (unwrapped.reply) {
+      if (unwrapped.reply && !hasRecoveredCleanReply) {
         reply = unwrapped.reply;
       }
       if (
@@ -1893,9 +1993,11 @@ export class AgentService {
       pendingStellarZkIntent &&
       receipts.length === 0 &&
       /\b(?:sent|transferred|completed|confirmed|done|went\s+through|settled)\b/i.test(reply) &&
-      !/prove\s*&\s*send|on\s+screen|ready\s+to\s+send/i.test(reply)
+      !/prove\s*&\s*send|on\s+screen|ready\s+to\s+send|sending\s+/i.test(reply)
     ) {
-      reply = `Ready to send ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} on Stellar ${pendingStellarZkIntent.network} to ${pendingStellarZkIntent.shortRecipient} with 0 gas — tap "Prove & Send (0 Gas)" on screen to generate your BN254 Groth16 proof locally.`;
+      reply = pendingStellarZkIntent.autoExecute
+        ? `Sending ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} to ${pendingStellarZkIntent.recipientHandle || pendingStellarZkIntent.shortRecipient} now…`
+        : `External Stellar transfer of ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} to ${pendingStellarZkIntent.shortRecipient} requires confirmation — tap "Prove & Send (0 Gas)" on screen.`;
     }
 
     if (
@@ -1910,10 +2012,22 @@ export class AgentService {
     if (
       pendingNearIntentsSwap &&
       receipts.length === 0 &&
-      /\b(?:swapped|settled|completed|confirmed|done|went\s+through)\b/i.test(reply) &&
-      !/authorize|confirm|on\s+screen|ready/i.test(reply)
+      /\b(?:swapped|settled|completed|confirmed|done|went\s+through|sent)\b/i.test(reply) &&
+      !/authorize|confirm|on\s+screen|ready|sending\s+|swapping\s+|bridging\s+/i.test(reply)
     ) {
-      reply = `Cross-chain NEAR Intents swap ready: ${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} (${String(pendingNearIntentsSwap.originChain || '').toUpperCase()}) -> ~${pendingNearIntentsSwap.amountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol} (${String(pendingNearIntentsSwap.destinationChain || '').toUpperCase()}) — tap the swap confirmation button on screen to authorize and fund it.`;
+      const postStellar = pendingNearIntentsSwap.postBridgeStellarSend;
+      const postSui = pendingNearIntentsSwap.postBridgeSuiSend;
+      reply = pendingNearIntentsSwap.autoExecute
+        ? postStellar
+          ? `Sending ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientHandle || postStellar.finalRecipientDisplay} now — bridging from your Sui ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
+          : postSui
+            ? `Sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientDisplay} now — bridging from your Stellar ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
+            : `Swapping ${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} to ${pendingNearIntentsSwap.destinationSymbol} via NEAR Intents now…`
+        : postStellar
+          ? `External Stellar transfer of ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientDisplay} requires Passkey approval — tap Authorize on screen.`
+          : postSui
+            ? `External Sui transfer of ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientDisplay} requires confirmation — tap Sign & Bridge + Send on screen.`
+            : `External cross-chain swap (${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} -> ~${pendingNearIntentsSwap.amountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol}) requires approval — tap Authorize on screen.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -3780,7 +3894,8 @@ export class AgentService {
       let initialReply =
         tryDeterministicToolReply(steps, userInput) ||
         (isError
-          ? rawText.replace(/^Error[^:]*:\s*/i, '').trim() || 'I ran into an issue with that transfer.'
+          ? rawText.replace(/^(?:Error[^:]*|[a-z][a-z0-9_]*\s+failed):\s*/i, '').trim() ||
+            'I ran into an issue with that transfer.'
           : 'Transfer request processed.');
       if (!initialReply) {
         initialReply = 'Transfer request processed.';
@@ -3809,6 +3924,112 @@ export class AgentService {
             Array.isArray(finalized.pendingZkIntents) && finalized.pendingZkIntents[0]?.intentId
               ? String(finalized.pendingZkIntents[0].intentId)
               : undefined,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return finalized;
+    });
+  }
+
+  /**
+   * Zero-LLM deterministic cross-chain NEAR Intents executor for exact grounded intents
+   * (e.g. "send SUI equivalent to 1 XLM to @test", "send 0.5 SUI from my XLM to @test",
+   * "swap 5 XLM to SUI", "quote 2 XLM to SUI").
+   * Eliminates LLM direction inversion and Sui-zero-balance refusals structurally.
+   */
+  async executeNearIntentsFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    intent: GroundedCrossChainIntent,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal' | 'cancelWindow'
+    >
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const signal = options?.signal;
+    const assertNotAborted = () => {
+      if (signal?.aborted) {
+        throw new TurnCancelledError('Cross-chain operation cancelled by user');
+      }
+    };
+    assertNotAborted();
+
+    const toolName =
+      intent.action === 'quote_swap' ? 'near_intents_quote_swap' : 'near_intents_prepare_swap';
+    const toolArgs: Record<string, any> = {
+      originAsset: intent.originAsset,
+      ...(intent.originChain ? { originChain: intent.originChain } : {}),
+      destinationAsset: intent.destinationAsset,
+      ...(intent.destinationChain ? { destinationChain: intent.destinationChain } : {}),
+      amount: intent.amount,
+      ...(intent.swapType ? { swapType: intent.swapType } : {}),
+      ...(intent.recipient ? { recipient: intent.recipient } : {}),
+    };
+
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet',
+        options?.sharedMemory?.versionTag
+      );
+
+      assertNotAborted();
+      emit('tool', 'running', formatToolProgressLabel(toolName, toolArgs));
+
+      const steps: ToolExecutionStep[] = [];
+      let rawText = '';
+      let isError = false;
+      await this.runWithScopedMcp(ctx, async (mcpClient) => {
+        const res = await mcpClient.callTool(toolName, toolArgs);
+        rawText = res.rawText;
+        isError = res.isError;
+        steps.push({
+          tool: toolName,
+          args: toolArgs,
+          result: rawText,
+        });
+      });
+
+      emit(
+        `tool:${toolName}:1:0`,
+        isError ? 'error' : 'done',
+        isError ? 'Issue preparing cross-chain route' : 'Cross-chain route ready'
+      );
+
+      let initialReply =
+        tryDeterministicToolReply(steps, userInput) ||
+        (isError
+          ? rawText.replace(/^(?:Error[^:]*|[a-z][a-z0-9_]*\s+failed):\s*/i, '').trim() ||
+            'I ran into an issue preparing that cross-chain route.'
+          : 'Cross-chain route prepared.');
+      if (!initialReply) {
+        initialReply = 'Cross-chain route prepared.';
+      }
+
+      const finalized = await this.finalizeTurnResponse({
+        ctx,
+        userInput,
+        steps,
+        initialReply,
+        useSystemTts: Boolean(options?.useSystemTts),
+        sharedMemory: options?.sharedMemory,
+        onMemoryAdvance: options?.onMemoryAdvance,
+      });
+
+      if (options?.persistence !== 'client-owned') {
+        await this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: finalized.reply,
+          steps: finalized.steps,
+          receipts: finalized.receipts,
+          charts: finalized.charts,
+          nftArtStudio: finalized.nftArtStudio,
           source: 'chat',
           persistence: options?.persistence,
           turnId: options?.turnId,
@@ -3934,6 +4155,34 @@ export class AgentService {
           turnId: options?.turnId,
           signal,
           parsed: pureDeepBook,
+        });
+      }
+
+      // Deterministic zero-LLM cross-chain NEAR Intents fast-path for exact grounded intents
+      // (e.g. "send SUI equivalent to 1 XLM to @test", "send 0.5 SUI from my XLM to @test",
+      // "swap 5 XLM to SUI") — eliminates direction inversion & zero-balance refusals.
+      const exactCrossChain =
+        !options?.specialist || options.specialist.agentId === 'wallet'
+          ? groundCrossChainIntent(userInput)
+          : null;
+      if (
+        exactCrossChain &&
+        exactCrossChain.confidence === 'exact' &&
+        (exactCrossChain.action === 'prepare_swap' || exactCrossChain.action === 'quote_swap') &&
+        exactCrossChain.originAsset &&
+        exactCrossChain.destinationAsset &&
+        typeof exactCrossChain.amount === 'number' &&
+        exactCrossChain.amount > 0
+      ) {
+        return this.executeNearIntentsFast(ctx, userInput, exactCrossChain, {
+          useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
+          onProgress: options?.onProgress,
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+          signal,
+          cancelWindow: options?.cancelWindow,
         });
       }
     }
@@ -4266,6 +4515,31 @@ export class AgentService {
             tool_choice: {
               type: 'function',
               function: { name: 'solana_execute_atomic_ptb' },
+            },
+          },
+          openAiReqOpts
+        );
+        msg = response.choices[0]?.message;
+      } else if (
+        domains.has('near_intents') &&
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        scopedTools.length === 1 &&
+        scopedTools[0]?.type === 'function' &&
+        (scopedTools[0].function.name === 'near_intents_prepare_swap' ||
+          scopedTools[0].function.name === 'near_intents_quote_swap') &&
+        groundCrossChainIntent(userInput) !== null
+      ) {
+        // Cross-chain execution integrity guard: never let an inferred cross-chain intent
+        // turn into a hallucinated refusal without calling the mounted NEAR Intents tool.
+        assertNotAborted();
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages,
+            tools: scopedTools,
+            tool_choice: {
+              type: 'function',
+              function: { name: scopedTools[0].function.name },
             },
           },
           openAiReqOpts

@@ -1,5 +1,6 @@
 pub mod avatar_rig;
 pub mod bridge;
+pub mod horizon_field;
 
 const MAX_VERTICES: usize = 16384;
 

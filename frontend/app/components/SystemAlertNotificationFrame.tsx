@@ -100,7 +100,7 @@ export default function SystemAlertNotificationFrame({
       aria-label="Live notifications"
       style={{
         position: 'fixed',
-        top: isMobile ? 56 : 62,
+        bottom: isMobile ? 76 : 20,
         right: isMobile ? 12 : rightOffsetPx,
         width: isMobile ? 'min(290px, calc(100vw - 24px))' : 276,
         zIndex: 99988,
@@ -112,7 +112,7 @@ export default function SystemAlertNotificationFrame({
     >
       <style>{`
         @keyframes iw-toast-enter {
-          0% { opacity: 0; transform: translate3d(16px, -4px, 0) scale(0.96); }
+          0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.96); }
           100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
         }
         @keyframes iw-toast-progress {
@@ -173,29 +173,21 @@ export default function SystemAlertNotificationFrame({
               animation: isFading ? 'none' : 'iw-toast-enter 200ms cubic-bezier(0.16, 1, 0.3, 1)',
               opacity: isFading ? 0 : 1,
               transform: isFading
-                ? 'translate3d(18px, -4px, 0) scale(0.95)'
+                ? 'translate3d(0, 10px, 0) scale(0.96)'
                 : 'translate3d(0, 0, 0) scale(1)',
               transition: `opacity ${FADE_DURATION_MS}ms ease, transform ${FADE_DURATION_MS}ms ease`,
               willChange: 'opacity, transform',
-              background: theme.isDark
-                ? 'rgba(18, 19, 25, 0.92)'
-                : 'rgba(255, 255, 255, 0.95)',
+              background: 'var(--hig-glass-material)',
               border: `1px solid ${
                 isSpike || isTreasury
-                  ? theme.isDark
-                    ? 'rgba(251, 52, 1, 0.36)'
-                    : 'rgba(251, 52, 1, 0.24)'
-                  : theme.isDark
-                    ? 'rgba(255, 255, 255, 0.12)'
-                    : 'rgba(15, 23, 42, 0.10)'
+                  ? 'var(--hig-tint-border)'
+                  : 'var(--hig-separator)'
               }`,
-              borderRadius: 12,
+              borderRadius: 14,
               padding: '8px 10px',
-              boxShadow: theme.isDark
-                ? '0 10px 28px rgba(0, 0, 0, 0.48)'
-                : '0 8px 24px rgba(15, 23, 42, 0.10)',
-              backdropFilter: 'blur(14px)',
-              WebkitBackdropFilter: 'blur(14px)',
+              boxShadow: 'var(--hig-shadow-md)',
+              backdropFilter: 'blur(20px) saturate(165%)',
+              WebkitBackdropFilter: 'blur(20px) saturate(165%)',
               display: 'flex',
               alignItems: 'center',
               gap: 8,

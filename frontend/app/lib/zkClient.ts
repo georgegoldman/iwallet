@@ -485,16 +485,60 @@ function idbPut(db: IDBDatabase, store: string, key: string, value: unknown): Pr
   });
 }
 
+function idbAddIfAbsent(
+  db: IDBDatabase,
+  store: string,
+  key: string,
+  value: unknown
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    const req = tx.objectStore(store).add(value, key);
+    let inserted = true;
+    req.onerror = (ev) => {
+      if (req.error?.name === 'ConstraintError') {
+        inserted = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    tx.oncomplete = () => resolve(inserted);
+    tx.onabort = () => {
+      if (!inserted) resolve(false);
+      else reject(tx.error || new Error('IndexedDB transaction aborted'));
+    };
+    tx.onerror = () => {
+      if (!inserted) resolve(false);
+      else reject(tx.error || new Error('IndexedDB add failed'));
+    };
+  });
+}
+
+let inFlightDeviceAesKeyPromise: Promise<CryptoKey> | null = null;
+
 async function getOrCreateDeviceAesKey(db: IDBDatabase): Promise<CryptoKey> {
   const existing = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
   if (existing) return existing;
-  const key = await window.crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 },
-    false, // non-extractable hardware/origin-bound CryptoKey
-    ['encrypt', 'decrypt']
-  );
-  await idbPut(db, STORE_KEYS, DEVICE_KEY_ID, key);
-  return key;
+  if (!inFlightDeviceAesKeyPromise) {
+    inFlightDeviceAesKeyPromise = (async () => {
+      const recheck = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+      if (recheck) return recheck;
+      const key = await window.crypto.subtle.generateKey(
+        { name: 'AES-GCM', length: 256 },
+        false, // non-extractable hardware/origin-bound CryptoKey
+        ['encrypt', 'decrypt']
+      );
+      const inserted = await idbAddIfAbsent(db, STORE_KEYS, DEVICE_KEY_ID, key);
+      if (!inserted) {
+        const winner = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+        if (winner) return winner;
+      }
+      return key;
+    })().finally(() => {
+      inFlightDeviceAesKeyPromise = null;
+    });
+  }
+  return inFlightDeviceAesKeyPromise;
 }
 
 interface StoredEncryptedRecord {

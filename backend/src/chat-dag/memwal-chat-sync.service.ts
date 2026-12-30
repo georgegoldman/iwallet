@@ -12,6 +12,7 @@ import {
   submitUserSponsoredTransaction,
 } from '../gas-station/gas-station.service.js';
 import { sb } from '../supabase.js';
+import { isEphemeralWatcherMemoryEntry } from '../shared/alert-delivery.engine.js';
 import {
   getUserRecordByAddressOrEmail,
   saveUserRecordToDb,
@@ -2100,9 +2101,11 @@ export class MemWalChatSyncService {
       userGmail: params.userGmail,
     });
 
-    const memoryFacts = Array.isArray(params.memoryPayload?.facts) ? params.memoryPayload!.facts : [];
+    const memoryFacts = Array.isArray(params.memoryPayload?.facts)
+      ? params.memoryPayload!.facts.filter((f) => !isEphemeralWatcherMemoryEntry(f))
+      : [];
     const memorySemantic = Array.isArray(params.memoryPayload?.semanticMemories)
-      ? params.memoryPayload!.semanticMemories
+      ? params.memoryPayload!.semanticMemories.filter((m) => !isEphemeralWatcherMemoryEntry(m))
       : [];
     const memoryItemCount = memoryFacts.length + memorySemantic.length;
 

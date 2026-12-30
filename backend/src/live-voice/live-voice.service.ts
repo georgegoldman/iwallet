@@ -93,6 +93,17 @@ import {
   type OrchestratorPushNotification,
 } from '../orchestrator/orchestrator.service.js';
 import { runWithServerConfirmedTransfer } from '../mcp/tools/transfer-coin.tool.js';
+import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
+import {
+  bindStellarDeviceOwnerForUser,
+  bindStellarOwnerForUser,
+} from '../stellar/stellar-vault.service.js';
+import {
+  bindSolanaVaultForAuthenticatedUser,
+  bindStellarVaultForAuthenticatedUser,
+  lookupCrossChainBindingForUser,
+} from '../cross-chain/cross-chain-directory.js';
+import { isValidStellarAccountId, isValidStellarContractId } from '../utils/constants.js';
 import type { UserDecisionKind } from '../orchestrator/types.js';
 
 export { getConfiguredGeminiApiKey, inspectGeminiEnvVars, stripPrematureCompletionClaims };
@@ -243,15 +254,32 @@ export function buildLiveVoiceStatusPayload(params: {
 }
 
 /**
- * Strips non-Latin script ASR hallucinations (Arabic, Cyrillic, Devanagari, CJK, Hangul, etc.)
- * and ASR non-speech markers (`<noise>`, `<silence>`, `[inaudible]`, etc.)
- * while preserving natural inter-word spacing on English transcript chunks.
+ * Strips Gemini Live native-audio leaked affective/emotion metadata tags
+ * (e.g. `emotion_user calm`, `emotion_model disappointment`, or concatenated
+ * `emotion_user calmemotion_model disappointment`) from transcript text.
+ */
+export function stripAffectiveEmotionMetadata(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(
+      /(?:^|(?<=[\s\[])|(?<=[a-z]))emotion_(?:user|model)\s*[:=]?\s*[a-z_-]+?(?=emotion_(?:user|model)|[\s\].,!?;:]|$)/gi,
+      ' '
+    )
+    .replace(/(?:^|(?<=[\s\[])|(?<=[a-z]))emotion_(?:user|model)\b\s*[:=]?/gi, ' ')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
+/**
+ * Strips non-Latin script ASR hallucinations (Arabic, Cyrillic, Devanagari, CJK, Hangul, etc.),
+ * Gemini Live affective emotion metadata tags, and ASR non-speech markers (`<noise>`, `<silence>`,
+ * `[inaudible]`, etc.) while preserving natural inter-word spacing on English transcript chunks.
  */
 export function sanitizeEnglishTranscript(raw: string): string {
   if (!raw) return '';
   const hadLeadingSpace = /^\s/.test(raw);
   const hadTrailingSpace = /\s$/.test(raw);
-  const withoutNoiseMarkers = raw.replace(
+  const withoutEmotionTags = stripAffectiveEmotionMetadata(raw);
+  const withoutNoiseMarkers = withoutEmotionTags.replace(
     /[<\[]\s*(?:noise|silence|laughter|laugh|music|cough|applause|inaudible|unintelligible|sigh|snort|breath|breathing|background[_\s-]*noise|crosstalk)\s*[>\]]/gi,
     ' '
   );
@@ -354,16 +382,35 @@ const STALLED_PROCESSING_PROMISE_RE =
 const STALLED_UI_OPEN_PROMISE_RE =
   /\b(?:i(?:'m|\s+am)\s+(?:now\s+)?(?:opening|reopening|calling|launching|showing|displaying|pulling\s+up|bringing\s+up|loading)\b[^.?!]{0,110}\b(?:nft|collection|chooser|studio|marketplace|launchpad|picker|screen|card|display|panel|interface|browser|chart|history|it)\b|(?:opening|reopening|calling|launching|pulling\s+up)\s+(?:the\s+|your\s+)?(?:interactive\s+)?(?:nft|collection\s+chooser|mint(?:ing)?\s+studio|art\s+studio|marketplace|launchpad|picture\s+picker|browser)\b|i(?:'m|\s+am)\s+(?:now\s+)?(?:checking|performing|setting\s+up|auditing|scanning|scouting|running|executing|preparing)\b[^.?!]{0,110}\b(?:price|swap|quote|trade|token|sol|solana|jup|bonk|wif|sui|pool|vault|treasury|audit|guard)\b|(?:have\s+been|has\s+been|are\s+now|is\s+now)\s+(?:presented|shown|displayed|ready)\s+on\s+(?:your\s+)?(?:screen|ui)\b|please\s+confirm\s+on\s+the\s+(?:ui|screen)\b)/i;
 
+const SPOKEN_DIGIT_WORDS: Record<string, string> = {
+  zero: '0',
+  one: '1',
+  two: '2',
+  three: '3',
+  four: '4',
+  five: '5',
+  six: '6',
+  seven: '7',
+  eight: '8',
+  nine: '9',
+  ten: '10',
+};
+
 /**
- * Repairs Gemini Live ASR sub-word space fragmentation in finance/Solana utterances
- * (e.g. "Che ck pri ce for swa pping one sou l to J P with 8 bad quote." ->
- *  "check price for swapping 1 SOL to JUP with 8% bad quote.") so voice and text
- * route identically through `classifyTurnDomains` and `solana-coingecko` MCP tools.
+ * Repairs Gemini Live ASR sub-word space fragmentation and spoken tickers/handles in
+ * multi-chain finance utterances (e.g. "I want to send one X L M to test two." ->
+ * "I want to send 1 XLM to test2.", "send 1xlm to @test2" -> "send 1 XLM to @test2",
+ * "Che ck pri ce for swa pping one sou l to J P with 8 bad quote." ->
+ * "check price for swapping 1 SOL to JUP with 8% bad quote.") so voice and text
+ * route identically through `classifyTurnDomains` and multi-chain specialists.
  */
 export function normalizeVoiceAsrTranscript(raw?: string | null): string {
   const s = String(raw || '').trim();
   if (!s) return '';
   let out = s
+    .replace(/\bse\s+nd\b/gi, 'send')
+    .replace(/\bequi\s*vale\s*nt\b/gi, 'equivalent')
+    .replace(/\bwha\s+tever\b/gi, 'whatever')
     .replace(/\bche\s+ck\b/gi, 'check')
     .replace(/\bpri\s+ce\b/gi, 'price')
     .replace(/\bsani\s+ty\b/gi, 'sanity')
@@ -383,12 +430,31 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bcoin\s+gecko\b/gi, 'CoinGecko')
     .replace(/\bmega\s+filter\b/gi, 'megafilter')
     .replace(/\bsol\s+ana\b/gi, 'Solana')
-    .replace(/\b(?:sle\s*eve|su\s+i|s\s+u\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
-    .replace(/\b(?:one)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '1 ')
-    .replace(/\b(?:two)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '2 ')
-    .replace(/\b(?:three)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '3 ')
-    .replace(/\b(?:five)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '5 ')
-    .replace(/\b(?:ten)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '10 ')
+    .replace(/\bste\s+llar\b/gi, 'Stellar')
+    .replace(/\b(?:x\s+l\s+m|ex\s+el\s+em|x\s+lm|xl\s+m)\b/gi, 'XLM')
+    .replace(/\bu\s+s\s+d\s+c\b/gi, 'USDC')
+    .replace(/\bu\s+s\s+d\s+t\b/gi, 'USDT')
+    .replace(/\bs\s+u\s+i\b/gi, 'SUI')
+    .replace(/\bs\s+o\s+l\b/gi, 'SOL')
+    .replace(/\bb\s+t\s+c\b/gi, 'BTC')
+    .replace(/\be\s+t\s+h\b/gi, 'ETH')
+    .replace(/\b(?:sle\s*eve|su\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
+    // Split compact `<amount><ticker>` tokens like "1xlm" -> "1 XLM", "2.5sui" -> "2.5 SUI"
+    .replace(
+      /\b(\d+(?:\.\d+)?)(xlm|sui|sol|usdc|usdt|btc|eth|jup|bonk|wif|deep|wal)\b/gi,
+      (_m, amt: string, sym: string) => `${amt} ${sym.toUpperCase()}`
+    )
+    // Spoken decimals before crypto symbols ("one point five XLM" -> "1.5 XLM")
+    .replace(
+      /\b(zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:point|dot)\s+(zero|one|two|three|four|five|six|seven|eight|nine)\s+(?=sou\s*ls?\b|sols?\b|sui\b|xlm\b|lumens?\b|usdc\b|usdt\b|jup\b|btc\b|eth\b|deep\b|wal\b)/gi,
+      (_m, whole: string, frac: string) =>
+        `${SPOKEN_DIGIT_WORDS[whole.toLowerCase()] ?? whole}.${SPOKEN_DIGIT_WORDS[frac.toLowerCase()] ?? frac} `
+    )
+    // Spoken integer words before crypto symbols ("one XLM" -> "1 XLM")
+    .replace(
+      /\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?=sou\s*ls?\b|sols?\b|sui\b|xlm\b|lumens?\b|usdc\b|usdt\b|jup\b|btc\b|eth\b|deep\b|wal\b)/gi,
+      (_m, word: string) => `${SPOKEN_DIGIT_WORDS[word.toLowerCase()] ?? word} `
+    )
     .replace(/\bsou\s+ls?\b/gi, 'SOL')
     .replace(/\bso\s+ls?\b/gi, 'SOL')
     .replace(/\bju\s+p\b/gi, 'JUP')
@@ -396,6 +462,25 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bbo\s+nk\b/gi, 'BONK')
     .replace(/\bbun\s+k\b/gi, 'BONK')
     .replace(/\bwi\s+f\b/gi, 'WIF');
+
+  // Normalize spoken numbered platform handles in transfer utterances ("to test two" -> "to test2")
+  if (/\b(?:send|transfer|pay|tip|wire)\b/i.test(out)) {
+    out = out.replace(
+      /\b(to|for)\s+(@?[a-z][a-z0-9_-]{1,24})\s+(zero|one|two|three|four|five|six|seven|eight|nine)\b(?=\s*(?:[.,!?]|$|on\s+|via\s+|using\s+|from\s+|with\s+))/gi,
+      (_m, prep: string, handle: string, digitWord: string) => {
+        const lowerHandle = handle.toLowerCase();
+        // Never collapse English prepositions/articles/amounts ("to my one", "to the two")
+        if (
+          /^(?:my|the|our|your|his|her|their|this|that|a|an|wallet|vault|account|address|stellar|sui|solana)$/.test(
+            lowerHandle
+          )
+        ) {
+          return _m;
+        }
+        return `${prep} ${handle}${SPOKEN_DIGIT_WORDS[digitWord.toLowerCase()] ?? digitWord}`;
+      }
+    );
+  }
 
   // Normalize "J P" / "juice" -> "JUP", "soul(s)" -> "SOL", "bunk" -> "BONK", and ASR % splits in Solana/swap context
   if (/\b(?:sol|solana|swap|swapping|price|sanity|quote|audit|coingecko|rug|pool|jup|bonk|wif|jitosol|devnet|vault|due\s*diligence|memo)\b/i.test(out)) {
@@ -505,7 +590,7 @@ export function isUnverifiedBalanceVoiceTurn(
 }
 
 const EXPLICIT_LIVE_ACTION_REQUEST_RE =
-  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|perpetuals?|prediction\s+markets?|polymarket|bets?|betting|wagers?|odds|funding\s+rates?|breaking\s+news|headlines?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|spread\s+tolerance|max\s+(?:price\s+)?deviation|solana\s+(?:vault|treasury|pools?|balance)|watch\s*list|watchers?|monitoring\s+list|alerts?)\b|\b(?:polymarket|prediction\s+markets?|on[- ]?chain\s+bets?|best\s+bets?|top\s+bets?|place\s+(?:a\s+)?bet|bet\s+\$?\d+|open\s+(?:a\s+)?(?:\d+x\s+)?(?:long|short)\s+(?:perp|position)|funding\s*rates?|kelly\s+(?:stake|sizing)|breaking\s+(?:crypto\s+)?(?:news|headlines?))\b|\b(?:show|render|draw|plot|graph|display|build|make|create|generate|open|visuali[sz]e)\b[^.?!]{0,55}\b(?:charts?|diagrams?|visuali[sz]ations?|candlesticks?|candles?|ohlcv?|graphs?|plots?|pie\s*chart|donut|doughnut|rose\s*chart|bar\s*chart|histogram|waterfall|scatter|bubble|beeswarm|radar|spider|boxplot|box\s*plot|heatmap|heat\s*map|calendar\s*(?:heatmap|activity)|treemap|tree\s*map|sunburst|tree\s*diagram|sankey|chord|funnel|gauge|meter|pictorial|theme\s*river|streamgraph|matrix|breakdown|allocation)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|jup|bonk|wif|popcat|jitosol|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|bitcoin|eth|ethereum|xrp|bnb|doge|global\s+crypto|dominance|tokens?|polymarket|bets?|odds|perps?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44})\b|\b(?:coingecko\s+mcp|btc\s+dominance|global\s+(?:crypto|market)\s*(?:cap|dominance)?|trending\s+coins?)\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread)|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|token[- ]?2022|my\s+(?:solana|sol)\s+(?:balance|vault|limit)|watch\s*list|watchers?|squads|rebalance\s+proposal)\b|\b(?:stop|pause|resume|disable|enable|turn\s+off|turn\s+on)\s+(?:all\s+)?(?:background\s+)?(?:watchers?|watching|monitoring)\b|\b(?:remove|delete|drop|take|unwatch|add|put)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off|to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|jup|bonk|wif|jitosol|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use|tighten|loosen)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona|spread\s+tolerance|price\s*guard|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b)/i;
+  /(?:\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|nuban|linq|nigerian\s+bank|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank)\b|\b(?:deposit|fund|top\s*up|withdraw|cash\s*out|send)\b[^.?!]{0,45}\b(?:naira|ngn|₦|bank\s+account|my\s+bank|nuban)\b|\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|perpetuals?|prediction\s+markets?|polymarket|bets?|betting|wagers?|odds|funding\s+rates?|breaking\s+news|headlines?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|spread\s+tolerance|max\s+(?:price\s+)?deviation|solana\s+(?:vault|treasury|pools?|balance)|stellar\s+(?:vault|balance|history|alerts?|pools?)|xlm\s+(?:vault|balance|price|market)|near\s*intents?|watch\s*list|watchers?|monitoring\s+list|alerts?)\b|\b(?:polymarket|prediction\s+markets?|on[- ]?chain\s+bets?|best\s+bets?|top\s+bets?|place\s+(?:a\s+)?bet|bet\s+\$?\d+|open\s+(?:a\s+)?(?:\d+x\s+)?(?:long|short)\s+(?:perp|position)|funding\s*rates?|kelly\s+(?:stake|sizing)|breaking\s+(?:crypto\s+)?(?:news|headlines?))\b|\b(?:show|render|draw|plot|graph|display|build|make|create|generate|open|visuali[sz]e)\b[^.?!]{0,55}\b(?:charts?|diagrams?|visuali[sz]ations?|candlesticks?|candles?|ohlcv?|graphs?|plots?|pie\s*chart|donut|doughnut|rose\s*chart|bar\s*chart|histogram|waterfall|scatter|bubble|beeswarm|radar|spider|boxplot|box\s*plot|heatmap|heat\s*map|calendar\s*(?:heatmap|activity)|treemap|tree\s*map|sunburst|tree\s*diagram|sankey|chord|funnel|gauge|meter|pictorial|theme\s*river|streamgraph|matrix|breakdown|allocation)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|stellar|xlm|lumens?|soroban|jup|bonk|wif|popcat|jitosol|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|bitcoin|eth|ethereum|xrp|bnb|doge|global\s+crypto|dominance|tokens?|polymarket|bets?|odds|perps?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44}|[GC][A-Z2-7]{55})\b|\b(?:coingecko\s+mcp|btc\s+dominance|global\s+(?:crypto|market)\s*(?:cap|dominance)?|trending\s+coins?|near\s*intents?|1\s*click|cross[- ]?chain\s+(?:swap|bridge|transfer))\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread)|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|token[- ]?2022|my\s+(?:solana|sol|stellar|xlm)\s+(?:balance|vault|limit)|watch\s*list|watchers?|squads|rebalance\s+proposal)\b|\b(?:stop|pause|resume|disable|enable|turn\s+off|turn\s+on)\s+(?:all\s+)?(?:background\s+)?(?:watchers?|watching|monitoring)\b|\b(?:remove|delete|drop|take|unwatch|add|put)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off|to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|bridge|bridging|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|xlm|lumens?|stellar|jup|bonk|wif|jitosol|usdc|dbusdc|deep|wal|eth|btc|near|\$[a-z]{2,10})|xlm|lumens?|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|[GC][A-Z2-7]{55}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|xlm|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use|tighten|loosen)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona|spread\s+tolerance|price\s*guard|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b)/i;
 
 /**
  * Returns true when `text` matches any zero-LLM deterministic screen/read fast path shared
@@ -566,7 +651,10 @@ export function isSkippedActionableLiveVoiceTurn(
   userText?: string | null,
   agentText?: string | null,
   selectedNftArtwork?: SelectedNftArtworkPayload | null,
-  opts?: { hasPendingConfirmation?: boolean }
+  opts?: {
+    hasPendingConfirmation?: boolean;
+    recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
+  }
 ): boolean {
   const cleanUser = normalizeVoiceAsrTranscript(userText);
   if (!cleanUser) return false;
@@ -574,11 +662,41 @@ export function isSkippedActionableLiveVoiceTurn(
     return true;
   }
   const cleanAgent = String(agentText || '').trim();
+  const turnDomains = classifyTurnDomains(cleanUser, opts?.recentHistory);
+  if (turnDomains.has('naira_onramp') || turnDomains.has('naira_offramp')) {
+    return true;
+  }
   if (
     cleanAgent &&
-    (classifyTurnDomains(cleanUser).has('solana_rail') ||
-      classifyTurnDomains(cleanUser).has('stellar_rail')) &&
-    /\b(?:restricted|cannot\s+(?:check|perform|access|analyze)|can'?t\s+(?:check|perform|access|analyze)|don'?t\s+have\s+access|not\s+supported)\b/i.test(
+    /\b(?:proceeding\s+with|initiating|initiated|processing|executing|creating|generating)\s+(?:the\s+|your\s+)?(?:off[- ]?ramp|on[- ]?ramp|cash[- ]?out|bank\s+(?:payout|transfer)|virtual\s+account|withdrawal)\b/i.test(
+      cleanAgent
+    )
+  ) {
+    return true;
+  }
+  if (
+    cleanAgent &&
+    /\b(?:checking\s+the\s+(?:latest\s+)?status|transaction\s+is\s+still\s+in\s+progress|should\s+be\s+confirmed\s+shortly|still\s+processing)\b/i.test(
+      cleanAgent
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:update|status|sta\s*tus|confirmed|landed|arrived|gone\s+through)\b[^.?!]{0,35}\b(?:transaction|payout|cash[- ]?out|off[- ]?ramp|on[- ]?ramp|transfer|order)\b|\b(?:what(?:'s|\s+is|\s+was)|check)\s+(?:the\s+)?(?:update|status|sta\s*tus)\b/i.test(
+      cleanUser
+    )
+  ) {
+    return true;
+  }
+  if (
+    cleanAgent &&
+    (turnDomains.has('solana_rail') ||
+      turnDomains.has('stellar_rail') ||
+      turnDomains.has('near_intents') ||
+      turnDomains.has('naira_onramp') ||
+      turnDomains.has('naira_offramp')) &&
+    /\b(?:restricted|cannot\s+(?:check|perform|access|analyze|send|transfer|swap|bridge|support)|can'?t\s+(?:check|perform|access|analyze|send|transfer|swap|bridge|support)|unable\s+to\s+(?:send|transfer|swap|bridge)|don'?t\s+(?:have\s+access|support)|not\s+supported|unsupported)\b/i.test(
       cleanAgent
     )
   ) {
@@ -621,8 +739,14 @@ export function buildWorkerIntentKey(
         clean
       )
   );
+  const isBalanceOrPortfolioQuery =
+    isDirectWalletBalanceQuery(clean) ||
+    /\b(?:balance|balances|portfolio|holdings?|how\s+much\s+(?:do\s+i\s+have|is\s+in\s+my)|vault)\b/i.test(
+      clean
+    );
   if (kind === 'wallet' && !isMutating && !isInteractiveUiOpen && isDirectWalletBalanceQuery(clean)) {
-    return { key: 'wallet:live_balance', isReadOnlyCacheable: true };
+    // Chain is the sole source of truth for balances — never serve cached balance replies.
+    return { key: 'wallet:live_balance', isReadOnlyCacheable: false };
   }
   const normalized = clean
     .toLowerCase()
@@ -631,7 +755,12 @@ export function buildWorkerIntentKey(
     .slice(0, 120);
   return {
     key: `${kind}:${normalized || 'empty'}`,
-    isReadOnlyCacheable: isInteractiveUiOpen ? false : kind === 'market' ? true : !isMutating,
+    isReadOnlyCacheable:
+      isInteractiveUiOpen || isBalanceOrPortfolioQuery
+        ? false
+        : kind === 'market'
+          ? true
+          : !isMutating,
   };
 }
 
@@ -757,6 +886,12 @@ export function buildFriendlyWorkerStatus(calls: ReadonlyArray<FunctionCall>): s
     }
     if (/\b(?:passkey\s+(?:direct\s+)?send|direct\s+send)\b/i.test(rawReq)) {
       return "I'm preparing your Passkey direct transfer on Sui…";
+    }
+    if (/\b(?:off[- ]?ramp|cash\s*out|nigerian\s+bank|opay|palmpay|kuda|gtbank|uba)\b/i.test(rawReq)) {
+      return "I'm locking your live ₦ Naira bank cash-out via Linq now…";
+    }
+    if (/\b(?:on[- ]?ramp|nuban|virtual\s+(?:bank\s+)?account)\b/i.test(rawReq)) {
+      return "I'm generating your one-time ₦ Naira bank account via Linq now…";
     }
     if (/\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(rawReq)) {
       return "I'm verifying your transfer details on Sui…";
@@ -902,7 +1037,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'execute_iwallet_action',
       ...asyncBehavior,
       description:
-        'ALWAYS call immediately using the user exact words for ANY live Sui OR Solana/CoinGecko action or display: Solana CoinGecko due-diligence memos with price history and comparables, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, CoinGecko Megafilter Solana pool scouting, Solana ZK Vault balance/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
+        'ALWAYS call immediately using the user exact words for ANY live Sui, Stellar/XLM, Solana/CoinGecko, OR cross-chain NEAR Intents action or display: Stellar Soroban ZK Vault sends (XLM/USDC to @handle or G.../C..., including automatic Sui USDC/SUI -> Stellar NEAR Intents auto-bridging & activation), Stellar balances/history/SDEX swaps, cross-chain NEAR Intents 1Click swaps & bridges (Sui <-> Stellar <-> Solana <-> ETH/Base/BTC), Solana CoinGecko due-diligence memos, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, Megafilter pool scouting, Solana ZK Vault transfers/balances/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -1813,6 +1948,75 @@ export class LiveVoiceSessionBridge {
         this.selectedNftArtwork = cleanArt;
         this.lastSyncedArtworkSig = cleanArt ? JSON.stringify(cleanArt) : '';
       }
+      const userKeys = [
+        this.user.gmail,
+        this.user.address,
+        this.user.agentId,
+        this.user.sub,
+        this.sessionCtx.vaultId,
+      ];
+      if (
+        typeof msg.solanaOwnerAddress === 'string' &&
+        /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(msg.solanaOwnerAddress.trim())
+      ) {
+        const cleanSolOwner = msg.solanaOwnerAddress.trim();
+        void lookupCrossChainBindingForUser({
+          chain: 'solana',
+          keys: userKeys,
+        })
+          .then((existing) => {
+            if (existing?.owner_address && existing.owner_address !== cleanSolOwner) {
+              bindSolanaOwnerForUser(userKeys, existing.owner_address);
+              return;
+            }
+            bindSolanaOwnerForUser(userKeys, cleanSolOwner);
+            return bindSolanaVaultForAuthenticatedUser({
+              ownerAddress: cleanSolOwner,
+              user: { ...this.user, vaultId: this.sessionCtx.vaultId },
+            });
+          })
+          .catch(() => {});
+      }
+      const cleanStellarDeviceG =
+        typeof msg.stellarDeviceOwnerAddress === 'string' &&
+        isValidStellarAccountId(msg.stellarDeviceOwnerAddress.trim())
+          ? msg.stellarDeviceOwnerAddress.trim()
+          : null;
+      const cleanStellarOwner =
+        typeof msg.stellarOwnerAddress === 'string' &&
+        (isValidStellarAccountId(msg.stellarOwnerAddress.trim()) ||
+          isValidStellarContractId(msg.stellarOwnerAddress.trim()))
+          ? msg.stellarOwnerAddress.trim()
+          : cleanStellarDeviceG;
+      if (cleanStellarOwner) {
+        const stellarNet = typeof msg.stellarNetwork === 'string' ? msg.stellarNetwork : undefined;
+        void lookupCrossChainBindingForUser({
+          chain: 'stellar',
+          network: stellarNet,
+          keys: userKeys,
+        })
+          .then((existing) => {
+            if (existing?.owner_address && existing.owner_address !== cleanStellarOwner) {
+              bindStellarOwnerForUser(userKeys, existing.owner_address);
+              if (cleanStellarDeviceG) {
+                bindStellarDeviceOwnerForUser(userKeys, cleanStellarDeviceG);
+              } else if (isValidStellarAccountId(existing.owner_address)) {
+                bindStellarDeviceOwnerForUser(userKeys, existing.owner_address);
+              }
+              return;
+            }
+            bindStellarOwnerForUser(userKeys, cleanStellarOwner);
+            if (cleanStellarDeviceG) {
+              bindStellarDeviceOwnerForUser(userKeys, cleanStellarDeviceG);
+            }
+            return bindStellarVaultForAuthenticatedUser({
+              ownerAddress: cleanStellarOwner,
+              network: stellarNet,
+              user: { ...this.user, vaultId: this.sessionCtx.vaultId },
+            });
+          })
+          .catch(() => {});
+      }
       if (Array.isArray(msg.recentChatTurns) && msg.recentChatTurns.length > 0) {
         const cleanTurns = msg.recentChatTurns
           .slice(-16)
@@ -1941,6 +2145,7 @@ export class LiveVoiceSessionBridge {
       if (
         isSkippedActionableLiveVoiceTurn(text, '', this.selectedNftArtwork, {
           hasPendingConfirmation: Boolean(this.pendingConfirmation),
+          recentHistory: this.conversationHistory,
         })
       ) {
         this.pendingTypedUserText = '';
@@ -2251,6 +2456,7 @@ export class LiveVoiceSessionBridge {
           !workerPending &&
           isSkippedActionableLiveVoiceTurn(normalizedCleanUser, cleanAgent, this.selectedNftArtwork, {
             hasPendingConfirmation: Boolean(this.pendingConfirmation),
+            recentHistory: this.conversationHistory,
           })
             ? normalizedCleanUser
             : '';
@@ -2576,6 +2782,7 @@ export class LiveVoiceSessionBridge {
       (domains.has('market_forecast') || domains.has('market_intel')) &&
       !domains.has('solana_rail') &&
       !domains.has('stellar_rail') &&
+      !domains.has('near_intents') &&
       !domains.has('nft') &&
       !domains.has('transfer') &&
       !domains.has('bulk_transfer') &&
@@ -3448,12 +3655,12 @@ export class LiveVoiceSessionBridge {
               !/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(rawArgsRequest)));
         const droppedStellarCue =
           Boolean(spokenPrefix) &&
-          /\b(?:stellar|xlm|lumens?|soroban|friendbot|stellar\s*expert)\b|\b[GC][A-Z2-7]{55}\b/i.test(
+          (/(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|stellar\s*expert|near\s*intents?)\b|\b[GC][A-Z2-7]{55}\b)/i.test(
             spokenPrefix
           ) &&
-          !/\b(?:stellar|xlm|lumens?|soroban|friendbot)\b|\b[GC][A-Z2-7]{55}\b/i.test(
-            rawArgsRequest
-          );
+            !/(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|near\s*intents?)\b|\b[GC][A-Z2-7]{55}\b)/i.test(
+              rawArgsRequest
+            ));
         const preserveExactUtterance =
           Boolean(typedPrefix) ||
           droppedSolanaCue ||
@@ -3486,12 +3693,18 @@ export class LiveVoiceSessionBridge {
         const requestDomains = classifyTurnDomains(requestText, this.conversationHistory);
         const isPureSolanaRail = requestDomains.size === 1 && requestDomains.has('solana_rail');
         const isPureStellarRail = requestDomains.size === 1 && requestDomains.has('stellar_rail');
+        const isPureNearIntents = requestDomains.size === 1 && requestDomains.has('near_intents');
         // Never allow Gemini Live's Sui-only `delegate_market_research` call to hijack a pure
-        // Solana or Stellar turn.
+        // Solana, Stellar, or NEAR Intents cross-chain turn.
         const isMarketCall =
-          name === 'delegate_market_research' && !isPureSolanaRail && !isPureStellarRail;
+          name === 'delegate_market_research' &&
+          !isPureSolanaRail &&
+          !isPureStellarRail &&
+          !isPureNearIntents;
         const effectiveToolArgs =
-          isPureSolanaRail || isPureStellarRail ? { request: requestText } : args;
+          isPureSolanaRail || isPureStellarRail || isPureNearIntents
+            ? { request: requestText }
+            : args;
         const intent = buildWorkerIntentKey(isMarketCall ? 'market' : 'wallet', requestText);
 
         // Invalidate any speculative read snapshot as soon as a non-matching or mutating action runs
@@ -3778,6 +3991,15 @@ export class LiveVoiceSessionBridge {
                 if (orchOutcome.pendingSolanaPtbPolicy) {
                   batchPendingSolanaPtbPolicy = orchOutcome.pendingSolanaPtbPolicy;
                 }
+                if (orchOutcome.pendingStellarZkIntent) {
+                  batchPendingStellarZkIntent = orchOutcome.pendingStellarZkIntent;
+                }
+                if (orchOutcome.pendingSolanaZkIntent) {
+                  batchPendingSolanaZkIntent = orchOutcome.pendingSolanaZkIntent;
+                }
+                if (orchOutcome.pendingNearIntentsSwap) {
+                  batchPendingNearIntentsSwap = orchOutcome.pendingNearIntentsSwap;
+                }
                 if (orchOutcome.updatedVoicePersona) {
                   batchUpdatedVoicePersona = orchOutcome.updatedVoicePersona;
                 }
@@ -4052,8 +4274,10 @@ export class LiveVoiceSessionBridge {
             this.pushHistory('assistant', turnRes.reply);
 
             const hasPendingZkOnly =
-              Array.isArray(turnRes.pendingZkIntents) &&
-              turnRes.pendingZkIntents.length > 0 &&
+              ((Array.isArray(turnRes.pendingZkIntents) && turnRes.pendingZkIntents.length > 0) ||
+                Boolean(turnRes.pendingStellarZkIntent) ||
+                Boolean(turnRes.pendingSolanaZkIntent) ||
+                Boolean(turnRes.pendingNearIntentsSwap)) &&
               (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
             const hasPendingPasskeySendOnly =
               turnRes.pendingOwnerSend?.mode === 'prepared' &&
@@ -4693,6 +4917,10 @@ export class LiveVoiceService implements OnModuleDestroy {
             'iWallet',
             'SUI',
             'USDC',
+            'XLM',
+            'Stellar',
+            'Soroban',
+            'NEAR Intents',
             'DBUSDC',
             'DEEP',
             'WAL',

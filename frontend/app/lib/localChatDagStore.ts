@@ -1031,6 +1031,48 @@ function sortDagNodesDeterministic<
   });
 }
 
+/**
+ * Detects live-progress checklist text (e.g. `Sending 1 XLM to @test2…\n✓ ...\n• Generating ...`)
+ * so finalized replies (even when shorter than the multi-line checklist) always supersede it.
+ */
+export function isInProgressChecklistText(text: string): boolean {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  return (
+    /(?:^|\n)•\s+.+(?:…|\.\.\.)\s*$/m.test(t) ||
+    /^(?:Sending|Swapping|Bridging)\s+.+(?:…|\.\.\.)(?:\n|$)/i.test(t)
+  );
+}
+
+/**
+ * Decides whether `incomingText` should replace `existingText` for the same chat DAG node ID.
+ * Prevents multi-step live progress checklists from getting stuck when the finalized confirmation
+ * (or error / Passkey prompt) is shorter than the intermediate checklist string.
+ */
+export function shouldUpgradeDagNodeText(params: {
+  existingText: string;
+  incomingText: string;
+  existingHasReceipts: boolean;
+  incomingHasReceipts: boolean;
+  isLiveLocalUpdate?: boolean;
+}): boolean {
+  const existing = String(params.existingText || '');
+  const incoming = String(params.incomingText || '').trim();
+  if (!incoming || incoming === existing) return false;
+  if (params.isLiveLocalUpdate) return true;
+  if (existing.startsWith('[')) return true;
+
+  const existingInProgress = isInProgressChecklistText(existing);
+  const incomingInProgress = isInProgressChecklistText(incoming);
+  if (existingInProgress && !incomingInProgress) return true;
+  if (incomingInProgress && !existingInProgress) return false;
+
+  if (!params.existingHasReceipts && params.incomingHasReceipts) return true;
+  if (params.existingHasReceipts && !params.incomingHasReceipts) return false;
+
+  return incoming.length > existing.length;
+}
+
 function mergeNodePayloads(
   existing: Record<string, any>,
   incoming: Record<string, any>
@@ -1290,10 +1332,15 @@ export class LocalChatDagEngine {
         const existingNode = nodesById.get(nodeId) || (!explicitId ? nodesByHash.get(contentHash) : undefined);
         if (existingNode) {
           const mergedPayload = mergeNodePayloads(existingNode.payload || {}, incomingPayload);
-          const textUpgraded =
-            Boolean(text) &&
-            text !== existingNode.contentText &&
-            (existingNode.contentText.startsWith('[') || text.length > existingNode.contentText.length);
+          const textUpgraded = shouldUpgradeDagNodeText({
+            existingText: existingNode.contentText,
+            incomingText: text,
+            existingHasReceipts: Boolean(
+              Array.isArray(existingNode.payload?.receipts) && existingNode.payload.receipts.length > 0
+            ),
+            incomingHasReceipts: Boolean(receipts && receipts.length > 0),
+            isLiveLocalUpdate: params.source === 'live' && Boolean(explicitId),
+          });
           const incomingMsCandidate = explicitMs ?? null;
           const timestampRepaired =
             incomingMsCandidate !== null &&
@@ -1569,10 +1616,17 @@ export class LocalChatDagEngine {
           if (existing) {
             const merged = mergeNodePayloads(existing.payload || {}, rawNode.payload || {});
             const incomingText = String(rawNode.contentText || '').trim();
-            const textUpgraded =
-              Boolean(incomingText) &&
-              incomingText !== existing.contentText &&
-              (existing.contentText.startsWith('[') || incomingText.length > existing.contentText.length);
+            const textUpgraded = shouldUpgradeDagNodeText({
+              existingText: existing.contentText,
+              incomingText,
+              existingHasReceipts: Boolean(
+                Array.isArray(existing.payload?.receipts) && existing.payload.receipts.length > 0
+              ),
+              incomingHasReceipts: Boolean(
+                Array.isArray(rawNode.payload?.receipts) && rawNode.payload.receipts.length > 0
+              ),
+              isLiveLocalUpdate: false,
+            });
             const timestampConverged =
               incomingMs > 0 &&
               (!existing.createdAtMs || existing.createdAtMs <= 0 || incomingMs < existing.createdAtMs);

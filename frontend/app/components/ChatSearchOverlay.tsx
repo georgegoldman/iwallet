@@ -60,44 +60,44 @@ function receiptTonePalette(tone: NonNullable<ChatSearchResult['receiptSummary']
     case 'send':
       return {
         icon: '↗',
-        bg: 'rgba(251, 52, 1, 0.18)',
-        border: '1px solid rgba(251, 52, 1, 0.45)',
-        color: '#ff8d69',
+        bg: 'var(--hig-tint-soft)',
+        border: '1px solid var(--hig-tint-border)',
+        color: 'var(--hig-tint)',
       };
     case 'receive':
       return {
         icon: '↙',
-        bg: 'rgba(16, 185, 129, 0.16)',
-        border: '1px solid rgba(52, 211, 153, 0.42)',
-        color: '#6ee7b7',
+        bg: 'var(--hig-green-soft)',
+        border: '1px solid var(--hig-green-border)',
+        color: 'var(--hig-green)',
       };
     case 'swap':
       return {
         icon: '⇄',
-        bg: 'rgba(255, 92, 43, 0.16)',
-        border: '1px solid rgba(255, 92, 43, 0.42)',
-        color: '#ffb9a1',
+        bg: 'var(--hig-tint-soft)',
+        border: '1px solid var(--hig-tint-border)',
+        color: 'var(--hig-tint)',
       };
     case 'launch':
       return {
         icon: '◈',
-        bg: 'rgba(220, 44, 0, 0.2)',
-        border: '1px solid rgba(251, 52, 1, 0.48)',
-        color: '#ffddd1',
+        bg: 'var(--hig-fill-secondary)',
+        border: '1px solid var(--hig-separator)',
+        color: 'var(--hig-label)',
       };
     case 'policy':
       return {
         icon: '✓',
-        bg: 'rgba(179, 35, 0, 0.18)',
-        border: '1px solid rgba(255, 141, 105, 0.4)',
-        color: '#ffb9a1',
+        bg: 'var(--hig-green-soft)',
+        border: '1px solid var(--hig-green-border)',
+        color: 'var(--hig-green)',
       };
     default:
       return {
         icon: '•',
-        bg: 'rgba(255, 255, 255, 0.08)',
-        border: '1px solid rgba(255, 255, 255, 0.18)',
-        color: '#e2e8f0',
+        bg: 'var(--hig-fill-secondary)',
+        border: '1px solid var(--hig-separator)',
+        color: 'var(--hig-label-secondary)',
       };
   }
 }

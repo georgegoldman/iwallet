@@ -18,7 +18,10 @@ import {
 } from '../utils/constants.js';
 import { Public } from '../auth/auth.guard.js';
 import { currentUser, getAuthPrincipalKey } from '../auth/user-context.js';
-import { bindSolanaVaultForAuthenticatedUser } from '../cross-chain/cross-chain-directory.js';
+import {
+  bindSolanaVaultForAuthenticatedUser,
+  lookupCrossChainBindingForUser,
+} from '../cross-chain/cross-chain-directory.js';
 import { CoinGeckoAnalystService } from './coingecko-analyst.service.js';
 import { SolanaAgentService } from './solana-agent.service.js';
 import { SolanaAlertBriefService } from './solana-alert-brief.service.js';
@@ -173,27 +176,78 @@ export class SolanaController {
 
   @Post('vault/bind-session')
   async bindSessionOwner(
-    @Body() body: { ownerAddress: string; userKeys?: string[]; cluster?: string },
+    @Body()
+    body: { ownerAddress: string; userKeys?: string[]; cluster?: string; forceReplace?: boolean },
     @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const cleanOwner = String(body?.ownerAddress || '').trim();
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanOwner)) {
       throw new BadRequestException('Valid base58 ownerAddress is required');
     }
+    const resolvedCluster = normalizeSolanaCluster(
+      body?.cluster || clusterHeader,
+      getSolanaCluster()
+    );
     const authedUser = currentUser();
     if (authedUser) {
       const principal = getAuthPrincipalKey(authedUser);
-      const ownKeys = [authedUser.gmail, authedUser.address, authedUser.agentId, principal].filter(
-        Boolean
-      );
+      const ownKeys = [
+        authedUser.gmail,
+        authedUser.address,
+        authedUser.agentId,
+        authedUser.sub,
+        principal,
+      ].filter(Boolean);
+
+      if (!body?.forceReplace) {
+        const existing = await lookupCrossChainBindingForUser({
+          chain: 'solana',
+          network: resolvedCluster,
+          keys: ownKeys,
+        }).catch(() => null);
+        if (existing?.owner_address && existing.owner_address !== cleanOwner) {
+          const [existingVault, incomingVault] = await Promise.all([
+            this.vault
+              .getVaultByOwner(existing.owner_address, resolvedCluster, { requireFreshChain: true })
+              .catch(() => null),
+            this.vault
+              .getVaultByOwner(cleanOwner, resolvedCluster, { requireFreshChain: true })
+              .catch(() => null),
+          ]);
+          const existingHasFunds = Boolean(
+            existingVault?.tokens?.some((t) => Number(t.amount || 0) > 0)
+          );
+          const incomingHasFunds = Boolean(
+            incomingVault?.tokens?.some((t) => Number(t.amount || 0) > 0)
+          );
+          const existingActive = Boolean(existingVault?.exists || existingHasFunds);
+          const incomingActive = Boolean(incomingVault?.exists || incomingHasFunds);
+          if (existingActive || !incomingActive) {
+            bindSolanaOwnerForUser(ownKeys, existing.owner_address);
+            return {
+              ok: true,
+              preservedExistingBinding: true,
+              needsKeyImport: true,
+              ownerAddress: existing.owner_address,
+              vaultAddress: existing.vault_address,
+              vaultPda: existing.vault_pda,
+              localDeviceOwnerAddress: cleanOwner,
+              cluster: existing.network,
+            };
+          }
+        }
+      }
+
       bindSolanaOwnerForUser(ownKeys, cleanOwner);
       const binding = await bindSolanaVaultForAuthenticatedUser({
         ownerAddress: cleanOwner,
-        cluster: body?.cluster || clusterHeader,
+        cluster: resolvedCluster,
         user: authedUser,
       }).catch(() => null);
       return {
         ok: true,
+        preservedExistingBinding: false,
+        needsKeyImport: false,
         ownerAddress: cleanOwner,
         vaultAddress: binding?.vault_address || null,
         vaultPda: binding?.vault_pda || null,
@@ -1111,6 +1165,198 @@ export class SolanaController {
         priorityFeePercentile: body.priorityFeePercentile,
         legs: body.legs,
         guardPolicy: body.guardPolicy,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // ===========================================================================
+  // $0-Deployment Solana Mainnet Endpoints (Zero Custom Contracts Required)
+  // ===========================================================================
+
+  @Get('zero-deploy/status')
+  async getZeroDeployStatus(
+    @Query('owner') owner?: string,
+    @Query('cluster') cluster?: string,
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
+    const cleanOwner = owner ? assertValidSolanaAddress(owner, 'owner') : undefined;
+    return this.vault.getZeroDeployStatus({
+      ownerAddress: cleanOwner,
+      cluster: cluster || clusterHeader || 'mainnet-beta',
+    });
+  }
+
+  @Get('zero-deploy/my-account')
+  async getMyZeroDeployAccount(
+    @Query('cluster') cluster?: string,
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
+    const resolvedCluster = normalizeSolanaCluster(
+      cluster || clusterHeader,
+      'mainnet-beta'
+    );
+    const user = currentUser();
+    if (!user) {
+      return {
+        ok: true,
+        bound: false,
+        deploymentMode: 'zero_deploy_mainnet',
+        deploymentCostUsd: 0,
+        cluster: resolvedCluster,
+        address: null,
+        portfolio: null,
+      };
+    }
+
+    const keys = [
+      user.gmail,
+      user.address,
+      user.agentId,
+      user.sub,
+      getAuthPrincipalKey(),
+    ].filter(Boolean) as string[];
+
+    const binding =
+      keys.length > 0
+        ? await lookupCrossChainBindingForUser({
+            chain: 'solana',
+            network: resolvedCluster,
+            keys,
+          }).catch(() => null)
+        : null;
+
+    const boundAddress = binding?.owner_address || binding?.vault_address || null;
+    if (!boundAddress) {
+      return {
+        ok: true,
+        bound: false,
+        deploymentMode: 'zero_deploy_mainnet',
+        deploymentCostUsd: 0,
+        cluster: resolvedCluster,
+        address: null,
+        portfolio: null,
+      };
+    }
+
+    const status = await this.vault
+      .getZeroDeployStatus({
+        ownerAddress: boundAddress,
+        cluster: resolvedCluster,
+      })
+      .catch(() => null);
+
+    return {
+      ok: true,
+      bound: true,
+      deploymentMode: 'zero_deploy_mainnet',
+      deploymentCostUsd: 0,
+      cluster: resolvedCluster,
+      address: boundAddress,
+      handle: binding?.handle || null,
+      domain: binding?.suins_name || null,
+      preDeployedInfrastructure: status?.preDeployedInfrastructure ?? null,
+      portfolio: status?.portfolio ?? null,
+    };
+  }
+
+  @Post('zero-deploy/bind')
+  async bindZeroDeployAccount(
+    @Body()
+    body: {
+      ownerAddress: string;
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
+    const cleanOwner = assertValidSolanaAddress(body?.ownerAddress, 'ownerAddress');
+    const resolvedCluster = normalizeSolanaCluster(
+      body?.cluster || clusterHeader,
+      'mainnet-beta'
+    );
+    const user = currentUser();
+    const keys = [
+      user?.gmail,
+      user?.address,
+      user?.agentId,
+      user?.sub,
+      getAuthPrincipalKey(),
+    ].filter(Boolean) as string[];
+
+    if (keys.length > 0) {
+      bindSolanaOwnerForUser(keys, cleanOwner);
+    }
+
+    const binding = user
+      ? await bindSolanaVaultForAuthenticatedUser({
+          user,
+          ownerAddress: cleanOwner,
+          cluster: resolvedCluster,
+        })
+      : null;
+
+    return {
+      ok: true,
+      deploymentMode: 'zero_deploy_mainnet',
+      deploymentCostUsd: 0,
+      cluster: resolvedCluster,
+      ownerAddress: cleanOwner,
+      vaultAddress: binding?.vault_address || cleanOwner,
+      boundInDirectory: Boolean(binding),
+      handle: binding?.handle || null,
+      domain: binding?.suins_name || null,
+    };
+  }
+
+  @Post('zero-deploy/prepare-transfer')
+  async prepareZeroDeployTransfer(
+    @Body()
+    body: {
+      fromAddress: string;
+      recipient: string;
+      amount: number;
+      asset?: 'SOL' | 'USDC' | 'USDT';
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
+    const cleanFrom = assertValidSolanaAddress(body?.fromAddress, 'fromAddress');
+    if (!body?.recipient || typeof body.recipient !== 'string') {
+      throw new BadRequestException('recipient (@username or base58 Solana address) is required');
+    }
+    try {
+      return await this.vault.prepareZeroDeployTransfer({
+        fromAddress: cleanFrom,
+        recipient: body.recipient,
+        amount: Number(body.amount),
+        asset: body.asset || 'SOL',
+        cluster: body.cluster || clusterHeader || 'mainnet-beta',
+        user: currentUser(),
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('zero-deploy/broadcast')
+  async broadcastZeroDeployTransfer(
+    @Body()
+    body: {
+      signedTxBase64: string;
+      cluster?: string;
+      platformFee?: any;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
+    if (!body?.signedTxBase64) {
+      throw new BadRequestException('signedTxBase64 is required');
+    }
+    try {
+      return await this.vault.broadcastZeroDeployTransaction({
+        signedTxBase64: body.signedTxBase64,
+        cluster: body.cluster || clusterHeader || 'mainnet-beta',
+        platformFee: body.platformFee ?? null,
       });
     } catch (err) {
       throw new BadRequestException(err instanceof Error ? err.message : String(err));

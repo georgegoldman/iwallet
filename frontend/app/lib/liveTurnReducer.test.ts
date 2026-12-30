@@ -258,3 +258,40 @@ test('applyTurnArtifacts renders worker replies and pending confirmation artifac
   assert.deepEqual(counts(m), { user: 1, agent: 1 });
   assert.equal(m[1]?.text, 'Please confirm sending 5 SUI to external.sui.');
 });
+
+test('applyFinalOutputTranscript NEVER overwrites live cross-chain progress, Passkey prompts, errors, or explorer links', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'send SUI equivalent to 1 XLM to @test', T0, { ts: '17:19' });
+  m = applyTurnArtifacts(
+    m,
+    {
+      artifactId: 'art_ni_bridge_1',
+      userText: 'send SUI equivalent to 1 XLM to @test',
+      reply: 'Sending 0.197779 SUI to @test now — bridging ~0.2344 SUI from your Stellar XLM…',
+      steps: [{ tool: 'near_intents_prepare_swap', args: {}, result: '{}' }],
+      receipts: [],
+      hasPendingAction: true,
+    },
+    T0 + 800,
+    { ts: '17:19' }
+  );
+
+  // Client-side execution updates the bubble with live progress + clickable explorer link
+  const progressText =
+    'Sending 0.197779 SUI to @test…\n• Confirm with your Passkey to activate your Stellar ZK Vault…\n• [Track on NEAR Intents](https://explorer.near-intents.org/transactions/GABC123)';
+  m = m.map((msg) =>
+    msg.id === liveTurnAgentId('art_ni_bridge_1')
+      ? { ...msg, text: progressText, liveExecutionOwned: true }
+      : msg
+  );
+
+  // Gemini Live finishes speaking its short summary 2 seconds later — must NOT clobber progress or links!
+  m = applyFinalOutputTranscript(m, "I'm sending 0.197779 SUI to @test now.", T0 + 2500, {
+    ts: '17:19',
+  });
+
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  const agentMsg = m.find((x) => x.role === 'agent')!;
+  assert.equal(agentMsg.text, progressText);
+  assert.match(agentMsg.text, /explorer\.near-intents\.org\/transactions\/GABC123/);
+});

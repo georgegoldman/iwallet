@@ -5,6 +5,79 @@ import type {
 
 export type AlertChain = 'sui' | 'solana' | 'stellar';
 
+/**
+ * Watcher notifications are ephemeral on-chain signals: auto-expire after 72 hours
+ * in both backend & frontend RAM and NEVER back them up to MemWal / Walrus or durable DB.
+ */
+export const WATCHER_NOTIFICATION_TTL_HOURS = 72;
+export const WATCHER_NOTIFICATION_TTL_MS = WATCHER_NOTIFICATION_TTL_HOURS * 60 * 60 * 1000;
+
+export function isWatcherNotificationExpired(
+  createdAt?: string | number | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (createdAt === null || createdAt === undefined || createdAt === '') return false;
+  const ts = typeof createdAt === 'number' ? createdAt : Date.parse(String(createdAt));
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  return nowMs - ts >= WATCHER_NOTIFICATION_TTL_MS;
+}
+
+export function pruneExpiredWatcherNotifications<
+  T extends { createdAt?: string | number | null },
+>(entries: readonly T[], nowMs: number = Date.now()): T[] {
+  return entries.filter((entry) => !isWatcherNotificationExpired(entry?.createdAt, nowMs));
+}
+
+const EPHEMERAL_WATCHER_SOURCES = new Set([
+  'sui_bg_cron',
+  'sui_ai_agent',
+  'sui_manual',
+  'solana_bg_cron',
+  'solana_ai_agent',
+  'solana_manual',
+  'stellar_bg_cron',
+  'stellar_ai_agent',
+  'stellar_manual',
+  'system_bg',
+  'watcher_alert',
+  'watcher_notification',
+]);
+
+const EPHEMERAL_WATCHER_KINDS = new Set([
+  'spike_alert',
+  'daily_brief',
+  'treasury_alert',
+  'watcher_alert',
+  'watcher_notification',
+]);
+
+/**
+ * Returns true if a memory/fact object represents an ephemeral on-chain watcher notification
+ * that must NEVER be included in MemWal / Walrus cloud backups.
+ */
+export function isEphemeralWatcherMemoryEntry(entry: Record<string, any> | null | undefined): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.ephemeral === true || entry.excludeFromBackup === true) return true;
+  const source = String(entry.source || entry.origin || '').trim().toLowerCase();
+  if (source && EPHEMERAL_WATCHER_SOURCES.has(source)) return true;
+  const kind = String(entry.kind || entry.category || entry.type || '').trim().toLowerCase();
+  if (kind && EPHEMERAL_WATCHER_KINDS.has(kind)) return true;
+  const key = String(entry.key || entry.id || '').trim().toLowerCase();
+  if (
+    key.startsWith('sui-brief-') ||
+    key.startsWith('sui-spike-') ||
+    key.startsWith('sui-headline-') ||
+    key.startsWith('stellar-brief-') ||
+    key.startsWith('stellar-spike-') ||
+    key.startsWith('solana-headline-') ||
+    key.startsWith('watcher_notif:') ||
+    key.startsWith('watcher_alert:')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export const DISCORD_WEBHOOK_RE =
   /^https:\/\/(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
 export const TELEGRAM_BOT_TOKEN_RE = /^\d{6,14}:[A-Za-z0-9_-]{25,64}$/;

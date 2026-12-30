@@ -178,7 +178,17 @@ export function evaluateRiskGuard(
     Array.isArray(ctx.trustedRecipients) &&
     ctx.trustedRecipients.some((addr) => addr.trim().toLowerCase() === taskRecipient!.trim().toLowerCase());
 
+  const isNonSuiChainCommit =
+    task.specialist === 'stellar' ||
+    task.specialist === 'solana' ||
+    task.specialist === 'offramp' ||
+    task.capability === 'stellar_prepare_zk_transfer' ||
+    task.capability === 'solana_prepare_zk_transfer' ||
+    task.capability === 'near_intents_prepare_swap' ||
+    task.capability === 'naira_offramp_create';
+
   if (
+    !isNonSuiChainCommit &&
     amount !== null &&
     typeof ctx.policyMaxAmount === 'number' &&
     ctx.policyMaxAmount > 0 &&

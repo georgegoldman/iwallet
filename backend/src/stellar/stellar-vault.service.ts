@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import {
   Account,
   Address,
+  Asset,
   BASE_FEE,
   Contract,
   Keypair,
@@ -62,12 +63,15 @@ import { getProtocolObjectId, saveProtocolObjectId } from '../db.js';
 import {
   buildPlatformFeeReceipt,
   recordPlatformFeeEvent,
+  resolveAssetNotionalUsd,
 } from '../fees/platform-fee.js';
+import {
+  getHealthySorobanServer,
+  withSorobanRpcFailover,
+} from './soroban-rpc-pool.js';
 
 export const STELLAR_STROOPS_PER_XLM = 10_000_000;
 export const STELLAR_STROOPS_PER_XLM_BIGINT = 10_000_000n;
-const VAULT_SNAPSHOT_CACHE_TTL_MS = 10 * 60_000;
-const VAULT_SNAPSHOT_CACHE_MAX_ENTRIES = 500;
 const DAILY_WINDOW_SECONDS = 86_400;
 
 function getStellarOwnerBindingsFile(): string {
@@ -86,6 +90,7 @@ const ALLOWED_FEE_BUMP_VAULT_FNS = new Set([
 ]);
 
 const inMemoryStellarOwnerBindings = new Map<string, string>();
+const inMemoryStellarDeviceOwnerBindings = new Map<string, string>();
 
 function readStellarOwnerBindingsFile(): Record<string, string> {
   const filePath = getStellarOwnerBindingsFile();
@@ -99,6 +104,60 @@ function readStellarOwnerBindingsFile(): Record<string, string> {
   }
 }
 
+export function bindStellarDeviceOwnerForUser(
+  keys: ReadonlyArray<string | null | undefined>,
+  deviceOwnerG: string
+): void {
+  const cleanG = String(deviceOwnerG || '').trim();
+  if (!isValidStellarAccountId(cleanG)) return;
+  const cleanKeys = keys
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter((k) => k.length >= 3);
+  if (cleanKeys.length === 0) return;
+
+  const disk = readStellarOwnerBindingsFile();
+  let changed = false;
+  for (const k of cleanKeys) {
+    inMemoryStellarDeviceOwnerBindings.set(k, cleanG);
+    const diskKey = `device:${k}`;
+    if (disk[diskKey] !== cleanG) {
+      disk[diskKey] = cleanG;
+      changed = true;
+    }
+  }
+  const filePath = getStellarOwnerBindingsFile();
+  if (changed && filePath) {
+    try {
+      fs.writeFileSync(filePath, JSON.stringify(disk, null, 2), 'utf8');
+    } catch {
+      // non-fatal on read-only fs
+    }
+  }
+}
+
+export function resolveBoundStellarDeviceOwnerForUser(
+  keys: ReadonlyArray<string | null | undefined>
+): string | null {
+  const cleanKeys = keys
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter((k) => k.length >= 3);
+  for (const k of cleanKeys) {
+    const hit = inMemoryStellarDeviceOwnerBindings.get(k);
+    if (hit && isValidStellarAccountId(hit)) return hit;
+  }
+  const disk = readStellarOwnerBindingsFile();
+  for (const k of cleanKeys) {
+    const diskHit = disk[`device:${k}`];
+    if (diskHit && isValidStellarAccountId(diskHit)) {
+      // A warm MCP worker must see switches written by the API process.
+      return diskHit;
+    }
+  }
+  const owner = resolveBoundStellarOwnerForUser(cleanKeys);
+  if (owner && isValidStellarAccountId(owner)) return owner;
+  return null;
+}
+
 export function bindStellarOwnerForUser(
   keys: ReadonlyArray<string | null | undefined>,
   ownerAddress: string
@@ -109,6 +168,10 @@ export function bindStellarOwnerForUser(
     .map((k) => String(k || '').trim().toLowerCase())
     .filter((k) => k.length >= 3);
   if (cleanKeys.length === 0) return;
+
+  if (isValidStellarAccountId(cleanOwner)) {
+    bindStellarDeviceOwnerForUser(cleanKeys, cleanOwner);
+  }
 
   const disk = readStellarOwnerBindingsFile();
   let changed = false;
@@ -143,7 +206,7 @@ export function resolveBoundStellarOwnerForUser(
   for (const k of cleanKeys) {
     const hit = disk[k];
     if (hit && (isValidStellarAccountId(hit) || isValidStellarContractId(hit))) {
-      inMemoryStellarOwnerBindings.set(k, hit);
+      // Do not pin another process's binding for the lifetime of the worker.
       return hit;
     }
   }
@@ -169,7 +232,14 @@ export interface StellarVaultTokenBalance {
   symbol: string;
   name: string;
   decimals: number;
+  /** Total spendable balance across Soroban ZK Vault (`vaultAmount`) + Classic `G...` landing account (`ownerSpendableAmount`). */
   amount: number;
+  /** Balance currently held inside the Soroban ZK Vault (`C...`) contract. */
+  vaultAmount?: number;
+  /** Spendable balance currently sitting on the Classic Stellar (`G...`) landing account above reserve. */
+  ownerSpendableAmount?: number;
+  /** Total balance (including Stellar base/subentry reserve) on the Classic Stellar (`G...`) account. */
+  ownerTotalAmount?: number;
   formattedBalance: string;
   valueUsd: number | null;
   isNative?: boolean;
@@ -212,6 +282,13 @@ export interface StellarVaultByOwnerResult {
   ownerAddress: string;
   vaultContractId: string;
   vault: DecodedStellarVaultState | null;
+  ownerAccount?: {
+    exists: boolean;
+    nativeBalanceXlm: number;
+    spendableXlm: number;
+    usdcBalance: number;
+    subentryCount: number;
+  } | null;
   tokens: StellarVaultTokenBalance[];
   explorerVaultUrl: string | null;
   rpcDegraded?: boolean;
@@ -333,6 +410,8 @@ export function validateFeeBumpInnerTransaction(params: {
   factoryContractId: string;
   networkPassphrase: string;
   allowedExtraAuthContracts?: ReadonlyArray<string>;
+  allowedDepositTokenContracts?: ReadonlyArray<string>;
+  allowedDepositVaultIds?: ReadonlyArray<string>;
   maxFeeBumpStroops: number;
   maxResourceFeeStroops: number;
 }): {
@@ -340,6 +419,8 @@ export function validateFeeBumpInnerTransaction(params: {
   targetContractId: string;
   fnName: string;
   isCreateVault: boolean;
+  isVaultDepositTransfer: boolean;
+  depositTargetVaultId?: string;
   innerFeeStroops: number;
   resourceFeeStroops: number;
   feeBumpMaxFeeStroops: number;
@@ -419,11 +500,20 @@ export function validateFeeBumpInnerTransaction(params: {
     networkPassphrase
   );
 
+  const allowedDepositTokens = new Set<string>(
+    (params.allowedDepositTokenContracts || []).filter(Boolean)
+  );
+  const allowedDepositTargets = new Set<string>(
+    [expectedVaultId, ...(params.allowedDepositVaultIds || [])].filter(Boolean)
+  );
+
   const isCreateVault = targetContractId === factoryContractId && fnName === 'create_vault';
   const isOwnerVaultAction =
     targetContractId === expectedVaultId && ALLOWED_FEE_BUMP_VAULT_FNS.has(fnName);
+  const isVaultDepositTransfer =
+    fnName === 'transfer' && allowedDepositTokens.has(targetContractId);
 
-  if (!isCreateVault && !isOwnerVaultAction) {
+  if (!isCreateVault && !isOwnerVaultAction && !isVaultDepositTransfer) {
     throw new Error(
       `Fee-bump relayer rejected unauthorized target ${targetContractId}::${fnName}.`
     );
@@ -444,9 +534,47 @@ export function validateFeeBumpInnerTransaction(params: {
     }
   }
 
+  // On SAC vault deposit transfer, verify from === parsed.source, to === caller's own C_vault, and amount > 0
+  let depositTargetVaultId: string | undefined;
+  if (isVaultDepositTransfer) {
+    const rawArgs: xdr.ScVal[] =
+      typeof invokeArgs?.args === 'function' ? invokeArgs.args() : invokeArgs?.args || [];
+    if (!Array.isArray(rawArgs) || rawArgs.length !== 3) {
+      throw new Error('Malformed SAC transfer arguments.');
+    }
+    const argFrom = String(scValToNative(rawArgs[0]!) || '').trim();
+    const argTo = String(scValToNative(rawArgs[1]!) || '').trim();
+    let argAmount = 0n;
+    try {
+      argAmount = BigInt(scValToNative(rawArgs[2]!) ?? 0);
+    } catch {
+      throw new Error('DEPOSIT_AMOUNT_INVALID: SAC transfer amount must be a positive integer.');
+    }
+    if (argFrom !== parsed.source) {
+      throw new Error(
+        `DEPOSIT_SOURCE_MISMATCH: SAC transfer source (${argFrom}) must match inner tx source (${parsed.source}).`
+      );
+    }
+    if (!allowedDepositTargets.has(argTo)) {
+      throw new Error(
+        `DEPOSIT_VAULT_MISMATCH: Fee-bump SAC transfer may only deposit into the owner's own Stellar ZK Vault.`
+      );
+    }
+    if (argAmount <= 0n) {
+      throw new Error('DEPOSIT_AMOUNT_INVALID: SAC transfer amount must be greater than zero.');
+    }
+    depositTargetVaultId = argTo;
+  }
+
   // Inspect Soroban auth entries so no sneaky sub-invocation targets an unauthorized contract
   const allowedContracts = new Set<string>(
-    [factoryContractId, expectedVaultId, ...(params.allowedExtraAuthContracts || [])].filter(Boolean)
+    [
+      factoryContractId,
+      expectedVaultId,
+      ...allowedDepositTargets,
+      ...(params.allowedExtraAuthContracts || []),
+      ...(params.allowedDepositTokenContracts || []),
+    ].filter(Boolean)
   );
   const authEntries = Array.isArray(op?.auth) ? op.auth : [];
   const assertInvocationSafe = (inv: any) => {
@@ -486,9 +614,201 @@ export function validateFeeBumpInnerTransaction(params: {
     targetContractId,
     fnName,
     isCreateVault,
+    isVaultDepositTransfer,
+    ...(depositTargetVaultId ? { depositTargetVaultId } : {}),
     innerFeeStroops,
     resourceFeeStroops,
     feeBumpMaxFeeStroops,
+  };
+}
+
+/**
+ * Pure anti-drain validator for Classic Stellar Layer-1 SDEX self-swaps between native XLM and
+ * official Stellar USDC (bidirectional: XLM <-> USDC, strict-send or strict-receive).
+ * Strictly allows ONLY:
+ *   [optional changeTrust(official USDC)] + (pathPaymentStrictReceive | pathPaymentStrictSend)
+ *   where destination === parsed.source AND {sendAsset, destAsset} === {native XLM, official USDC}.
+ */
+export function validateClassicSdexSelfSwapTx(params: {
+  parsed: Transaction;
+  usdcIssuer: string;
+  maxFeeBumpStroops: number;
+}): {
+  innerFeeStroops: number;
+  feeBumpMaxFeeStroops: number;
+  hasChangeTrust: boolean;
+  fromSymbol: 'XLM' | 'USDC';
+  toSymbol: 'XLM' | 'USDC';
+  amountSummary: string;
+} {
+  const { parsed, usdcIssuer, maxFeeBumpStroops } = params;
+  const ops = parsed.operations || [];
+  if (ops.length < 1 || ops.length > 2) {
+    throw new Error('SDEX self-swap tx must contain 1 or 2 operations.');
+  }
+  const innerFeeStroops = Number(parsed.fee || 0);
+  if (!Number.isFinite(innerFeeStroops) || innerFeeStroops <= 0) {
+    throw new Error('Invalid inner Stellar transaction fee.');
+  }
+  if (innerFeeStroops > maxFeeBumpStroops) {
+    throw new Error(
+      `FEE_BUMP_CAP_EXCEEDED: Inner transaction fee (${innerFeeStroops} stroops) exceeds relayer cap (${maxFeeBumpStroops} stroops).`
+    );
+  }
+
+  const isOfficialUsdc = (asset: any) =>
+    Boolean(
+      asset &&
+        String(asset.code || '').toUpperCase() === 'USDC' &&
+        String(asset.issuer || '').toUpperCase() === usdcIssuer.toUpperCase()
+    );
+  const isNativeXlm = (asset: any) =>
+    Boolean(asset && typeof asset.isNative === 'function' && asset.isNative());
+
+  let hasChangeTrust = false;
+  let pathOp: any;
+  if (ops.length === 2) {
+    const trustOp = ops[0] as any;
+    if (trustOp?.type !== 'changeTrust') {
+      throw new Error(`Rejected unauthorized first operation "${trustOp?.type}".`);
+    }
+    if (!isOfficialUsdc(trustOp.line)) {
+      throw new Error('SDEX changeTrust may only add the official Stellar USDC trustline.');
+    }
+    hasChangeTrust = true;
+    pathOp = ops[1] as any;
+  } else {
+    pathOp = ops[0] as any;
+  }
+
+  if (pathOp?.type !== 'pathPaymentStrictReceive' && pathOp?.type !== 'pathPaymentStrictSend') {
+    throw new Error(`Rejected unauthorized Stellar operation "${pathOp?.type}".`);
+  }
+  if (String(pathOp.destination || '') !== parsed.source) {
+    throw new Error(
+      'SDEX_DESTINATION_MISMATCH: Self-swap destination must strictly match the signer account.'
+    );
+  }
+
+  const xlmToUsdc = isNativeXlm(pathOp.sendAsset) && isOfficialUsdc(pathOp.destAsset);
+  const usdcToXlm = isOfficialUsdc(pathOp.sendAsset) && isNativeXlm(pathOp.destAsset);
+  if (!xlmToUsdc && !usdcToXlm) {
+    throw new Error('SDEX self-swap must convert between native XLM and official Stellar USDC.');
+  }
+
+  if (pathOp.type === 'pathPaymentStrictReceive') {
+    if (!(Number(pathOp.destAmount) > 0) || !(Number(pathOp.sendMax) > 0)) {
+      throw new Error('SDEX conversion amounts must be positive.');
+    }
+  } else {
+    if (!(Number(pathOp.sendAmount) > 0) || !(Number(pathOp.destMin) > 0)) {
+      throw new Error('SDEX conversion amounts must be positive.');
+    }
+  }
+
+  const feeBumpMaxFeeStroops = Math.min(
+    Math.max(innerFeeStroops + 50_000, 100_000),
+    maxFeeBumpStroops
+  );
+  return {
+    innerFeeStroops,
+    feeBumpMaxFeeStroops,
+    hasChangeTrust,
+    fromSymbol: xlmToUsdc ? 'XLM' : 'USDC',
+    toSymbol: xlmToUsdc ? 'USDC' : 'XLM',
+    amountSummary:
+      pathOp.type === 'pathPaymentStrictSend'
+        ? `${pathOp.sendAmount} ${xlmToUsdc ? 'XLM' : 'USDC'} -> min ${pathOp.destMin} ${xlmToUsdc ? 'USDC' : 'XLM'}`
+        : `max ${pathOp.sendMax} ${xlmToUsdc ? 'XLM' : 'USDC'} -> ${pathOp.destAmount} ${xlmToUsdc ? 'USDC' : 'XLM'}`,
+  };
+}
+
+/**
+ * Pure anti-drain security validator for 0-gas Fee-Bump Classic Stellar XLM -> USDC SDEX
+ * self-conversion transactions. Strictly allows ONLY:
+ *   [optional changeTrust(official USDC)] + pathPaymentStrictReceive(XLM -> official USDC, destination === source)
+ */
+export function validateClassicXlmToUsdcConvertTx(params: {
+  parsed: Transaction;
+  usdcIssuer: string;
+  maxFeeBumpStroops: number;
+}): {
+  innerFeeStroops: number;
+  feeBumpMaxFeeStroops: number;
+  hasChangeTrust: boolean;
+  destAmountUsdc: string;
+  sendMaxXlm: string;
+} {
+  const { parsed, usdcIssuer, maxFeeBumpStroops } = params;
+  const ops = parsed.operations || [];
+  if (ops.length < 1 || ops.length > 2) {
+    throw new Error('SDEX conversion tx must contain 1 or 2 operations.');
+  }
+  const innerFeeStroops = Number(parsed.fee || 0);
+  if (!Number.isFinite(innerFeeStroops) || innerFeeStroops <= 0) {
+    throw new Error('Invalid inner Stellar transaction fee.');
+  }
+  if (innerFeeStroops > maxFeeBumpStroops) {
+    throw new Error(
+      `FEE_BUMP_CAP_EXCEEDED: Inner transaction fee (${innerFeeStroops} stroops) exceeds relayer cap (${maxFeeBumpStroops} stroops).`
+    );
+  }
+
+  let hasChangeTrust = false;
+  let pathOp: any;
+  if (ops.length === 2) {
+    const trustOp = ops[0] as any;
+    if (trustOp?.type !== 'changeTrust') {
+      throw new Error(`Rejected unauthorized first operation "${trustOp?.type}".`);
+    }
+    const line = trustOp.line;
+    if (
+      !line ||
+      String(line.code || '').toUpperCase() !== 'USDC' ||
+      String(line.issuer || '').toUpperCase() !== usdcIssuer.toUpperCase()
+    ) {
+      throw new Error('SDEX changeTrust may only add the official Stellar USDC trustline.');
+    }
+    hasChangeTrust = true;
+    pathOp = ops[1] as any;
+  } else {
+    pathOp = ops[0] as any;
+  }
+
+  if (pathOp?.type !== 'pathPaymentStrictReceive') {
+    throw new Error(`Rejected unauthorized Stellar operation "${pathOp?.type}".`);
+  }
+  if (String(pathOp.destination || '') !== parsed.source) {
+    throw new Error(
+      'SDEX_DESTINATION_MISMATCH: Self-conversion destination must strictly match the signer account.'
+    );
+  }
+  const sendAsset = pathOp.sendAsset;
+  const destAsset = pathOp.destAsset;
+  if (!sendAsset || typeof sendAsset.isNative !== 'function' || !sendAsset.isNative()) {
+    throw new Error('SDEX conversion sendAsset must be native XLM.');
+  }
+  if (
+    !destAsset ||
+    String(destAsset.code || '').toUpperCase() !== 'USDC' ||
+    String(destAsset.issuer || '').toUpperCase() !== usdcIssuer.toUpperCase()
+  ) {
+    throw new Error('SDEX conversion destAsset must be official Stellar USDC.');
+  }
+  if (!(Number(pathOp.destAmount) > 0) || !(Number(pathOp.sendMax) > 0)) {
+    throw new Error('SDEX conversion amounts must be positive.');
+  }
+
+  const feeBumpMaxFeeStroops = Math.min(
+    Math.max(innerFeeStroops + 50_000, 100_000),
+    maxFeeBumpStroops
+  );
+  return {
+    innerFeeStroops,
+    feeBumpMaxFeeStroops,
+    hasChangeTrust,
+    destAmountUsdc: String(pathOp.destAmount),
+    sendMaxXlm: String(pathOp.sendMax),
   };
 }
 
@@ -590,10 +910,6 @@ function decodeVaultErrorFromMessage(msg: string): string {
 export class StellarVaultService {
   private readonly cachedRelayerByNetwork = new Map<StellarNetworkId, Keypair | null>();
   private readonly serversByUrl = new Map<string, sorobanRpc.Server>();
-  private readonly vaultSnapshotCache = new Map<
-    string,
-    { cachedAtMs: number; snapshot: StellarVaultByOwnerResult }
-  >();
   private readonly lastFaucetByVault = new Map<string, number>();
 
   constructor(private readonly coingecko: CoinGeckoAnalystService) {}
@@ -604,18 +920,7 @@ export class StellarVaultService {
 
   getServer(networkOverride?: StellarNetworkId): sorobanRpc.Server {
     const network = this.getNetwork(networkOverride);
-    const rpcUrl = getStellarRpcUrl(network);
-    if (!rpcUrl) {
-      const suffix = getStellarNetworkEnvSuffix(network);
-      throw new Error(`STELLAR_RPC_URL_${suffix} is not configured in backend/.env`);
-    }
-    const existing = this.serversByUrl.get(rpcUrl);
-    if (existing) return existing;
-    const server = new sorobanRpc.Server(rpcUrl, {
-      allowHttp: rpcUrl.startsWith('http://'),
-    });
-    this.serversByUrl.set(rpcUrl, server);
-    return server;
+    return getHealthySorobanServer(network);
   }
 
   getRelayerKeypair(networkOverride?: string | null): Keypair | null {
@@ -651,7 +956,7 @@ export class StellarVaultService {
   }
 
   private async simulateReadOnly(
-    server: sorobanRpc.Server,
+    _server: sorobanRpc.Server,
     networkPassphrase: string,
     contractId: string,
     method: string,
@@ -671,7 +976,10 @@ export class StellarVaultService {
       .setTimeout(30)
       .build();
 
-    const sim = await server.simulateTransaction(tx);
+    const inferredNet: StellarNetworkId = /test/i.test(networkPassphrase) ? 'testnet' : 'mainnet';
+    const sim = await withSorobanRpcFailover(inferredNet, (rpcServer) =>
+      rpcServer.simulateTransaction(tx)
+    );
     if (sorobanRpc.Api.isSimulationError(sim)) {
       return null;
     }
@@ -715,12 +1023,21 @@ export class StellarVaultService {
   private async ensureAccountExistsOnLedger(
     ownerAddress: string,
     network: StellarNetworkId,
-    callerPrincipalKey?: string | null
-  ): Promise<boolean> {
+    callerPrincipalKey?: string | null,
+    vaultOwnerForPreFundCheck?: string | null
+  ): Promise<{
+    exists: boolean;
+    createdByRelayer: boolean;
+    activationAdvance?: {
+      relayerAddress: string;
+      amountXlm: number;
+      amountBaseUnits: string;
+    };
+  }> {
     const server = this.getServer(network);
     try {
       await server.getAccount(ownerAddress);
-      return true;
+      return { exists: true, createdByRelayer: false };
     } catch {
       // Account does not yet exist on ledger
     }
@@ -736,7 +1053,7 @@ export class StellarVaultService {
           );
           if (res.ok) {
             await server.getAccount(ownerAddress);
-            return true;
+            return { exists: true, createdByRelayer: false };
           }
         } catch {
           // fall through to relayer createAccount fallback on Testnet
@@ -745,11 +1062,51 @@ export class StellarVaultService {
     }
 
     // Mainnet anti-drain guard: never allow unauthenticated or repeated Mainnet `createAccount` calls.
+    // Exception: when the user's own deterministic Soroban Vault (`C_vault`, owned by either their
+    // Classic `G...` key OR their CAP-0051 Passkey Smart-Account `C...`) already holds >= 1.5 XLM
+    // on-chain, allow a one-time self-reimbursing 1.05 XLM activation advance so the user can
+    // deploy/bridge their own funds without external top-up.
+    let selfReimbursedFromPreFundedVault = false;
     if (network === 'mainnet') {
-      if (!isStellarMainnetAccountActivationSponsored()) {
-        throw new Error(
-          `MAINNET_ACCOUNT_NOT_ACTIVATED: Send at least 1.5 XLM to your Stellar owner address (${ownerAddress}) to activate it on Stellar Mainnet before deploying your vault.`
-        );
+      const envCfg = getStellarEnvironmentConfig(network);
+      const sponsored = isStellarMainnetAccountActivationSponsored();
+      if (!sponsored) {
+        let preFundedVaultXlm = 0;
+        const effectiveVaultOwner =
+          vaultOwnerForPreFundCheck &&
+          (isValidStellarAccountId(vaultOwnerForPreFundCheck) ||
+            isValidStellarContractId(vaultOwnerForPreFundCheck))
+            ? vaultOwnerForPreFundCheck
+            : ownerAddress;
+        if (
+          envCfg.factoryContractId &&
+          envCfg.nativeSacId &&
+          (isValidStellarAccountId(effectiveVaultOwner) ||
+            isValidStellarContractId(effectiveVaultOwner))
+        ) {
+          const vaultContractId = deriveStellarVaultContractId(
+            envCfg.factoryContractId,
+            effectiveVaultOwner,
+            envCfg.networkPassphrase
+          );
+          const rawBal = await this.simulateReadOnly(
+            server,
+            envCfg.networkPassphrase,
+            envCfg.nativeSacId,
+            'balance',
+            [Address.fromString(vaultContractId).toScVal()]
+          ).catch(() => null);
+          if (rawBal !== null && rawBal !== undefined) {
+            preFundedVaultXlm = Number(BigInt(rawBal)) / STELLAR_STROOPS_PER_XLM;
+          }
+        }
+        if (preFundedVaultXlm >= 1.5) {
+          selfReimbursedFromPreFundedVault = true;
+        } else {
+          throw new Error(
+            `MAINNET_ACCOUNT_NOT_ACTIVATED: Send at least 1.5 XLM to your Stellar owner address (${ownerAddress}) to activate it on Stellar Mainnet before deploying your vault.`
+          );
+        }
       }
       const cleanPrincipal = String(callerPrincipalKey || '').trim().toLowerCase();
       if (!cleanPrincipal) {
@@ -766,7 +1123,7 @@ export class StellarVaultService {
       }
     }
 
-    // Relayer-sponsored account activation (1.5 XLM on Testnet, minimal 1.05 XLM on Mainnet when explicitly enabled)
+    // Relayer-sponsored account activation (1.5 XLM on Testnet, minimal 1.05 XLM on Mainnet)
     const relayer = this.getRelayerKeypair(network);
     if (!relayer) {
       throw new Error(
@@ -795,10 +1152,24 @@ export class StellarVaultService {
       await saveProtocolObjectId(
         `stellar_mainnet_activated_${String(callerPrincipalKey).trim().toLowerCase()}`,
         ownerAddress,
-        'One-time sponsored Stellar Mainnet owner account activation'
+        selfReimbursedFromPreFundedVault
+          ? 'One-time self-reimbursing Stellar Mainnet activation from pre-funded vault'
+          : 'One-time sponsored Stellar Mainnet owner account activation'
       ).catch(() => {});
     }
-    return true;
+    return {
+      exists: true,
+      createdByRelayer: true,
+      ...(selfReimbursedFromPreFundedVault
+        ? {
+            activationAdvance: {
+              relayerAddress: relayer.publicKey(),
+              amountXlm: 1.05,
+              amountBaseUnits: '10500000',
+            },
+          }
+        : {}),
+    };
   }
 
   private async transferSacFromRelayer(params: {
@@ -1050,7 +1421,6 @@ export class StellarVaultService {
     const explorerOwnerUrl = explorerBase
       ? `${explorerBase}/${isValidStellarContractId(ownerAddress) ? 'contract' : 'account'}/${ownerAddress}`
       : '';
-    const cacheKey = `${network}:${envCfg.factoryContractId}:${ownerAddress}`;
 
     const xlmPricePromise = this.coingecko
       .getSimplePrices(['stellar'], ['usd'])
@@ -1059,7 +1429,7 @@ export class StellarVaultService {
 
     try {
       const server = this.getServer(network);
-      const [xlmPriceUsd, rawVaultView, rawUsdcBal, rawUsdcPolicy] = await Promise.all([
+      const [xlmPriceUsd, rawVaultView, rawUsdcBal, rawUsdcPolicy, horizonOwner] = await Promise.all([
         xlmPricePromise,
         this.simulateReadOnly(server, envCfg.networkPassphrase, vaultContractId, 'get_vault', []),
         envCfg.usdcSacId
@@ -1076,6 +1446,9 @@ export class StellarVaultService {
               [Address.fromString(envCfg.usdcSacId).toScVal()]
             )
           : Promise.resolve(null),
+        isValidStellarAccountId(ownerAddress)
+          ? this.getAccountHorizonStatus(ownerAddress, network).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const validXlmPrice = Number.isFinite(xlmPriceUsd) ? xlmPriceUsd : null;
@@ -1084,6 +1457,19 @@ export class StellarVaultService {
       const usdcPolicy = envCfg.usdcSacId
         ? decodeSorobanPolicyStruct(rawUsdcPolicy, envCfg.usdcSacId, 7)
         : null;
+      const ownerAccount =
+        horizonOwner && typeof horizonOwner.exists === 'boolean'
+          ? {
+              exists: Boolean(horizonOwner.exists),
+              nativeBalanceXlm: Number(Number(horizonOwner.nativeBalanceXlm ?? 0).toFixed(6)),
+              spendableXlm: Math.max(0, Number(Number(horizonOwner.spendableXlm ?? 0).toFixed(6))),
+              usdcBalance: Math.max(0, Number(Number(horizonOwner.usdcBalance ?? 0).toFixed(6))),
+              subentryCount: Number(horizonOwner.subentryCount ?? 0),
+            }
+          : null;
+      const ownerSpendableXlm = ownerAccount?.exists ? ownerAccount.spendableXlm : 0;
+      const ownerTotalXlm = ownerAccount?.exists ? ownerAccount.nativeBalanceXlm : 0;
+      const ownerUsdcBal = ownerAccount?.exists ? ownerAccount.usdcBalance : 0;
 
       if (!rawVaultView || !rawVaultView.config) {
         // Vault not yet deployed; still read live native SAC balance in case user pre-funded C_vault!
@@ -1093,9 +1479,15 @@ export class StellarVaultService {
           envCfg.nativeSacId,
           'balance',
           [Address.fromString(vaultContractId).toScVal()]
-        ).catch(() => null);
-        const nativeStroops = rawNativeBal !== null && rawNativeBal !== undefined ? BigInt(rawNativeBal) : 0n;
+        );
+        if (rawNativeBal == null) {
+          throw new Error('Could not verify the native Stellar vault balance.');
+        }
+        const nativeStroops = BigInt(rawNativeBal);
         const nativeXlm = Number(nativeStroops) / STELLAR_STROOPS_PER_XLM;
+        // Reflect 100% of live on-chain balance (Soroban Vault C... + Classic Account G...) matching Stellar Expert
+        const totalOnChainXlm = Number((nativeXlm + ownerTotalXlm).toFixed(6));
+        const totalOnChainUsdc = Number((usdcAmount + ownerUsdcBal).toFixed(6));
 
         const result: StellarVaultByOwnerResult = {
           exists: false,
@@ -1108,15 +1500,19 @@ export class StellarVaultService {
           ownerAddress,
           vaultContractId,
           vault: null,
+          ownerAccount,
           tokens: [
             {
               contractId: envCfg.nativeSacId,
               symbol: 'XLM',
               name: 'Stellar Lumens (SAC)',
               decimals: 7,
-              amount: Number(nativeXlm.toFixed(6)),
-              formattedBalance: `${nativeXlm.toFixed(4)} XLM`,
-              valueUsd: validXlmPrice !== null ? Number((nativeXlm * validXlmPrice).toFixed(2)) : null,
+              amount: totalOnChainXlm,
+              vaultAmount: Number(nativeXlm.toFixed(6)),
+              ownerSpendableAmount: ownerSpendableXlm,
+              ownerTotalAmount: ownerTotalXlm,
+              formattedBalance: `${totalOnChainXlm.toFixed(4)} XLM`,
+              valueUsd: validXlmPrice !== null ? Number((totalOnChainXlm * validXlmPrice).toFixed(2)) : null,
               isNative: true,
             },
             ...(envCfg.usdcSacId
@@ -1126,9 +1522,12 @@ export class StellarVaultService {
                     symbol: 'USDC',
                     name: 'USD Coin (Stellar SAC)',
                     decimals: 7,
-                    amount: Number(usdcAmount.toFixed(6)),
-                    formattedBalance: `${usdcAmount.toFixed(2)} USDC`,
-                    valueUsd: Number(usdcAmount.toFixed(2)),
+                    amount: totalOnChainUsdc,
+                    vaultAmount: Number(usdcAmount.toFixed(6)),
+                    ownerSpendableAmount: ownerUsdcBal,
+                    ownerTotalAmount: ownerUsdcBal,
+                    formattedBalance: `${totalOnChainUsdc.toFixed(2)} USDC`,
+                    valueUsd: Number(totalOnChainUsdc.toFixed(2)),
                     tokenPolicy: usdcPolicy,
                   },
                 ]
@@ -1136,7 +1535,6 @@ export class StellarVaultService {
           ],
           explorerVaultUrl,
         };
-        this.setCachedSnapshot(cacheKey, result);
         return result;
       }
 
@@ -1148,6 +1546,8 @@ export class StellarVaultService {
       );
       const nativeStroops = BigInt(rawVaultView.native_balance ?? 0);
       const nativeXlm = Number(nativeStroops) / STELLAR_STROOPS_PER_XLM;
+      const totalOnChainXlm = Number((nativeXlm + ownerTotalXlm).toFixed(6));
+      const totalOnChainUsdc = Number((usdcAmount + ownerUsdcBal).toFixed(6));
       const idBytes = cfg.identity_hash instanceof Uint8Array
         ? Buffer.from(cfg.identity_hash)
         : Buffer.from(cfg.identity_hash || []);
@@ -1186,9 +1586,12 @@ export class StellarVaultService {
           symbol: 'XLM',
           name: 'Stellar Lumens (SAC)',
           decimals: 7,
-          amount: Number(nativeXlm.toFixed(6)),
-          formattedBalance: `${nativeXlm.toFixed(4)} XLM`,
-          valueUsd: validXlmPrice !== null ? Number((nativeXlm * validXlmPrice).toFixed(2)) : null,
+          amount: totalOnChainXlm,
+          vaultAmount: Number(nativeXlm.toFixed(6)),
+          ownerSpendableAmount: ownerSpendableXlm,
+          ownerTotalAmount: ownerTotalXlm,
+          formattedBalance: `${totalOnChainXlm.toFixed(4)} XLM`,
+          valueUsd: validXlmPrice !== null ? Number((totalOnChainXlm * validXlmPrice).toFixed(2)) : null,
           isNative: true,
           tokenPolicy: nativePol,
         },
@@ -1199,9 +1602,12 @@ export class StellarVaultService {
                 symbol: 'USDC',
                 name: 'USD Coin (Stellar SAC)',
                 decimals: 7,
-                amount: Number(usdcAmount.toFixed(6)),
-                formattedBalance: `${usdcAmount.toFixed(2)} USDC`,
-                valueUsd: Number(usdcAmount.toFixed(2)),
+                amount: totalOnChainUsdc,
+                vaultAmount: Number(usdcAmount.toFixed(6)),
+                ownerSpendableAmount: ownerUsdcBal,
+                ownerTotalAmount: ownerUsdcBal,
+                formattedBalance: `${totalOnChainUsdc.toFixed(2)} USDC`,
+                valueUsd: Number(totalOnChainUsdc.toFixed(2)),
                 tokenPolicy: usdcPolicy,
               },
             ]
@@ -1219,41 +1625,15 @@ export class StellarVaultService {
         ownerAddress,
         vaultContractId,
         vault: decoded,
+        ownerAccount,
         tokens,
         explorerVaultUrl,
       };
-      this.setCachedSnapshot(cacheKey, result);
       return result;
     } catch (err) {
-      const cached = this.getFreshCachedSnapshot(cacheKey);
-      if (cached) {
-        return {
-          ...cached,
-          rpcDegraded: true,
-          stale: true,
-          rpcWarning: 'Soroban RPC is temporarily unreachable; showing your last synced vault snapshot.',
-        };
-      }
+      // Never serve stored/cached Stellar balances when live RPC is unreachable — chain is the sole source of truth.
       throw err;
     }
-  }
-
-  private setCachedSnapshot(key: string, snapshot: StellarVaultByOwnerResult) {
-    if (this.vaultSnapshotCache.size >= VAULT_SNAPSHOT_CACHE_MAX_ENTRIES) {
-      const first = this.vaultSnapshotCache.keys().next().value;
-      if (first) this.vaultSnapshotCache.delete(first);
-    }
-    this.vaultSnapshotCache.set(key, { cachedAtMs: Date.now(), snapshot });
-  }
-
-  private getFreshCachedSnapshot(key: string): StellarVaultByOwnerResult | null {
-    const entry = this.vaultSnapshotCache.get(key);
-    if (!entry) return null;
-    if (Date.now() - entry.cachedAtMs > VAULT_SNAPSHOT_CACHE_TTL_MS) {
-      this.vaultSnapshotCache.delete(key);
-      return null;
-    }
-    return entry.snapshot;
   }
 
   async buildInitVaultTransaction(params: {
@@ -1269,7 +1649,7 @@ export class StellarVaultService {
     const server = this.getServer(network);
 
     // Ensure the owner's device-local Ed25519 account exists on ledger so Soroban auth & fee-bump succeed
-    await this.ensureAccountExistsOnLedger(
+    const ensured = await this.ensureAccountExistsOnLedger(
       params.ownerAddress,
       network,
       params.callerPrincipalKey
@@ -1327,6 +1707,34 @@ export class StellarVaultService {
       networkPassphrase: envCfg.networkPassphrase,
       feeBumpSponsored: Boolean(this.getRelayerKeypair(network)),
       transactionXdr: prepared.toXDR(),
+      ...(ensured.activationAdvance ? { activationAdvance: ensured.activationAdvance } : {}),
+    };
+  }
+
+  /**
+   * Ensures a Classic Stellar `G...` bridge-hopper account exists on-ledger so a live Passkey-owned
+   * (`C...`) Stellar ZK Vault holding >= 1.5 XLM can bridge out via NEAR Intents 1Click Memo payments
+   * with zero manual user activation (1.05 XLM advance reimbursed immediately from the vault).
+   */
+  async ensureBridgeHopperAccountOnLedger(params: {
+    deviceOwnerG: string;
+    vaultOwnerAddress: string;
+    network?: string;
+    callerPrincipalKey?: string | null;
+  }) {
+    const network = this.getNetwork(params.network);
+    const ensured = await this.ensureAccountExistsOnLedger(
+      params.deviceOwnerG,
+      network,
+      params.callerPrincipalKey,
+      params.vaultOwnerAddress
+    );
+    return {
+      ok: true,
+      network,
+      deviceOwnerG: params.deviceOwnerG,
+      alreadyActivated: !ensured.createdByRelayer,
+      ...(ensured.activationAdvance ? { activationAdvance: ensured.activationAdvance } : {}),
     };
   }
 
@@ -1475,14 +1883,535 @@ export class StellarVaultService {
     };
   }
 
+  async buildDepositToVaultTransaction(params: {
+    ownerAddress: string;
+    vaultOwnerAddress?: string | null;
+    tokenContractId: string;
+    amountBaseUnits: bigint;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const server = this.getServer(network);
+
+    const allowedTokens = new Set([envCfg.nativeSacId, envCfg.usdcSacId].filter(Boolean));
+    if (!allowedTokens.has(params.tokenContractId)) {
+      throw new Error(
+        'Fee-bump vault deposits only support official Stellar XLM SAC and USDC SAC tokens.'
+      );
+    }
+    if (params.amountBaseUnits <= 0n) {
+      throw new Error('Deposit amountBaseUnits must be positive.');
+    }
+
+    const effectiveVaultOwner =
+      params.vaultOwnerAddress &&
+      (isValidStellarAccountId(params.vaultOwnerAddress) ||
+        isValidStellarContractId(params.vaultOwnerAddress))
+        ? params.vaultOwnerAddress.trim()
+        : params.ownerAddress;
+
+    const vaultContractId = deriveStellarVaultContractId(
+      envCfg.factoryContractId,
+      effectiveVaultOwner,
+      envCfg.networkPassphrase
+    );
+
+    const ownerAccount = await server.getAccount(params.ownerAddress);
+    const sac = new Contract(params.tokenContractId);
+    const rawTx = new TransactionBuilder(ownerAccount, {
+      fee: BASE_FEE,
+      networkPassphrase: envCfg.networkPassphrase,
+    })
+      .addOperation(
+        sac.call(
+          'transfer',
+          Address.fromString(params.ownerAddress).toScVal(),
+          Address.fromString(vaultContractId).toScVal(),
+          nativeToScVal(params.amountBaseUnits, { type: 'i128' })
+        )
+      )
+      .setTimeout(120)
+      .build();
+
+    const prepared = await server.prepareTransaction(rawTx);
+    return {
+      ok: true,
+      network,
+      vaultContractId,
+      tokenContractId: params.tokenContractId,
+      networkPassphrase: envCfg.networkPassphrase,
+      feeBumpSponsored: Boolean(this.getRelayerKeypair(network)),
+      transactionXdr: prepared.toXDR(),
+    };
+  }
+
+  async getAccountHorizonStatus(accountId: string, networkOverride?: string) {
+    const network = this.getNetwork(networkOverride);
+    const envCfg = getStellarEnvironmentConfig(network);
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!isValidStellarAccountId(accountId) || !horizonUrl) {
+      return {
+        ok: true,
+        network,
+        accountId,
+        exists: false,
+        nativeBalanceXlm: 0,
+        spendableXlm: 0,
+        hasUsdcTrustline: false,
+        usdcBalance: 0,
+        subentryCount: 0,
+      };
+    }
+    try {
+      const res = await fetch(`${horizonUrl}/accounts/${encodeURIComponent(accountId)}`, {
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (res.status === 404) {
+        return {
+          ok: true,
+          network,
+          accountId,
+          exists: false,
+          nativeBalanceXlm: 0,
+          spendableXlm: 0,
+          hasUsdcTrustline: false,
+          usdcBalance: 0,
+          subentryCount: 0,
+        };
+      }
+      if (!res.ok) {
+        throw new Error(`Horizon HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as any;
+      const subentryCount = Number(data?.subentry_count ?? 0);
+      const balances: any[] = Array.isArray(data?.balances) ? data.balances : [];
+      const nativeRow = balances.find((b) => b.asset_type === 'native');
+      const usdcIssuer = envCfg.usdcIssuer || '';
+      const usdcRow = usdcIssuer
+        ? balances.find(
+            (b) =>
+              b.asset_code === 'USDC' &&
+              String(b.asset_issuer || '').toUpperCase() === usdcIssuer.toUpperCase()
+          )
+        : null;
+      const nativeBalanceXlm = Number(nativeRow?.balance || 0);
+      const baseReserve = 1 + subentryCount * 0.5 + 0.05;
+      const spendableXlm = Math.max(0, Number((nativeBalanceXlm - baseReserve).toFixed(7)));
+      return {
+        ok: true,
+        network,
+        accountId,
+        exists: true,
+        nativeBalanceXlm,
+        spendableXlm,
+        hasUsdcTrustline: Boolean(usdcRow),
+        usdcBalance: Number(usdcRow?.balance || 0),
+        subentryCount,
+      };
+    } catch {
+      return {
+        ok: true,
+        network,
+        accountId,
+        exists: false,
+        nativeBalanceXlm: 0,
+        spendableXlm: 0,
+        hasUsdcTrustline: false,
+        usdcBalance: 0,
+        subentryCount: 0,
+      };
+    }
+  }
+
+  /**
+   * Builds a 0-gas-eligible Classic Stellar SDEX transaction that optionally adds the official
+   * USDC trustline (`Operation.changeTrust`) and atomically converts native XLM -> exact desired
+   * USDC (`Operation.pathPaymentStrictReceive`) strictly into the caller's own `G...` account.
+   */
+  async buildConvertXlmToUsdcTransaction(params: {
+    ownerAddress: string;
+    destinationAmountUsdc: number;
+    maxSendXlm?: number | null;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!horizonUrl || !envCfg.usdcIssuer) {
+      throw new Error(`Stellar ${network} Horizon URL or USDC issuer is not configured.`);
+    }
+    const destAmountNum = Number(params.destinationAmountUsdc);
+    if (!Number.isFinite(destAmountNum) || destAmountNum <= 0) {
+      throw new Error('destinationAmountUsdc must be greater than zero.');
+    }
+    const destAmountStr = destAmountNum.toFixed(7);
+
+    const [accRes, pathRes] = await Promise.all([
+      fetch(`${horizonUrl}/accounts/${encodeURIComponent(params.ownerAddress)}`, {
+        signal: AbortSignal.timeout(10_000),
+      }),
+      fetch(
+        `${horizonUrl}/paths/strict-receive?source_assets=native&destination_asset_type=credit_alphanum4&destination_asset_code=USDC&destination_asset_issuer=${encodeURIComponent(envCfg.usdcIssuer)}&destination_amount=${encodeURIComponent(destAmountStr)}`,
+        { signal: AbortSignal.timeout(10_000) }
+      ),
+    ]);
+
+    if (!accRes.ok) {
+      throw new Error(
+        `Stellar account ${params.ownerAddress.slice(0, 6)}… is not activated on Stellar ${network} yet.`
+      );
+    }
+    if (!pathRes.ok) {
+      throw new Error(`Could not fetch Stellar SDEX XLM->USDC conversion path (HTTP ${pathRes.status}).`);
+    }
+    const accData = (await accRes.json()) as any;
+    const pathData = (await pathRes.json()) as any;
+    const records: any[] = Array.isArray(pathData?._embedded?.records)
+      ? pathData._embedded.records
+      : [];
+    const best = records
+      .filter((r) => Number(r?.source_amount) > 0)
+      .sort((a, b) => Number(a.source_amount) - Number(b.source_amount))[0];
+    if (!best) {
+      throw new Error(`No live Stellar SDEX liquidity path found for XLM -> ${destAmountNum} USDC.`);
+    }
+
+    const balances: any[] = Array.isArray(accData?.balances) ? accData.balances : [];
+    const hasUsdcTrustline = balances.some(
+      (b) =>
+        b.asset_code === 'USDC' &&
+        String(b.asset_issuer || '').toUpperCase() === envCfg.usdcIssuer.toUpperCase()
+    );
+    const nativeBal = Number(balances.find((b) => b.asset_type === 'native')?.balance || 0);
+    const subentriesAfter = Number(accData?.subentry_count ?? 0) + (hasUsdcTrustline ? 0 : 1);
+    const maxSpendableAfterReserve = Math.max(0, nativeBal - (1 + subentriesAfter * 0.5 + 0.05));
+
+    const estimatedSendXlm = Number(best.source_amount);
+    const desiredMaxXlm =
+      params.maxSendXlm && Number(params.maxSendXlm) > estimatedSendXlm
+        ? Number(params.maxSendXlm)
+        : Number((estimatedSendXlm * 1.06).toFixed(7));
+    const sendMaxXlm = Math.min(desiredMaxXlm, Number(maxSpendableAfterReserve.toFixed(7)));
+    if (sendMaxXlm < estimatedSendXlm) {
+      throw new Error(
+        `Insufficient spendable XLM (${maxSpendableAfterReserve.toFixed(4)} XLM after reserve) to convert to ${destAmountNum} USDC (needs ~${estimatedSendXlm.toFixed(4)} XLM).`
+      );
+    }
+
+    const usdcAsset = new Asset('USDC', envCfg.usdcIssuer);
+    const pathAssets: Asset[] = Array.isArray(best.path)
+      ? best.path
+          .map((p: any) =>
+            p.asset_type === 'native'
+              ? Asset.native()
+              : p.asset_code && p.asset_issuer
+                ? new Asset(String(p.asset_code), String(p.asset_issuer))
+                : null
+          )
+          .filter((a: Asset | null): a is Asset => a !== null)
+      : [];
+
+    const sourceAcc = new Account(params.ownerAddress, String(accData?.sequence || '0'));
+    const builder = new TransactionBuilder(sourceAcc, {
+      fee: BASE_FEE,
+      networkPassphrase: envCfg.networkPassphrase,
+    });
+    if (!hasUsdcTrustline) {
+      builder.addOperation(Operation.changeTrust({ asset: usdcAsset }));
+    }
+    builder.addOperation(
+      Operation.pathPaymentStrictReceive({
+        sendAsset: Asset.native(),
+        sendMax: sendMaxXlm.toFixed(7),
+        destination: params.ownerAddress,
+        destAsset: usdcAsset,
+        destAmount: destAmountStr,
+        path: pathAssets,
+      })
+    );
+    const tx = builder.setTimeout(180).build();
+
+    return {
+      ok: true,
+      network,
+      networkPassphrase: envCfg.networkPassphrase,
+      addedTrustline: !hasUsdcTrustline,
+      estimatedSendXlm,
+      sendMaxXlm,
+      destAmountUsdc: destAmountStr,
+      transactionXdr: tx.toXDR(),
+    };
+  }
+
+  /**
+   * Builds an unsigned same-chain Classic Stellar Layer-1 SDEX self-swap transaction
+   * (`XLM -> USDC` or `USDC -> XLM`) using Horizon `/paths/strict-send`, automatically adding
+   * the official USDC trustline when swapping `XLM -> USDC` without an existing trustline.
+   */
+  async buildStellarSdexSwapTransaction(params: {
+    ownerAddress: string;
+    fromSymbol: 'XLM' | 'USDC';
+    toSymbol: 'XLM' | 'USDC';
+    amountUi: number;
+    slippageBps?: number;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!horizonUrl || !envCfg.usdcIssuer) {
+      throw new Error(`Stellar ${network} Horizon URL or USDC issuer is not configured.`);
+    }
+    const fromSym = params.fromSymbol.toUpperCase() === 'USDC' ? 'USDC' : 'XLM';
+    const toSym = params.toSymbol.toUpperCase() === 'USDC' ? 'USDC' : 'XLM';
+    if (fromSym === toSym) {
+      throw new Error('Origin and destination Stellar assets must be different.');
+    }
+    const amtNum = Number(params.amountUi);
+    if (!Number.isFinite(amtNum) || amtNum <= 0) {
+      throw new Error('amountUi must be greater than zero.');
+    }
+    const amtStr = amtNum.toFixed(7);
+    const slippageBps = Math.max(10, Math.min(2000, Math.trunc(Number(params.slippageBps ?? 100) || 100)));
+
+    const qs = new URLSearchParams({ source_amount: amtStr });
+    if (fromSym === 'XLM') {
+      qs.set('source_asset_type', 'native');
+      qs.set('destination_assets', `USDC:${envCfg.usdcIssuer}`);
+    } else {
+      qs.set('source_asset_type', 'credit_alphanum4');
+      qs.set('source_asset_code', 'USDC');
+      qs.set('source_asset_issuer', envCfg.usdcIssuer);
+      qs.set('destination_assets', 'native');
+    }
+
+    const [accRes, pathRes] = await Promise.all([
+      fetch(`${horizonUrl}/accounts/${encodeURIComponent(params.ownerAddress)}`, {
+        signal: AbortSignal.timeout(10_000),
+      }),
+      fetch(`${horizonUrl}/paths/strict-send?${qs.toString()}`, {
+        signal: AbortSignal.timeout(10_000),
+      }),
+    ]);
+
+    if (!accRes.ok) {
+      throw new Error(
+        `Stellar account ${params.ownerAddress.slice(0, 6)}… is not activated on Stellar ${network} yet.`
+      );
+    }
+    if (!pathRes.ok) {
+      throw new Error(`Could not fetch Stellar SDEX ${fromSym}->${toSym} swap path (HTTP ${pathRes.status}).`);
+    }
+    const accData = (await accRes.json()) as any;
+    const pathData = (await pathRes.json()) as any;
+    const records: any[] = Array.isArray(pathData?._embedded?.records)
+      ? pathData._embedded.records
+      : [];
+    const best = records
+      .filter((r) => Number(r?.destination_amount) > 0)
+      .sort((a, b) => Number(b.destination_amount) - Number(a.destination_amount))[0];
+    if (!best) {
+      throw new Error(`No live Stellar SDEX liquidity path found for ${amtNum} ${fromSym} -> ${toSym}.`);
+    }
+
+    const balances: any[] = Array.isArray(accData?.balances) ? accData.balances : [];
+    const hasUsdcTrustline = balances.some(
+      (b) =>
+        b.asset_code === 'USDC' &&
+        String(b.asset_issuer || '').toUpperCase() === envCfg.usdcIssuer.toUpperCase()
+    );
+    const estimatedOut = Number(best.destination_amount);
+    const minOut = Math.max(0.0000001, Number((estimatedOut * (1 - slippageBps / 10_000)).toFixed(7)));
+    const usdcAsset = new Asset('USDC', envCfg.usdcIssuer);
+    const sendAsset = fromSym === 'XLM' ? Asset.native() : usdcAsset;
+    const destAsset = toSym === 'XLM' ? Asset.native() : usdcAsset;
+
+    const pathAssets: Asset[] = Array.isArray(best.path)
+      ? best.path
+          .map((p: any) =>
+            p.asset_type === 'native'
+              ? Asset.native()
+              : p.asset_code && p.asset_issuer
+                ? new Asset(String(p.asset_code), String(p.asset_issuer))
+                : null
+          )
+          .filter((a: Asset | null): a is Asset => a !== null)
+      : [];
+
+    const sourceAcc = new Account(params.ownerAddress, String(accData?.sequence || '0'));
+    const builder = new TransactionBuilder(sourceAcc, {
+      fee: BASE_FEE,
+      networkPassphrase: envCfg.networkPassphrase,
+    });
+    if (toSym === 'USDC' && !hasUsdcTrustline) {
+      builder.addOperation(Operation.changeTrust({ asset: usdcAsset }));
+    }
+    builder.addOperation(
+      Operation.pathPaymentStrictSend({
+        sendAsset,
+        sendAmount: amtStr,
+        destination: params.ownerAddress,
+        destAsset,
+        destMin: minOut.toFixed(7),
+        path: pathAssets,
+      })
+    );
+    const tx = builder.setTimeout(180).build();
+
+    return {
+      ok: true,
+      network,
+      networkPassphrase: envCfg.networkPassphrase,
+      fromSymbol: fromSym,
+      toSymbol: toSym,
+      amountIn: amtStr,
+      estimatedOut: estimatedOut.toFixed(7),
+      minOut: minOut.toFixed(7),
+      addedTrustline: toSym === 'USDC' && !hasUsdcTrustline,
+      transactionXdr: tx.toXDR(),
+    };
+  }
+
+  /**
+   * Validates a device-signed bidirectional Stellar SDEX self-swap (`XLM <-> USDC`), wraps it in
+   * a 0-gas Fee-Bump paid by the relayer, and submits to Stellar Horizon.
+   */
+  async relayClassicSdexSelfSwapTx(params: {
+    signedTransactionXdr: string;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const relayer = this.getRelayerKeypair(network);
+    if (!relayer) {
+      throw new Error(`No Stellar ${network} fee-bump relayer key configured.`);
+    }
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!horizonUrl || !envCfg.usdcIssuer) {
+      throw new Error(`Stellar ${network} Horizon URL or USDC issuer is not configured.`);
+    }
+
+    const parsed = TransactionBuilder.fromXDR(params.signedTransactionXdr, envCfg.networkPassphrase);
+    if (!(parsed instanceof Transaction)) {
+      throw new Error('Expected an inner signed Stellar Transaction.');
+    }
+
+    const validated = validateClassicSdexSelfSwapTx({
+      parsed,
+      usdcIssuer: envCfg.usdcIssuer,
+      maxFeeBumpStroops: getStellarMaxFeeBumpStroops(network),
+    });
+
+    const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(
+      relayer.publicKey(),
+      String(validated.feeBumpMaxFeeStroops),
+      parsed,
+      envCfg.networkPassphrase
+    );
+    feeBumpTx.sign(relayer);
+
+    const form = new URLSearchParams({ tx: feeBumpTx.toXDR() });
+    const submitRes = await fetch(`${horizonUrl}/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const submitJson = (await submitRes.json().catch(() => ({}))) as any;
+    if (!submitRes.ok || !submitJson?.hash) {
+      const detail = submitJson?.extras?.result_codes
+        ? JSON.stringify(submitJson.extras.result_codes)
+        : submitJson?.detail || `HTTP ${submitRes.status}`;
+      throw new Error(`Stellar Horizon rejected SDEX self-swap: ${detail}`);
+    }
+    const txHash = String(submitJson.hash);
+    const explorerBase = getStellarExplorerBaseUrl(network);
+    return {
+      ok: true,
+      network,
+      txHash,
+      explorerUrl: explorerBase ? `${explorerBase}/tx/${txHash}` : '',
+      fromSymbol: validated.fromSymbol,
+      toSymbol: validated.toSymbol,
+      addedTrustline: validated.hasChangeTrust,
+    };
+  }
+
+  /**
+   * Validates a device-signed Classic XLM -> USDC SDEX self-conversion transaction, wraps it in a
+   * 0-gas Fee-Bump paid by the relayer, and submits to Stellar Horizon.
+   */
+  async relayClassicXlmToUsdcConvertTx(params: {
+    signedTransactionXdr: string;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const relayer = this.getRelayerKeypair(network);
+    if (!relayer) {
+      throw new Error(`No Stellar ${network} fee-bump relayer key configured.`);
+    }
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!horizonUrl || !envCfg.usdcIssuer) {
+      throw new Error(`Stellar ${network} Horizon URL or USDC issuer is not configured.`);
+    }
+
+    const parsed = TransactionBuilder.fromXDR(params.signedTransactionXdr, envCfg.networkPassphrase);
+    if (!(parsed instanceof Transaction)) {
+      throw new Error('Expected an inner signed Stellar Transaction.');
+    }
+
+    const validated = validateClassicXlmToUsdcConvertTx({
+      parsed,
+      usdcIssuer: envCfg.usdcIssuer,
+      maxFeeBumpStroops: getStellarMaxFeeBumpStroops(network),
+    });
+
+    const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(
+      relayer.publicKey(),
+      String(validated.feeBumpMaxFeeStroops),
+      parsed,
+      envCfg.networkPassphrase
+    );
+    feeBumpTx.sign(relayer);
+
+    const form = new URLSearchParams({ tx: feeBumpTx.toXDR() });
+    const submitRes = await fetch(`${horizonUrl}/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const submitJson = (await submitRes.json().catch(() => ({}))) as any;
+    if (!submitRes.ok || !submitJson?.hash) {
+      const detail = submitJson?.extras?.result_codes
+        ? JSON.stringify(submitJson.extras.result_codes)
+        : submitJson?.detail || `HTTP ${submitRes.status}`;
+      throw new Error(`Stellar Horizon rejected XLM->USDC conversion: ${detail}`);
+    }
+    const txHash = String(submitJson.hash);
+    const explorerBase = getStellarExplorerBaseUrl(network);
+    return {
+      ok: true,
+      network,
+      txHash,
+      explorerUrl: explorerBase ? `${explorerBase}/tx/${txHash}` : '',
+      addedTrustline: validated.hasChangeTrust,
+      destAmountUsdc: validated.destAmountUsdc,
+    };
+  }
+
   /**
    * Verifies that an owner-signed inner Soroban transaction strictly targets either our configured
-   * Vault Factory (`create_vault`) or the owner's deterministic isolated Vault contract, then wraps
-   * it in a native Stellar Fee-Bump Transaction paid 100% by the relayer (0 gas paid by user).
+   * Vault Factory (`create_vault`), the owner's deterministic isolated Vault contract, or an
+   * official SAC deposit strictly into the owner's own Vault, then wraps it in a native Stellar
+   * Fee-Bump Transaction paid 100% by the relayer (0 gas paid by user).
    */
   async relayFeeBumpTransaction(params: {
     signedTransactionXdr: string;
     fundStarterDeposit?: boolean;
+    allowedDepositVaultIds?: ReadonlyArray<string>;
     network?: string;
   }) {
     const network = this.getNetwork(params.network);
@@ -1497,15 +2426,25 @@ export class StellarVaultService {
       throw new Error('Expected an inner owner-signed Stellar Transaction (not a FeeBumpTransaction).');
     }
 
+    const sacTokens = [envCfg.nativeSacId, envCfg.usdcSacId].filter(Boolean);
     const validated = validateFeeBumpInnerTransaction({
       parsed,
       factoryContractId: envCfg.factoryContractId,
       networkPassphrase: envCfg.networkPassphrase,
-      allowedExtraAuthContracts: [envCfg.nativeSacId, envCfg.usdcSacId].filter(Boolean),
+      allowedExtraAuthContracts: sacTokens,
+      allowedDepositTokenContracts: sacTokens,
+      allowedDepositVaultIds: params.allowedDepositVaultIds,
       maxFeeBumpStroops: getStellarMaxFeeBumpStroops(network),
       maxResourceFeeStroops: getStellarMaxResourceFeeStroops(network),
     });
-    const { expectedVaultId, fnName, isCreateVault, feeBumpMaxFeeStroops } = validated;
+    const {
+      expectedVaultId,
+      depositTargetVaultId,
+      fnName,
+      isCreateVault,
+      feeBumpMaxFeeStroops,
+    } = validated;
+    const resolvedVaultId = depositTargetVaultId || expectedVaultId;
 
     const server = this.getServer(network);
     const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(
@@ -1548,7 +2487,7 @@ export class StellarVaultService {
       network,
       sponsored: true,
       feeBumpPayer: relayer.publicKey(),
-      vaultContractId: expectedVaultId,
+      vaultContractId: resolvedVaultId,
       action: fnName,
       txHash: confirmed.txHash,
       explorerUrl: confirmed.explorerUrl,
@@ -1693,6 +2632,10 @@ export class StellarVaultService {
     });
 
     const feeTreasury = getStellarFeeTreasuryAddress(network, relayer.publicKey());
+    const stellarNotionalUsd = await resolveAssetNotionalUsd({
+      symbol,
+      amount: amountUi,
+    });
     const platformFee = recordPlatformFeeEvent(
       buildPlatformFeeReceipt({
         chain: 'stellar',
@@ -1701,6 +2644,7 @@ export class StellarVaultService {
         asset: symbol,
         decimals,
         grossAmount: amountUi,
+        notionalUsd: stellarNotionalUsd,
         treasuryAddress: feeTreasury,
         collectedOnChain: false,
         txDigest: confirmed.txHash,

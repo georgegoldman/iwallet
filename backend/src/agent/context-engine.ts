@@ -23,9 +23,26 @@ import {
   describePendingZkIntentConversational,
   isInternalOrInfraError,
   parseStructuredMcpError,
+  unwrapUserActionableToolError,
 } from './user-error-sanitizer.js';
 
-export { extractTargetFromFactValue };
+import {
+  groundCrossChainIntent,
+  hasCrossChainEquivalentSendCue,
+  normalizeCrossChainUtterance,
+  selectNearIntentsSubIntentTools,
+  type BoundChainRails,
+  type GroundedCrossChainIntent,
+} from './cross-chain-intent.js';
+
+export {
+  extractTargetFromFactValue,
+  groundCrossChainIntent,
+  hasCrossChainEquivalentSendCue,
+  normalizeCrossChainUtterance,
+  selectNearIntentsSubIntentTools,
+};
+export type { BoundChainRails, GroundedCrossChainIntent };
 
 export type TurnDomain =
   | 'wallet_balance'
@@ -44,7 +61,9 @@ export type TurnDomain =
   | 'sui_guard'
   | 'solana_rail'
   | 'stellar_rail'
-  | 'near_intents';
+  | 'near_intents'
+  | 'naira_onramp'
+  | 'naira_offramp';
 
 export interface GroundedAlias {
   alias: string;
@@ -113,11 +132,15 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   sui_guard:
     /\b(?:due\s*diligence|rug\s*(?:shield|risk|check)?|price\s*(?:sanity|guard)|guarded\s+swap|bad\s*quote|spread\s+tolerance|pool\s*scout|scout\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|screen\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|why\s+(?:did|is|has)\s+.+\s+move|sui\s+(?:watch\s*list|watchers?|treasury|multisig|multi-sig|pool\s*scout|price\s*guard|due\s*diligence|alerts?)|(?:watch\s*list|watchers?|treasury|multisig|multi-sig).*\bsui\b|\bsui\b.*(?:watch\s*list|watchers?|treasury|multisig|multi-sig))\b/i,
   solana_rail:
-    /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+)?deviation|bad\s*quote|pool\s*scout|daily\s+brief|spike\s+alert|watch\s*list|watchers?|monitoring\s+list|squads|multisig|rebalance\s+proposal|treasury\s+(?:policy|runway|watcher|rebalance)|(?:stop|pause|disable|turn\s+off|resume|start|enable)\s+(?:all\s+)?(?:background\s+)?watchers?|(?:stop|quit|pause|unwatch)\s+watching\b|(?:remove|delete|drop|take)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|(?:add|put|watch)\s+[a-z0-9$,\s]{1,40}\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|what(?:'s|\s+is|\s+are)\s+(?:you|the\s+watcher|being)\s+(?:watching|monitor(?:ed|ing))|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration|balance\s*delta|ptb\s+router)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard|watchlist|alerts?|ptb|atomic|batch|router)\b)/i,
+    /(?:(?<!@)\bsolana\b|(?<![a-z@])sol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+)?deviation|bad\s*quote|pool\s*scout|daily\s+brief|spike\s+alert|watch\s*list|watchers?|monitoring\s+list|squads|multisig|rebalance\s+proposal|treasury\s+(?:policy|runway|watcher|rebalance)|(?:stop|pause|disable|turn\s+off|resume|start|enable)\s+(?:all\s+)?(?:background\s+)?watchers?|(?:stop|quit|pause|unwatch)\s+watching\b|(?:remove|delete|drop|take)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|(?:add|put|watch)\s+[a-z0-9$,\s]{1,40}\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|what(?:'s|\s+is|\s+are)\s+(?:you|the\s+watcher|being)\s+(?:watching|monitor(?:ed|ing))|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration|balance\s*delta|ptb\s+router)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard|watchlist|alerts?|ptb|atomic|batch|router)\b)/i,
   stellar_rail:
-    /(?:\b(?:stellar|xlm|lumens?|soroban|friendbot|stellar\s*expert|fee[- ]?bump|stroops?|sac\s+token|aquarius|aqua|shx|yxlm|yusdc|blnd)\b|\b[GC][A-Z2-7]{55}\b)/i,
+    /(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|stellar\s*expert|fee[- ]?bump|stroops?|sac\s+token|aquarius|aqua|shx|yxlm|yusdc|blnd)\b|\b[GC][A-Z2-7]{55}\b)/i,
   near_intents:
     /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|near|op|optimism|pol|polygon|bsc|avax|ton|tron))\b)/i,
+  naira_onramp:
+    /\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|(?:deposit|fund|top\s*up|add|load|buy|purchase)\s+(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui)\s+)?(?:with|via|from|in|using)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+transfer|ngn|naira|₦)|(?:deposit|fund|top\s*up|add|load)\s+(?:₦\s*[\d,]+|[\d,]+\s*(?:ngn|naira))|(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment))\b/i,
+  naira_offramp:
+    /\b(?:off[- ]?ramp(?:ing)?|cash\s*out|nigerian\s+bank\s+(?:account|payout)|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank|(?:withdraw|cash\s*out)\s+(?:₦\s*[\d,]+|\$\s*[\d.,]+|[\d.,]+\s*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui))|(?:withdraw|sell|convert|cash\s*out|send)\s+(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui|all(?:\s+my\s+\w+)?)\s+)?(?:to|into)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+account|bank|ngn|naira|₦|gtb|gtbank|uba|opay|palmpay|kuda|moniepoint|access\s*bank|zenith|first\s*bank|fcmb|wema|fidelity|stanbic)|(?:naira|ngn)\s+(?:off[- ]?ramp|cash\s*out|withdraw(?:al)?|payout)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:off[- ]?ramp|cash\s*out|payout|withdrawal))\b/i,
 };
 
 const CROSS_CHAIN_SWAP_VERB_RE =
@@ -126,9 +149,20 @@ const CROSS_CHAIN_SWAP_VERB_RE =
 function detectMentionedChainsForCrossChainSwap(text: string): Set<string> {
   const cleaned = text.replace(/\b[a-z0-9-]+\.iwallet\.sui\b/gi, '');
   const chains = new Set<string>();
-  if (/\bsui\b/i.test(cleaned)) chains.add('sui');
-  if (/\b(?:stellar|xlm|lumens?)\b/i.test(cleaned)) chains.add('stellar');
-  if (/(?<!@)\b(?:solana|sol)\b/i.test(cleaned)) chains.add('sol');
+  if (
+    /(?<![a-z])sui\b|\b(?:deep|deepbook|wal|walrus|cetus|blue|bluefin|navx|navi|sca|scallop|afsui|hasui|vsui|buck|lofi|dbusdc)\b/i.test(
+      cleaned
+    ) ||
+    /0x[a-f0-9]{1,64}::[a-z0-9_]+::[a-z0-9_]+/i.test(cleaned)
+  ) {
+    chains.add('sui');
+  }
+  if (/(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|aqua|aquarius|shx)\b/i.test(cleaned)) {
+    chains.add('stellar');
+  }
+  if (/(?<![a-z@])sol\b|(?<!@)\b(?:solana|jup|jupiter|bonk|wif|dogwifhat|pengu|bome)\b/i.test(cleaned)) {
+    chains.add('sol');
+  }
   if (/\b(?:ethereum|eth)\b/i.test(cleaned)) chains.add('eth');
   if (/\bbase\b/i.test(cleaned) && /\b(?:chain|network|usdc|eth|from\s+base|to\s+base|on\s+base)\b/i.test(cleaned)) {
     chains.add('base');
@@ -150,10 +184,10 @@ function detectMentionedChainsForCrossChainSwap(text: string): Set<string> {
 }
 
 const SUI_RAIL_EXPLICIT_RE =
-  /\b(?:sui|suins|iwallet\.sui|cetus|deepbook|deep|aftermath|bluefin|blue|kiosk|walrus|wal|turbos|7k|sevenk|suilend|navi|navx|scallop|sca|afsui|hasui|dbusdc|buck|lofi)\b|\b0x[a-f0-9]{16,64}\b/i;
+  /(?<![a-z])sui\b|\b(?:suins|iwallet\.sui|cetus|deepbook|deep|aftermath|bluefin|blue|kiosk|walrus|wal|turbos|7k|sevenk|suilend|navi|navx|scallop|sca|afsui|hasui|dbusdc|buck|lofi)\b|\b0x[a-f0-9]{16,64}\b/i;
 
 const EXPLICIT_SOLANA_ASSET_OR_PROTOCOL_RE =
-  /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|squads|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault)\b)/i;
+  /(?:(?<!@)\bsolana\b|(?<![a-z@])sol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|squads|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault)\b)/i;
 
 const GLOBAL_COINGECKO_MCP_RE =
   /\b(?:coingecko\s+mcp|bitcoin|btc|ethereum|eth|bnb|xrp|ripple|cardano|ada|dogecoin|doge|avax|avalanche|chainlink|arbitrum|optimism|polygon|polkadot|litecoin|toncoin|hyperliquid|global\s+(?:crypto|market)|market\s+dominance|btc\s+dominance|crypto\s+(?:market\s+(?:cap|overview|dominance|today)|categories|sectors|exchanges)|trending\s+(?:coins?|cryptos?|tokens?|right\s+now|on\s+coingecko)|(?:coins?|cryptos?|tokens?)\s+(?:are\s+)?trending|top\s+\d*\s*(?:coins?|cryptos?|cryptocurrencies|exchanges?|categories|sectors))\b/i;
@@ -385,7 +419,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   list_prediction_markets:
     'Scan & grade live on-chain prediction markets across Polymarket + Sui (S/A/B/C/D grade, risk, chances, Half-Kelly).',
   analyze_prediction_market:
-    'Deep risk, implied chances, 6-factor grade, Kelly sizing & breaking news analysis for a specific on-chain bet.',
+    '[Prediction Bets ONLY] Deep risk, implied chances, 6-factor grade & Kelly sizing for an active Polymarket/Sui prediction bet. NEVER call for general breaking-news or exploit headlines — use monitor_sui_market, predict_market_outlook, and get_agent_wallet_assets instead.',
   get_market_odds:
     'Inspect odds and estimated shares out for a Sui prediction market.',
   get_my_prediction_positions:
@@ -473,7 +507,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   stellar_get_history:
     'Fetch recent Stellar Horizon transactions and Soroban vault events with clickable Stellar Expert links.',
   stellar_prepare_zk_transfer:
-    'Pre-validate & prepare a zero-gas non-custodial Stellar transfer (XLM, USDC, or SEP-41 SAC) to a @username (e.g. @david or david.iwallet.sui), G..., or C... address; returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally.',
+    'Pre-validate & prepare a zero-gas non-custodial Stellar transfer (XLM, USDC, or SEP-41 SAC) to @username (e.g. @david), G..., or C...; on Mainnet, if Stellar ZK Vault is unactivated or underfunded, automatically bridges Sui USDC/SUI via NEAR Intents into the user Stellar ZK Vault and delivers to the destination vault.',
   stellar_coingecko_market:
     'Fetch live CoinGecko price, 24h/7d/30d performance, market cap, volume, and ATH for Stellar Lumens (XLM) or Stellar ecosystem tokens.',
   stellar_testnet_faucet:
@@ -483,11 +517,23 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   near_intents_list_tokens:
     'List supported NEAR Intents 1Click cross-chain tokens & chains (230+ assets across 39+ chains including Sui, Stellar, Solana, Base, ETH, ARB, BTC, NEAR).',
   near_intents_quote_swap:
-    'Fetch a live dry cross-chain swap quote via NEAR Intents 1Click (e.g. Sui SUI/USDC <-> Stellar XLM/USDC <-> Solana SOL <-> ETH/Base/BTC/NEAR) with USD amounts, ETA, and Stellar trustline checks.',
+    'Fetch a live dry cross-chain swap quote via NEAR Intents 1Click (supports EXACT_INPUT and EXACT_OUTPUT across Sui, Stellar, Solana, ETH, Base, BTC, NEAR) with USD amounts, ETA, and Stellar trustline checks.',
   near_intents_prepare_swap:
-    'Lock a live NEAR Intents 1Click cross-chain swap (depositAddress + optional Stellar depositMemo) and return REQUIRES_CLIENT_NEAR_INTENTS_SWAP for 0-gas non-custodial execution.',
+    'Lock & prepare a live NEAR Intents 1Click cross-chain swap or transfer (or same-chain Stellar SDEX swap) across Sui, Stellar, Solana, and 39+ chains.',
   near_intents_swap_status:
     'Check real-time NEAR Intents cross-chain swap settlement status and origin/destination block explorer links.',
+  naira_onramp_quote:
+    'Fetch live Linq ₦ Naira rate and progressive iWallet fee (0.10% -> 0.01%) for depositing Naira into the user Sui Vault (USDC) or Stellar Vault (USDC/XLM).',
+  naira_onramp_create:
+    'Generate a live one-time Nigerian NUBAN virtual bank account via Linq to deposit ₦ Naira directly into the user Sui Vault (USDC) or Stellar Vault (USDC/XLM). Supports amountNgn or amountCrypto.',
+  naira_onramp_status:
+    'Check live settlement status of a Linq ₦ Naira bank transfer order or list the user recent Naira onramp deposits.',
+  naira_offramp_quote:
+    'Fetch live Linq ₦ Naira cash-out rate and progressive iWallet fee (0.10% -> 0.01%) for cashing out Sui USDC, Stellar USDC, or native Stellar XLM to any Nigerian bank.',
+  naira_offramp_create:
+    'Autonomously cash out crypto from the user Sui and/or Stellar vault (auto-aggregating across both vaults via NEAR Intents if split) straight into a Nigerian bank via Linq. NEVER ask the user for their name or ask them to make a manual transfer — only amount, bank name, and 10-digit NUBAN are needed.',
+  naira_offramp_status:
+    'Check live payout status (`GET /b2b/status`) for a Linq ₦ Naira bank cash-out order or list the user recent Naira offramp payouts.',
 };
 
 function shortHex(val?: string | null): string {
@@ -513,7 +559,7 @@ export function classifyTurnDomains(
   }
 ): Set<TurnDomain> {
   const domains = new Set<TurnDomain>();
-  const text = String(userInput || '').trim();
+  const text = normalizeCrossChainUtterance(String(userInput || '').trim());
 
   if (opts?.hasPendingConfirmation) {
     domains.add('transfer');
@@ -548,6 +594,14 @@ export function classifyTurnDomains(
 
   scanText(text);
 
+  // News headline impact prompts ("Analyze how this headline impacts the market and my trades: ...")
+  // benefit from checking live wallet holdings alongside market pulse & forecast.
+  if (/\b(?:headline|breaking\s+news)\b/i.test(text) && /\b(?:my\s+trades?|my\s+positions?|my\s+portfolio)\b/i.test(text)) {
+    domains.add('wallet_balance');
+    domains.add('market_intel');
+    domains.add('market_forecast');
+  }
+
   // Exploratory platform shopping/discovery queries ("I can buy on the plat form",
   // "what can I buy on the platform", "what's for sale") need NFT marketplace,
   // spot/DeepBook pools, and market pulse read tools simultaneously.
@@ -576,14 +630,67 @@ export function classifyTurnDomains(
   }
 
   // Context-engineering isolation:
-  // (a0) When a guard/watcher/treasury prompt explicitly targets Sui (SUI, DEEP, CETUS, WAL, NAVX, 0x...)
-  //      without naming a Solana asset/protocol/base58 address, route cleanly to `sui_guard` and drop `solana_rail`.
-  // Strip `<label>.iwallet.sui` handles before testing whether the turn explicitly targets the Sui chain
-  // so sending XLM or SOL to `david.iwallet.sui` routes cleanly to Stellar/Solana instead of Sui.
+  // Detect whether the CURRENT turn explicitly requests NEAR Intents / cross-chain swapping vs
+  // a standalone Stellar/Solana transfer so stale "NEAR Intents" or chart mentions in earlier
+  // conversation turns NEVER hijack a brand-new `send 1 xlm to @test2` command.
   const textWithoutPlatformHandles = text.replace(/\b[a-z0-9-]+\.iwallet\.sui\b/gi, '');
   const hasExplicitSuiCue = SUI_RAIL_EXPLICIT_RE.test(textWithoutPlatformHandles);
   const hasExplicitSolanaCue =
     EXPLICIT_SOLANA_ASSET_OR_PROTOCOL_RE.test(text) || SOLANA_STRICT_BASE58_RE.test(text);
+  const hasExplicitStellarCue =
+    DOMAIN_PATTERNS.stellar_rail.test(text) || STELLAR_STRKEY_ADDRESS_RE.test(text);
+  const currentTurnMentionedSwapChains = CROSS_CHAIN_SWAP_VERB_RE.test(text)
+    ? detectMentionedChainsForCrossChainSwap(text)
+    : new Set<string>();
+  // Same-chain Stellar swaps (e.g. "swap 5 XLM to USDC", "convert USDC to XLM on Stellar")
+  // execute on Stellar SDEX via the unified `near_intents_prepare_swap` / `near_intents_quote_swap` tools
+  // (0 NEAR Intents hops), since `stellar_rail` holds vault/transfer/alert tools rather than swap tools.
+  const currentTurnIsStellarSdexSwap =
+    hasExplicitStellarCue &&
+    !hasExplicitSuiCue &&
+    !hasExplicitSolanaCue &&
+    CROSS_CHAIN_SWAP_VERB_RE.test(text) &&
+    !/\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(text);
+  const isSendVerb = /\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(text);
+  // Cross-chain send grounding via single-source-of-truth `groundCrossChainIntent`:
+  const groundedCrossChain = groundCrossChainIntent(text);
+  const isCrossChainMultiRailSend =
+    Boolean(groundedCrossChain) ||
+    hasCrossChainEquivalentSendCue(text) ||
+    (isSendVerb && hasExplicitSolanaCue && (hasExplicitSuiCue || hasExplicitStellarCue));
+  // Explicit Stellar/XLM transfer even when mentioning Sui source liquidity
+  // (e.g. "send 1 XLM from my Sui balance to @test2") -> `stellar_prepare_zk_transfer`
+  // natively handles Mainnet Sui USDC/SUI -> Stellar auto-bridging!
+  const currentTurnIsExplicitStellarSend =
+    hasExplicitStellarCue &&
+    !hasExplicitSolanaCue &&
+    !isCrossChainMultiRailSend &&
+    !DOMAIN_PATTERNS.near_intents.test(text) &&
+    !CROSS_CHAIN_SWAP_VERB_RE.test(text) &&
+    isSendVerb &&
+    /(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\blumens?\b|\b[GC][A-Z2-7]{55}\b)/i.test(text);
+  const currentTurnExplicitNearIntents =
+    DOMAIN_PATTERNS.near_intents.test(text) ||
+    currentTurnMentionedSwapChains.size >= 2 ||
+    currentTurnIsStellarSdexSwap ||
+    isCrossChainMultiRailSend;
+  const currentTurnIsStandaloneStellar =
+    (hasExplicitStellarCue &&
+      !hasExplicitSuiCue &&
+      !hasExplicitSolanaCue &&
+      !currentTurnExplicitNearIntents) ||
+    currentTurnIsExplicitStellarSend;
+  const currentTurnIsStandaloneSolana =
+    hasExplicitSolanaCue &&
+    !hasExplicitSuiCue &&
+    !hasExplicitStellarCue &&
+    !currentTurnExplicitNearIntents;
+  const currentTurnIsStandaloneSui =
+    hasExplicitSuiCue &&
+    !hasExplicitStellarCue &&
+    !hasExplicitSolanaCue &&
+    !currentTurnExplicitNearIntents;
+
   if (domains.has('sui_guard') && !hasExplicitSuiCue && hasExplicitSolanaCue) {
     domains.delete('sui_guard');
   } else if (domains.has('sui_guard') && hasExplicitSuiCue && !hasExplicitSolanaCue) {
@@ -616,37 +723,113 @@ export function classifyTurnDomains(
     for (const suiDomain of SUI_ONLY_DOMAINS) {
       domains.delete(suiDomain);
     }
+    if (currentTurnIsStandaloneSolana) {
+      domains.delete('near_intents');
+      domains.delete('stellar_rail');
+    }
   }
 
-  // (c) When a turn explicitly targets Stellar / XLM / Soroban without naming Sui or Solana assets,
-  // isolate cleanly to `stellar_rail` (+ optional chart_viz) so Sui/Solana tools never hijack XLM/Stellar turns.
+  // (c) When a turn explicitly targets Stellar / XLM / Soroban without naming Sui or Solana assets
+  // (or explicitly sends XLM even while referencing Sui funding), isolate cleanly to `stellar_rail`
+  // (+ optional chart_viz if requested on THIS turn) so stale Sui/Solana/NEAR Intents context from
+  // earlier turns never hijacks XLM/Stellar sends.
   if (
     domains.has('stellar_rail') &&
-    !hasExplicitSuiCue &&
-    !hasExplicitSolanaCue
+    ((!hasExplicitSuiCue && !hasExplicitSolanaCue) || currentTurnIsExplicitStellarSend)
   ) {
     domains.delete('solana_rail');
     domains.delete('sui_guard');
     for (const suiDomain of SUI_ONLY_DOMAINS) {
       domains.delete(suiDomain);
     }
+    if (currentTurnIsStandaloneStellar) {
+      domains.delete('near_intents');
+      if (!DOMAIN_PATTERNS.chart_viz.test(text)) {
+        domains.delete('chart_viz');
+      }
+    }
+  }
+
+  // (c2) When a turn explicitly targets Sui (e.g. "send 0.02 sui @test") without naming Stellar,
+  // Solana, or cross-chain bridging on THIS turn, prune stale `near_intents`, `stellar_rail`, and
+  // `solana_rail` domains inherited from earlier turns so `send_asset` (which natively triggers
+  // Mainnet Stellar -> Sui auto-bridging when Sui balance is insufficient) is never hijacked into
+  // a bogus "SUI on Stellar" swap.
+  if (currentTurnIsStandaloneSui) {
+    domains.delete('near_intents');
+    domains.delete('stellar_rail');
+    domains.delete('solana_rail');
   }
 
   // (d) Cross-chain NEAR Intents swaps: whenever the user explicitly mentions NEAR Intents / 1Click /
   // bridging / cross-chain swap OR asks to swap/convert between >= 2 distinct blockchains (e.g. SUI <-> XLM,
   // SUI <-> SOL, XLM <-> USDC on Sui, SUI <-> ETH/Base/BTC), route strictly to `near_intents` so
   // single-chain Sui DEXs and Solana Jupiter never hijack cross-chain swaps.
-  const mentionedSwapChains = CROSS_CHAIN_SWAP_VERB_RE.test(text)
-    ? detectMentionedChainsForCrossChainSwap(text)
-    : new Set<string>();
   const isCrossChainNearIntentsSwap =
-    domains.has('near_intents') || mentionedSwapChains.size >= 2;
+    currentTurnExplicitNearIntents ||
+    (domains.has('near_intents') &&
+      !currentTurnIsStandaloneStellar &&
+      !currentTurnIsStandaloneSolana &&
+      !currentTurnIsStandaloneSui);
   if (isCrossChainNearIntentsSwap) {
+    const hadExplicitMemoryWrite =
+      domains.has('memory_persona') &&
+      /\b(?:remember|forget|save\s+(?:this|that|my)|update\s+my\s+voice)\b/i.test(text);
     domains.clear();
     domains.add('near_intents');
+    if (hadExplicitMemoryWrite) {
+      domains.add('memory_persona');
+    }
     if (DOMAIN_PATTERNS.chart_viz.test(text)) {
       domains.add('chart_viz');
     }
+  }
+
+  // (e) Dedicated Onramp Agent (`naira_onramp`) vs Offramp Agent (`naira_offramp`) isolation:
+  // Keeps inbound NUBAN bank deposits cleanly separated from outbound crypto-to-bank cash-outs,
+  // including terse follow-ups ("name of the bank opay", "opay") and live status checks ("what's the update?").
+  const isTxStatusFollowup =
+    /\b(?:update|status|sta\s*tus|confirmed|landed|arrived|still\s+in\s+progress|gone\s+through)\b/i.test(
+      text
+    );
+  const recentTailText = Array.isArray(recentHistory)
+    ? recentHistory
+        .slice(-10)
+        .map((m) => String(m?.content || ''))
+        .join(' ')
+    : '';
+  const recentMentionsOfframp =
+    isTxStatusFollowup &&
+    /\b(?:off[- ]?ramp|cash\s*out|bank\s+payout|opay|palmpay|kuda|moniepoint|gtbank|uba|withdraw(?:al)?\s+to\s+bank)\b/i.test(
+      recentTailText
+    );
+  const recentMentionsOnramp =
+    isTxStatusFollowup &&
+    !recentMentionsOfframp &&
+    /\b(?:on[- ]?ramp|virtual\s+(?:bank\s+)?account|nuban|bank\s+deposit|fund\s+with\s+naira)\b/i.test(
+      recentTailText
+    );
+
+  const nonNairaPivot =
+    DOMAIN_PATTERNS.nft.test(text) ||
+    DOMAIN_PATTERNS.deepbook_trade.test(text) ||
+    DOMAIN_PATTERNS.launchpad_curve.test(text) ||
+    DOMAIN_PATTERNS.yield_autopilot.test(text);
+
+  if (
+    DOMAIN_PATTERNS.naira_offramp.test(text) ||
+    recentMentionsOfframp ||
+    (domains.has('naira_offramp') && isFollowupOrConfirm && !nonNairaPivot)
+  ) {
+    domains.clear();
+    domains.add('naira_offramp');
+  } else if (
+    DOMAIN_PATTERNS.naira_onramp.test(text) ||
+    recentMentionsOnramp ||
+    (domains.has('naira_onramp') && isFollowupOrConfirm && !nonNairaPivot)
+  ) {
+    domains.clear();
+    domains.add('naira_onramp');
   }
 
   return domains;
@@ -1027,6 +1210,9 @@ export function selectScopedToolsForTurn(
   const isStellarOnlyTurn =
     domains.has('stellar_rail') &&
     [...domains].every((d) => d === 'stellar_rail' || d === 'chart_viz');
+  const isNearIntentsOnlyTurn =
+    domains.has('near_intents') &&
+    [...domains].every((d) => d === 'near_intents' || d === 'chart_viz');
   const desiredNames = new Set<string>();
   if (domains.size === 0) {
     for (const name of DEFAULT_CORE_CANONICAL_TOOLS) desiredNames.add(name);
@@ -1040,11 +1226,15 @@ export function selectScopedToolsForTurn(
         for (const name of selectStellarSubIntentTools(userInput)) {
           desiredNames.add(name);
         }
+      } else if (d === 'near_intents' && userInput) {
+        for (const name of selectNearIntentsSubIntentTools(userInput, recentHistory)) {
+          desiredNames.add(name);
+        }
       } else if (d === 'sui_guard' && userInput) {
         for (const name of selectSuiGuardSubIntentTools(userInput)) {
           desiredNames.add(name);
         }
-      } else if (d === 'chart_viz' && (isSolanaOnlyTurn || isStellarOnlyTurn)) {
+      } else if (d === 'chart_viz' && (isSolanaOnlyTurn || isStellarOnlyTurn || isNearIntentsOnlyTurn)) {
         // Non-Sui chart turns get universal Apache ECharts 6 renderer (never Sui-only line chart)
         desiredNames.add('render_data_visualization');
       } else {
@@ -1072,7 +1262,7 @@ export function selectScopedToolsForTurn(
     const wantsMemoryWrite = Boolean(
       userInput && /\b(?:remember|save\s+(?:this|that|my)|prefer|favorite|favourite|alias|my\s+(?:wallet|brother|sister|friend|boss))\b/i.test(userInput)
     );
-    if ((!isSolanaOnlyTurn && !isStellarOnlyTurn) || wantsMemoryWrite) {
+    if ((!isSolanaOnlyTurn && !isStellarOnlyTurn && !isNearIntentsOnlyTurn) || wantsMemoryWrite) {
       desiredNames.add('remember_user_fact');
     }
   }
@@ -1115,10 +1305,22 @@ export function selectScopedToolsForSpecialist(
   }
 
   const baseVisible = getSpecialistVisibleTools(agentId);
-  const narrowed =
-    agentId === 'solana' && userInput
-      ? selectSolanaSubIntentTools(userInput, recentHistory).filter((n) => baseVisible.includes(n))
-      : baseVisible;
+  let narrowed: string[] = baseVisible;
+  if (agentId === 'solana' && userInput) {
+    narrowed = selectSolanaSubIntentTools(userInput, recentHistory).filter((n) =>
+      baseVisible.includes(n)
+    );
+  } else if (agentId === 'stellar' && userInput) {
+    narrowed = selectStellarSubIntentTools(userInput).filter((n) => baseVisible.includes(n));
+  } else if (agentId === 'wallet' && userInput) {
+    const turnDomains = classifyTurnDomains(userInput, recentHistory);
+    if (turnDomains.size === 1 && turnDomains.has('near_intents')) {
+      const niTools = selectNearIntentsSubIntentTools(userInput, recentHistory).filter((n) =>
+        baseVisible.includes(n)
+      );
+      if (niTools.length > 0) narrowed = niTools;
+    }
+  }
   const allowedNames = new Set(narrowed.length > 0 ? narrowed : baseVisible);
   const filtered = allOpenAITools.filter(
     (t) => t.type === 'function' && allowedNames.has(t.function.name)
@@ -1220,6 +1422,8 @@ export interface AgentContextPacketInput {
     }>;
   } | null;
   sharedMemory?: ImmutableSharedMemoryState | null;
+  boundRails?: BoundChainRails | null;
+  groundedCrossChainIntent?: GroundedCrossChainIntent | null;
 }
 
 /**
@@ -1266,6 +1470,54 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     ].join('\n');
   }
 
+  const isPureNearIntentsTurn =
+    input.domains.has('near_intents') &&
+    [...input.domains].every((d) => d === 'near_intents' || d === 'chart_viz');
+  if (isPureNearIntentsTurn) {
+    const niContextLines: string[] = [
+      `agent: ${JSON.stringify({ name, handle: handle || 'unclaimed' })}`,
+    ];
+    if (input.boundRails) {
+      niContextLines.push(`bound_rails: ${JSON.stringify(input.boundRails)}`);
+    }
+    if (input.groundedCrossChainIntent) {
+      const g = input.groundedCrossChainIntent;
+      niContextLines.push(
+        `cross_chain_intent: ${JSON.stringify({
+          action: g.action,
+          ...(g.originAsset ? { originAsset: g.originAsset } : {}),
+          ...(g.originChain ? { originChain: g.originChain } : {}),
+          ...(g.destinationAsset ? { destinationAsset: g.destinationAsset } : {}),
+          ...(g.destinationChain ? { destinationChain: g.destinationChain } : {}),
+          ...(g.amount !== undefined ? { amount: g.amount } : {}),
+          ...(g.swapType ? { swapType: g.swapType } : {}),
+          ...(g.recipient ? { recipient: g.recipient } : {}),
+        })}`
+      );
+    }
+    if (input.groundedAliases.length > 0) {
+      niContextLines.push(
+        `grounded_aliases: ${JSON.stringify(
+          input.groundedAliases.map((g) => ({ [g.alias]: g.target }))
+        )}`
+      );
+    }
+    if (input.sessionDigest) {
+      niContextLines.push(`session_digest: ${JSON.stringify(input.sessionDigest)}`);
+    }
+    return [
+      `You are ${name}${pronNote}, multi-chain iWallet assistant${handle ? ` (${handle})` : ''}.`,
+      ...(input.voicePersona.customPersona ? [`Style note: "${input.voicePersona.customPersona}"`] : []),
+      'RULES:',
+      '- Execute the mounted NEAR Intents tool directly using grounded cross_chain_intent / grounded_aliases; destination vault may hold 0 balance.',
+      '- Reply in 1 concise English sentence without raw JSON, hex hashes, or internal jargon.',
+      '<context>',
+      ...niContextLines,
+      '</context>',
+      ...(input.memoryPromptBlock ? [input.memoryPromptBlock.trim()] : []),
+    ].join('\n');
+  }
+
   const contextLines: string[] = [
     `agent: ${JSON.stringify({
       name,
@@ -1274,6 +1526,32 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       onboarded: Boolean(input.identityId),
     })}`,
   ];
+
+  const wantsRailTopology =
+    input.boundRails &&
+    (input.domains.has('transfer') ||
+      input.domains.has('near_intents') ||
+      input.domains.has('stellar_rail') ||
+      input.domains.has('solana_rail'));
+  if (wantsRailTopology) {
+    contextLines.push(`bound_rails: ${JSON.stringify(input.boundRails)}`);
+  }
+
+  if (input.groundedCrossChainIntent) {
+    const g = input.groundedCrossChainIntent;
+    contextLines.push(
+      `cross_chain_intent: ${JSON.stringify({
+        action: g.action,
+        ...(g.originAsset ? { originAsset: g.originAsset } : {}),
+        ...(g.originChain ? { originChain: g.originChain } : {}),
+        ...(g.destinationAsset ? { destinationAsset: g.destinationAsset } : {}),
+        ...(g.destinationChain ? { destinationChain: g.destinationChain } : {}),
+        ...(g.amount !== undefined ? { amount: g.amount } : {}),
+        ...(g.swapType ? { swapType: g.swapType } : {}),
+        ...(g.recipient ? { recipient: g.recipient } : {}),
+      })}`
+    );
+  }
 
   if (input.sessionDigest) {
     contextLines.push(`session_digest: ${JSON.stringify(input.sessionDigest)}`);
@@ -1451,6 +1729,26 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
           '- Solana/CoinGecko: Use mounted Solana tool only; cite exact metrics, enforce BLOCK, credit CoinGecko API, never pass 0x Sui addresses.',
         ]
       : []),
+    ...(input.domains.has('near_intents')
+      ? [
+          '- Cross-Chain: Call mounted NEAR Intents tool using cross_chain_intent fields; destination vault may hold 0 balance.',
+        ]
+      : []),
+    ...(input.domains.has('naira_onramp')
+      ? [
+          '- Naira Onramp Specialist (Linq): Use naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering directly into the user chosen Sui Vault (USDC) or Stellar Vault (USDC/XLM), naira_onramp_quote for rate/fee estimates, and naira_onramp_status for live deposit status. Always read back exact ₦ amount, bank name, NUBAN account number, destination vault, and expiry clearly. Only ask for NIN if the tool returns kycRequired=true.',
+        ]
+      : []),
+    ...(input.domains.has('naira_offramp')
+      ? [
+          '- Naira Offramp Specialist (Linq): For cashing out to a Nigerian bank ALWAYS call naira_offramp_create immediately with whatever unit the user gave — pass amountUsd for "$0.5"/"$5"/"5 dollars", amountCrypto+sourceAsset for "5 USDC"/"10 XLM"/"2 SUI", amountNgn for "₦2000", or amountAll=true for "all" — along with bankName and 10-digit bankAccount. NEVER ask the user to convert USD/crypto to Naira, NEVER ask for their account holder name (auto-resolved), NEVER ask about KYC unless the tool returns kycRequired=true, and NEVER tell them to manually copy-paste a transfer address. Because offramp funds are leaving the platform, naira_offramp_create prepares a 1-tap Passkey authorization card on screen (automatically checking & aggregating Sui + Stellar vaults and grossing up fees for exact net delivery) — simply tell the user to tap Authorize with Passkey on screen. For any status/update question, ALWAYS call naira_offramp_status live.',
+        ]
+      : []),
+    ...(input.domains.has('stellar_rail')
+      ? [
+          '- Stellar Transfers & Auto-Bridge: For ANY Stellar/XLM send request (e.g. "send 1 xlm to @david"), ALWAYS call stellar_prepare_zk_transfer immediately — even if Stellar is not activated yet. On Mainnet it automatically inspects Sui USDC/SUI balances and runs a NEAR Intents auto-bridge into the user Stellar ZK Vault followed by a 0-gas ZK transfer to the destination vault. NEVER tell the user to open Settings first, NEVER write a long upfront breakdown before executing, and NEVER ask for Passkey approval for on-platform @username sends (Passkey is strictly for spending limit changes or external off-platform payouts).',
+        ]
+      : []),
     ...(input.domains.has('market_intel')
       ? [
           '- Global/Cross-Chain Crypto: For BTC, ETH, SOL, SUI comparisons, global market dominance, trending coins, top coins, categories, exchanges, or CoinGecko asks, ALWAYS call coingecko_mcp_execute using structured queryType (global_market|compare_prices|top_coins|trending|coin_history|coin_ohlc|categories|exchanges) + ids. NEVER use analyze_sui_market for BTC, ETH, SOL, or global market stats (it only reads Sui DEX pools).',
@@ -1488,6 +1786,8 @@ export interface LiveVoiceContextPacketInput {
   accountMemoryBlock?: string | null;
   recentHistory: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
   sharedMemory?: ImmutableSharedMemoryState | null;
+  boundRails?: BoundChainRails | null;
+  groundedCrossChainIntent?: GroundedCrossChainIntent | null;
 }
 
 /**
@@ -1530,7 +1830,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", or tool names aloud.',
-    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, transfer, payroll, swap, DeFi, yield, NFT, Solana/CoinGecko, price, chart, history, voice, or memory ask. Never ask approval first; never claim screen/UI/results before a tool returns.',
+    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, ₦ Naira bank onramp/deposit or offramp/cash-out to a Nigerian bank (Linq NUBAN ↔ Sui USDC or Stellar USDC/XLM), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents swap/bridge/auto-bridge, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say Naira onramping, Naira cash-out/offramping, Stellar, XLM, Solana, or cross-chain transfers are unsupported — always call execute_iwallet_action. Never ask approval first; never claim screen/UI/results before a tool returns.',
     'Speech: Narrate tool calls in 1 brief sentence (live balances via tool; never invent 0x/prices/URLs; state balances verbatim). Follow newest instruction on interruption.',
     'Tools: delegate_market_research(request, asset?, horizon?) | execute_iwallet_action(request) | task_status(taskId?) | user_decision(decision, taskId?, detail?) | navigate_history_panel(action, rowNumber?, category?).',
     ...sharedContextLines,
@@ -1672,6 +1972,18 @@ export function shapeToolObservationForLlm(
   }
 
   if (toolName === 'send_asset' || toolName === 'transfer_coin') {
+    if (parsed.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP') {
+      const autoExec = Boolean(parsed.pendingNearIntentsSwap?.autoExecute);
+      return JSON.stringify({
+        status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
+        executed: false,
+        pendingNearIntentsSwap: parsed.pendingNearIntentsSwap,
+        ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+        instruction: autoExec
+          ? 'CRITICAL: Autonomous NEAR Intents cross-chain bridge + Sui delivery is starting immediately — NEVER write an upfront breakdown and NEVER ask the user to tap Passkey or any button. Reply in 1 short sentence confirming you are bridging and sending it now.'
+          : 'CRITICAL: This external cross-chain Sui transfer has NOT executed yet. NEVER claim it is sent. Ask the user concisely to tap Sign & Bridge + Send on screen.',
+      });
+    }
     if (parsed.status === 'NEEDS_CONFIRMATION') {
       return JSON.stringify({
         status: 'NEEDS_CONFIRMATION',
@@ -2748,12 +3060,27 @@ export function shapeToolObservationForLlm(
 
   if (toolName === 'stellar_prepare_zk_transfer') {
     if (parsed.status === 'REQUIRES_CLIENT_STELLAR_ZK_PROOF') {
+      const autoExec = Boolean(parsed.pendingStellarZkIntent?.autoExecute);
       return JSON.stringify({
         status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
         executed: false,
         pendingStellarZkIntent: parsed.pendingStellarZkIntent,
-        instruction:
-          'CRITICAL: This Stellar BN254 Groth16 transfer has NOT been sent yet. NEVER claim it is sent or confirmed. Tell the user in 1 concise sentence that their 0-gas Stellar transfer is ready for on-device ZK proof generation and ask them to tap "Prove & Send (0 Gas)" on screen.',
+        ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+        instruction: autoExec
+          ? 'CRITICAL: Autonomous on-device execution is starting immediately — do NOT write an upfront breakdown and do NOT ask the user to tap any button or Passkey. Reply in 1 short sentence confirming you are sending it now.'
+          : 'CRITICAL: This external Stellar transfer has NOT been sent yet. NEVER claim it is sent or confirmed. Ask the user concisely to confirm on screen.',
+      });
+    }
+    if (parsed.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP') {
+      const autoExec = Boolean(parsed.pendingNearIntentsSwap?.autoExecute);
+      return JSON.stringify({
+        status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
+        executed: false,
+        pendingNearIntentsSwap: parsed.pendingNearIntentsSwap,
+        ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+        instruction: autoExec
+          ? 'CRITICAL: Autonomous NEAR Intents auto-bridge + Stellar ZK Vault transfer is starting immediately — NEVER write an upfront breakdown of reserves/amounts/steps, NEVER tell the user to go to Settings, and NEVER ask them to tap Passkey or any button. Reply in 1 short sentence saying you are bridging and sending it now.'
+          : 'CRITICAL: This external off-platform transfer requires Passkey approval — NEVER claim it is sent yet. Ask concisely to tap Authorize on screen.',
       });
     }
   }
@@ -2772,12 +3099,27 @@ export function shapeToolObservationForLlm(
 
   if (toolName === 'near_intents_prepare_swap') {
     if (parsed.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP') {
+      const autoExec = Boolean(parsed.pendingNearIntentsSwap?.autoExecute);
       return JSON.stringify({
         status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
         executed: false,
         pendingNearIntentsSwap: parsed.pendingNearIntentsSwap,
-        instruction:
-          'CRITICAL: This cross-chain NEAR Intents swap has NOT been funded yet. NEVER claim it is settled or completed. Tell the user concisely the quoted input -> output amount, ETA, and ask them to tap the confirmation button on screen to authorize and fund the swap.',
+        ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+        instruction: autoExec
+          ? 'CRITICAL: Autonomous NEAR Intents execution is starting immediately — do NOT write an upfront breakdown and do NOT ask the user to tap Passkey or any button. Reply in 1 short sentence confirming execution is underway.'
+          : 'CRITICAL: This external cross-chain NEAR Intents swap has NOT been funded yet. NEVER claim it is settled or completed. Ask the user concisely to confirm on screen.',
+      });
+    }
+    if (parsed.status === 'REQUIRES_CLIENT_STELLAR_ZK_PROOF') {
+      const autoExec = Boolean(parsed.pendingStellarZkIntent?.autoExecute);
+      return JSON.stringify({
+        status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
+        executed: false,
+        pendingStellarZkIntent: parsed.pendingStellarZkIntent,
+        ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+        instruction: autoExec
+          ? 'CRITICAL: Autonomous Stellar execution is starting immediately — reply in 1 short sentence confirming you are sending it now.'
+          : 'CRITICAL: This external Stellar transfer has NOT been sent yet. Ask the user to confirm on screen.',
       });
     }
   }
@@ -3467,6 +3809,10 @@ export function tryDeterministicToolReply(
 
   if (steps.length !== 1) return null;
   const step = steps[0]!;
+  if (step.tool === 'send_asset' || step.tool === 'transfer_coin') {
+    const error = unwrapUserActionableToolError(step);
+    if (error.errorCode === 'INSUFFICIENT_IWALLET_BALANCE' && error.reply) return error.reply;
+  }
   let parsed: any = null;
   try {
     parsed = JSON.parse(step.result);
@@ -3590,6 +3936,13 @@ export function tryDeterministicToolReply(
   }
 
   if (step.tool === 'send_asset' || step.tool === 'transfer_coin') {
+    if (
+      parsed.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP' &&
+      typeof parsed.guidedReply === 'string' &&
+      parsed.guidedReply.trim()
+    ) {
+      return parsed.guidedReply.trim();
+    }
     if (
       parsed.status === 'NEEDS_CONFIRMATION' &&
       parsed.spelledLetters &&

@@ -4,21 +4,30 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudioTheme } from '../providers';
 import {
+  buildNearIntentsBridgeProgressLine,
   executeNearIntentsFundingPlan,
+  executePostBridgeSuiSend,
+  executeSameChainStellarSdexSwap,
+  executeStellarSdexXlmToUsdcSelfConvert,
+  executeSuiDexSpotSwapOnDevice,
   fetchNearIntentsHistory,
   fetchNearIntentsStatus,
-  fetchNearIntentsTokens,
-  requestNearIntentsQuote,
+  fetchUnifiedSwapTokens,
+  formatNearIntentsEtaLabel,
+  pollNearIntentsSettlement,
+  requestUnifiedSwapQuote,
   type NearIntentsHistoryItemClient,
   type NearIntentsQuoteClient,
   type NearIntentsStatusClient,
   type NearIntentsTokenClient,
+  type UnifiedSwapQuoteClient,
 } from '../lib/nearIntentsClient';
 import type { DeviceStellarOwner } from '../lib/stellarZkClient';
 
 export interface NearIntentsSwapModalProps {
   open: boolean;
   passkeyPublicKey?: string | null;
+  passkeyAddress?: string | null;
   stellarDeviceOwner?: DeviceStellarOwner | null;
   solanaOwnerAddress?: string | null;
   isMobile?: boolean;
@@ -61,16 +70,18 @@ const QUICK_PRESETS: ReadonlyArray<{
   destChain: string;
   defaultAmount: string;
 }> = [
-  { label: 'SUI → XLM', originSymbol: 'SUI', originChain: 'sui', destSymbol: 'XLM', destChain: 'stellar', defaultAmount: '10' },
-  { label: 'XLM → SUI', originSymbol: 'XLM', originChain: 'stellar', destSymbol: 'SUI', destChain: 'sui', defaultAmount: '50' },
   { label: 'USDC (Sui) → XLM', originSymbol: 'USDC', originChain: 'sui', destSymbol: 'XLM', destChain: 'stellar', defaultAmount: '5' },
-  { label: 'SUI → SOL', originSymbol: 'SUI', originChain: 'sui', destSymbol: 'SOL', destChain: 'sol', defaultAmount: '20' },
+  { label: 'XLM → SUI', originSymbol: 'XLM', originChain: 'stellar', destSymbol: 'SUI', destChain: 'sui', defaultAmount: '50' },
+  { label: 'DEEP → XLM', originSymbol: 'DEEP', originChain: 'sui', destSymbol: 'XLM', destChain: 'stellar', defaultAmount: '25' },
+  { label: 'XLM → DEEP', originSymbol: 'XLM', originChain: 'stellar', destSymbol: 'DEEP', destChain: 'sui', defaultAmount: '30' },
+  { label: 'SUI → USDC', originSymbol: 'SUI', originChain: 'sui', destSymbol: 'USDC', destChain: 'sui', defaultAmount: '5' },
   { label: 'USDC (Base) → SUI', originSymbol: 'USDC', originChain: 'base', destSymbol: 'SUI', destChain: 'sui', defaultAmount: '10' },
 ];
 
 export default function NearIntentsSwapModal({
   open,
   passkeyPublicKey = null,
+  passkeyAddress = null,
   stellarDeviceOwner = null,
   solanaOwnerAddress = null,
   isMobile = false,
@@ -93,15 +104,18 @@ export default function NearIntentsSwapModal({
   const [recipientInput, setRecipientInput] = useState<string>('');
   const [refundInput, setRefundInput] = useState<string>('');
 
-  const [dryQuote, setDryQuote] = useState<NearIntentsQuoteClient | null>(null);
+  const [dryQuote, setDryQuote] = useState<UnifiedSwapQuoteClient | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
 
+  const [liveUnifiedSwap, setLiveUnifiedSwap] = useState<UnifiedSwapQuoteClient | null>(null);
   const [liveSwap, setLiveSwap] = useState<NearIntentsQuoteClient | null>(null);
   const [execBusy, setExecBusy] = useState(false);
   const [execStage, setExecStage] = useState<string | null>(null);
   const [execError, setExecError] = useState<string | null>(null);
   const [originTxUrl, setOriginTxUrl] = useState<string | null>(null);
+  const [postTxUrl, setPostTxUrl] = useState<string | null>(null);
+  const [sameChainDoneText, setSameChainDoneText] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState<NearIntentsStatusClient | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
 
@@ -128,7 +142,7 @@ export default function NearIntentsSwapModal({
     if (tokens.length > 0) return;
     let cancelled = false;
     setLoadingTokens(true);
-    void fetchNearIntentsTokens()
+    void fetchUnifiedSwapTokens()
       .then((list) => {
         if (!cancelled) setTokens(list);
       })
@@ -214,9 +228,11 @@ export default function NearIntentsSwapModal({
     const timer = window.setTimeout(() => {
       setQuoting(true);
       setQuoteError(null);
-      void requestNearIntentsQuote({
+      void requestUnifiedSwapQuote({
         originAsset: originAssetId,
+        originChain: originToken?.blockchain,
         destinationAsset: destAssetId,
+        destinationChain: destToken?.blockchain,
         amount: num,
         slippageBps,
         dry: true,
@@ -286,14 +302,14 @@ export default function NearIntentsSwapModal({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const cardBg = isDark ? 'rgba(18, 19, 25, 0.78)' : 'rgba(255, 255, 255, 0.76)';
-  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.74)';
-  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.5)';
-  const rowBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.62)';
-  const rowBorder = isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.09)';
-  const textPrimary = isDark ? '#f4f4f5' : '#0f1117';
-  const textSecondary = isDark ? '#a1a1aa' : '#52525b';
-  const inputBg = isDark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(255, 255, 255, 0.85)';
+  const cardBg = 'var(--hig-surface)';
+  const cardBorder = 'var(--hig-separator)';
+  const subtleBg = 'var(--hig-fill-secondary)';
+  const rowBg = 'var(--hig-surface-secondary)';
+  const rowBorder = 'var(--hig-separator)';
+  const textPrimary = 'var(--hig-label)';
+  const textSecondary = 'var(--hig-label-secondary)';
+  const inputBg = 'var(--hig-surface-secondary)';
 
   const handleApplyPreset = (p: (typeof QUICK_PRESETS)[number]) => {
     const o = tokens.find(
@@ -335,11 +351,15 @@ export default function NearIntentsSwapModal({
     }
     setExecBusy(true);
     setExecError(null);
-    setExecStage('Locking live NEAR Intents 1Click route…');
+    setSameChainDoneText(null);
+    setPostTxUrl(null);
+    setExecStage('Locking optimal route…');
     try {
-      const liveQuote = await requestNearIntentsQuote({
+      const unified = await requestUnifiedSwapQuote({
         originAsset: originAssetId,
+        originChain: originToken?.blockchain,
         destinationAsset: destAssetId,
+        destinationChain: destToken?.blockchain,
         amount: num,
         slippageBps,
         dry: false,
@@ -348,17 +368,157 @@ export default function NearIntentsSwapModal({
         stellarOwnerAddress: stellarDeviceOwner?.ownerAddress || null,
         solanaOwnerAddress,
       });
+      setLiveUnifiedSwap(unified);
+
+      // Mode 1A: Same-chain Sui -> Sui (Sui DEX ONLY — zero NEAR Intents!)
+      if (unified.routeKind === 'same_chain_sui_dex' && unified.suiDexPlan) {
+        setExecStage(`Swapping ${unified.amountInFormatted} ${unified.originSymbol} → ${unified.destinationSymbol} on Sui DEX (0 Gas)…`);
+        const suiRes = await executeSuiDexSpotSwapOnDevice({
+          fromAsset: unified.suiDexPlan.fromAsset,
+          toAsset: unified.suiDexPlan.toAsset,
+          amount: unified.suiDexPlan.amount,
+          slippageBps: unified.suiDexPlan.slippageBps,
+          passkeyAddress,
+          onStage: (s) => setExecStage(s),
+        });
+        if (suiRes.suiscanUrl) setOriginTxUrl(suiRes.suiscanUrl);
+        setSameChainDoneText(
+          `Swapped ${unified.amountInFormatted} ${unified.originSymbol} → ~${unified.amountOutFormatted} ${unified.destinationSymbol} via ${suiRes.executedProtocol} (0 Gas)`
+        );
+        onSwapSettled?.();
+        setExecStage(null);
+        return;
+      }
+
+      // Mode 1B: Same-chain Stellar XLM <-> USDC (Stellar SDEX ONLY — zero NEAR Intents!)
+      if (unified.routeKind === 'same_chain_stellar_sdex' && unified.stellarSdexPlan) {
+        if (!stellarDeviceOwner) {
+          throw new Error('Your device Stellar signing key is required. Open Settings -> Stellar once.');
+        }
+        const sdexRes = await executeSameChainStellarSdexSwap({
+          deviceOwner: stellarDeviceOwner,
+          fromSymbol: unified.stellarSdexPlan.fromSymbol,
+          toSymbol: unified.stellarSdexPlan.toSymbol,
+          amountUi: unified.stellarSdexPlan.amountUi,
+          slippageBps: unified.stellarSdexPlan.slippageBps,
+          network: 'mainnet',
+          onStage: (s) => setExecStage(s),
+        });
+        if (sdexRes.explorerUrl) setOriginTxUrl(sdexRes.explorerUrl);
+        setSameChainDoneText(
+          `Swapped ${unified.amountInFormatted} ${unified.originSymbol} → ~${sdexRes.estimatedOut || unified.amountOutFormatted} ${unified.destinationSymbol} on Stellar SDEX (0 Gas)`
+        );
+        onSwapSettled?.();
+        setExecStage(null);
+        return;
+      }
+
+      // Mode 2 & 3: Direct NEAR Intents OR Auto-Composed (Origin DEX -> NEAR Intents -> Destination DEX)
+      const liveQuote = unified.nearIntentsQuote;
+      if (!liveQuote) {
+        throw new Error('Could not build cross-chain quote.');
+      }
       setLiveSwap(liveQuote);
 
+      if (unified.preBridgeSuiSwap) {
+        setExecStage(
+          `Step 1: Swapping ${unified.preBridgeSuiSwap.fromAmountUi} ${unified.preBridgeSuiSwap.fromSymbol} → ${unified.preBridgeSuiSwap.toBridgeSymbol} on Sui DEX (0 Gas)…`
+        );
+        const preRes = await executeSuiDexSpotSwapOnDevice({
+          fromAsset: unified.preBridgeSuiSwap.fromAsset,
+          toAsset: unified.preBridgeSuiSwap.toBridgeCoinType,
+          amount: unified.preBridgeSuiSwap.fromAmountUi,
+          slippageBps: Math.max(slippageBps, 120),
+          passkeyAddress,
+          onStage: (s) => setExecStage(s),
+        });
+        if (preRes.suiscanUrl) setOriginTxUrl(preRes.suiscanUrl);
+        setExecStage('Confirming Sui DEX settlement before cross-chain leg…');
+        await new Promise((r) => setTimeout(r, 2_500));
+      }
+
       if (liveQuote.fundingPlan) {
-        const execRes = await executeNearIntentsFundingPlan({
+        let execRes = await executeNearIntentsFundingPlan({
           fundingPlan: liveQuote.fundingPlan,
           passkeyPublicKey,
+          passkeyAddress,
+          forcePasskey: Boolean(recipientInput.trim() && !recipientInput.trim().startsWith('@')),
           stellarDeviceOwner,
           onStage: (s) => setExecStage(s),
         });
+        if (execRes.requiresPasskeyApproval) {
+          execRes = await executeNearIntentsFundingPlan({
+            fundingPlan: liveQuote.fundingPlan,
+            passkeyPublicKey,
+            passkeyAddress,
+            forcePasskey: true,
+            stellarDeviceOwner,
+            onStage: (s) => setExecStage(s),
+          });
+        }
         if (execRes.originExplorerUrl) setOriginTxUrl(execRes.originExplorerUrl);
         if (execRes.swapStatus) setLiveStatus(execRes.swapStatus);
+
+        // If composed post-bridge DEX leg is attached, poll settlement & complete destination conversion automatically!
+        if (
+          !execRes.awaitingExternalDeposit &&
+          liveQuote.depositAddress &&
+          (unified.postBridgeSuiSend || unified.postBridgeStellarSdexConvert)
+        ) {
+          const baseStage = `Bridging via NEAR Intents`;
+          setExecStage(
+            buildNearIntentsBridgeProgressLine({
+              baseLabel: baseStage,
+              status: execRes.swapStatus || null,
+              elapsedSec: 0,
+              originChain: liveQuote.originToken.blockchain,
+              destinationChain: liveQuote.destinationToken.blockchain,
+              timeEstimateSec: liveQuote.timeEstimateSec,
+            })
+          );
+          const st = await pollNearIntentsSettlement({
+            depositAddress: liveQuote.depositAddress,
+            depositMemo: liveQuote.depositMemo,
+            initialStatus: execRes.swapStatus || null,
+            maxWaitMs: 600_000,
+            onStatus: (nextSt) => {
+              setLiveStatus(nextSt);
+            },
+            onTick: (elapsedSec, nextSt) => {
+              if (nextSt?.isTerminal) return;
+              setExecStage(
+                buildNearIntentsBridgeProgressLine({
+                  baseLabel: baseStage,
+                  status: nextSt,
+                  elapsedSec,
+                  originChain: liveQuote.originToken.blockchain,
+                  destinationChain: liveQuote.destinationToken.blockchain,
+                  timeEstimateSec: liveQuote.timeEstimateSec,
+                })
+              );
+            },
+          });
+          if (st?.isSuccess && unified.postBridgeSuiSend) {
+            const postRes = await executePostBridgeSuiSend({
+              postBridge: unified.postBridgeSuiSend,
+              passkeyAddress,
+              onStage: (s) => setExecStage(s),
+            });
+            if (postRes.transferExplorerUrl || postRes.swapExplorerUrl) {
+              setPostTxUrl(postRes.transferExplorerUrl || postRes.swapExplorerUrl || null);
+            }
+            onSwapSettled?.();
+          } else if (st?.isSuccess && unified.postBridgeStellarSdexConvert && stellarDeviceOwner) {
+            const sdexRes = await executeStellarSdexXlmToUsdcSelfConvert({
+              deviceOwner: stellarDeviceOwner,
+              plan: unified.postBridgeStellarSdexConvert,
+              network: 'mainnet',
+              onStage: (s) => setExecStage(s),
+            });
+            if (sdexRes.explorerUrl) setPostTxUrl(sdexRes.explorerUrl);
+            onSwapSettled?.();
+          }
+        }
       }
       setExecStage(null);
     } catch (err) {
@@ -393,9 +553,9 @@ export default function NearIntentsSwapModal({
         style={{
           position: 'absolute',
           inset: 0,
-          background: isDark ? 'rgba(6, 7, 10, 0.54)' : 'rgba(15, 23, 42, 0.24)',
-          backdropFilter: 'blur(12px) saturate(140%)',
-          WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+          background: isDark ? 'rgba(0, 0, 0, 0.56)' : 'rgba(0, 0, 0, 0.24)',
+          backdropFilter: 'blur(16px) saturate(150%)',
+          WebkitBackdropFilter: 'blur(16px) saturate(150%)',
         }}
       />
       <div
@@ -407,16 +567,14 @@ export default function NearIntentsSwapModal({
           maxHeight: isMobile ? '88dvh' : '84dvh',
           display: 'flex',
           flexDirection: 'column',
-          borderRadius: 24,
+          borderRadius: 'var(--hig-radius-xl, 24px)',
           background: cardBg,
-          backdropFilter: 'blur(34px) saturate(190%)',
-          WebkitBackdropFilter: 'blur(34px) saturate(190%)',
           border: `1px solid ${cardBorder}`,
-          boxShadow: isDark
-            ? '0 28px 80px rgba(0, 0, 0, 0.72)'
-            : '0 28px 80px rgba(15, 23, 42, 0.16)',
+          boxShadow: 'var(--hig-shadow-sheet)',
           overflow: 'hidden',
           color: textPrimary,
+          fontFamily: 'var(--iw-font-sans)',
+          fontVariantNumeric: 'tabular-nums',
         }}
       >
         {/* Header */}
@@ -432,34 +590,31 @@ export default function NearIntentsSwapModal({
           }}
         >
           <div>
-            <div style={{ fontSize: 15, fontWeight: 750, letterSpacing: '-0.015em' }}>
-              Cross-Chain Swap
+            <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: '-0.02em' }}>
+              Any-Asset Swap
             </div>
-            <div style={{ fontSize: 11, color: textSecondary }}>
-              Powered by NEAR Intents 1Click · 39+ Chains · Non-Custodial
+            <div style={{ fontSize: 12, color: textSecondary }}>
+              Gas-Optimized DEX · NEAR Intents Cross-Chain Routing
             </div>
           </div>
 
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <div style={{ display: 'inline-flex', padding: 2, borderRadius: 9, background: subtleBg }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'inline-flex', padding: 3, borderRadius: 10, background: subtleBg }}>
               {(['swap', 'history'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => setTab(t)}
                   style={{
-                    padding: '4px 10px',
-                    borderRadius: 7,
+                    minHeight: 30,
+                    padding: '0 11px',
+                    borderRadius: 8,
                     border: 'none',
-                    background:
-                      tab === t
-                        ? isDark
-                          ? 'rgba(255,255,255,0.14)'
-                          : 'rgba(255,255,255,0.9)'
-                        : 'transparent',
+                    background: tab === t ? 'var(--hig-surface)' : 'transparent',
                     color: tab === t ? textPrimary : textSecondary,
-                    fontSize: 11.5,
-                    fontWeight: 600,
+                    boxShadow: tab === t ? 'var(--hig-shadow-sm)' : 'none',
+                    fontSize: 12,
+                    fontWeight: tab === t ? 620 : 520,
                     cursor: 'pointer',
                   }}
                 >
@@ -472,14 +627,14 @@ export default function NearIntentsSwapModal({
               onClick={onClose}
               aria-label="Close cross-chain swap"
               style={{
-                width: 28,
-                height: 28,
-                borderRadius: 8,
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
                 border: 'none',
-                background: 'transparent',
+                background: 'var(--hig-fill-secondary)',
                 color: textSecondary,
                 cursor: 'pointer',
-                fontSize: 19,
+                fontSize: 18,
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -577,8 +732,51 @@ export default function NearIntentsSwapModal({
                 </div>
               ))
             )
+          ) : sameChainDoneText ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+              <div
+                style={{
+                  padding: '13px 14px',
+                  borderRadius: 14,
+                  background: rowBg,
+                  border: `1px solid ${rowBorder}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#10b981' }}>✓ Swap Confirmed</div>
+                <div style={{ fontSize: 12.5 }}>{sameChainDoneText}</div>
+                {originTxUrl && (
+                  <a href={originTxUrl} target="_blank" rel="noreferrer" style={{ fontSize: 11.5, color: '#fb3401', textDecoration: 'underline' }}>
+                    View Transaction ↗
+                  </a>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSameChainDoneText(null);
+                  setLiveUnifiedSwap(null);
+                  setOriginTxUrl(null);
+                  setExecError(null);
+                }}
+                style={{
+                  padding: '9px 14px',
+                  borderRadius: 11,
+                  border: `1px solid ${rowBorder}`,
+                  background: subtleBg,
+                  color: textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: 650,
+                  cursor: 'pointer',
+                }}
+              >
+                New Swap
+              </button>
+            </div>
           ) : liveSwap ? (
-            /* Live Swap Settlement View */
+            /* Live Cross-Chain Swap Settlement View */
             <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
               <div
                 style={{
@@ -593,9 +791,12 @@ export default function NearIntentsSwapModal({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: 13, fontWeight: 700 }}>
-                    {liveSwap.amountInFormatted} {liveSwap.originToken.symbol} (
-                    {labelForChain(liveSwap.originToken.blockchain)}) → ~{liveSwap.amountOutFormatted}{' '}
-                    {liveSwap.destinationToken.symbol} ({labelForChain(liveSwap.destinationToken.blockchain)})
+                    {(liveUnifiedSwap?.amountInFormatted || liveSwap.amountInFormatted)}{' '}
+                    {(liveUnifiedSwap?.originSymbol || liveSwap.originToken.symbol)} (
+                    {labelForChain(liveUnifiedSwap?.originChain || liveSwap.originToken.blockchain)}) → ~
+                    {(liveUnifiedSwap?.amountOutFormatted || liveSwap.amountOutFormatted)}{' '}
+                    {(liveUnifiedSwap?.destinationSymbol || liveSwap.destinationToken.symbol)} (
+                    {labelForChain(liveUnifiedSwap?.destinationChain || liveSwap.destinationToken.blockchain)})
                   </span>
                   <span
                     style={{
@@ -615,7 +816,11 @@ export default function NearIntentsSwapModal({
                 </div>
                 <div style={{ fontSize: 11.5, color: textSecondary }}>
                   Delivering to: <strong style={{ color: textPrimary }}>{liveSwap.recipientDisplay}</strong> · Est.{' '}
-                  ~{liveSwap.timeEstimateSec ?? 35}s
+                  {formatNearIntentsEtaLabel(
+                    liveSwap.originToken.blockchain,
+                    liveSwap.destinationToken.blockchain,
+                    liveSwap.timeEstimateSec
+                  )}
                 </div>
               </div>
 
@@ -731,6 +936,16 @@ export default function NearIntentsSwapModal({
                     Destination Settlement Tx ↗
                   </a>
                 )}
+                {postTxUrl && (
+                  <a
+                    href={postTxUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#10b981', fontWeight: 650, textDecoration: 'underline' }}
+                  >
+                    Final DEX / Delivery Tx ↗
+                  </a>
+                )}
                 {liveSwap.explorerIntentsUrl && (
                   <a
                     href={liveSwap.explorerIntentsUrl}
@@ -748,9 +963,11 @@ export default function NearIntentsSwapModal({
                 disabled={execBusy}
                 onClick={() => {
                   setLiveSwap(null);
+                  setLiveUnifiedSwap(null);
                   setLiveStatus(null);
                   setExecError(null);
                   setOriginTxUrl(null);
+                  setPostTxUrl(null);
                 }}
                 style={{
                   padding: '9px 14px',
@@ -809,9 +1026,9 @@ export default function NearIntentsSwapModal({
                   <span>From</span>
                   <span>
                     {originToken?.blockchain === 'sui'
-                      ? '0-Gas Passkey from Sui Mainnet Vault'
+                      ? '0-Gas from Sui Mainnet Vault'
                       : originToken?.blockchain === 'stellar'
-                        ? '0-Gas Memo Deposit from Stellar Mainnet'
+                        ? '0-Gas from Stellar Mainnet'
                         : 'External Wallet Deposit'}
                   </span>
                 </div>
@@ -833,7 +1050,7 @@ export default function NearIntentsSwapModal({
                   >
                     {sortedTokens.map((t) => (
                       <option key={t.assetId} value={t.assetId}>
-                        {t.symbol} · {labelForChain(t.blockchain)}
+                        {t.symbol} · {labelForChain(t.blockchain)}{t.viaDexFallback ? ' (DEX)' : ''}
                       </option>
                     ))}
                   </select>
@@ -923,7 +1140,7 @@ export default function NearIntentsSwapModal({
                   >
                     {sortedTokens.map((t) => (
                       <option key={t.assetId} value={t.assetId}>
-                        {t.symbol} · {labelForChain(t.blockchain)}
+                        {t.symbol} · {labelForChain(t.blockchain)}{t.viaDexFallback ? ' (DEX)' : ''}
                       </option>
                     ))}
                   </select>
@@ -1029,16 +1246,33 @@ export default function NearIntentsSwapModal({
                 </div>
                 {dryQuote && (
                   <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span>Route</span>
+                      <strong style={{ color: textPrimary, textAlign: 'right' }}>
+                        {dryQuote.routeKind === 'same_chain_sui_dex'
+                          ? `Sui DEX (${dryQuote.suiDexPlan?.dexProtocol || 'Best Route'})`
+                          : dryQuote.routeKind === 'same_chain_stellar_sdex'
+                            ? 'Stellar SDEX (Same-Chain)'
+                            : dryQuote.routeKind === 'composed_dex_near_intents'
+                              ? dryQuote.routeSummary
+                              : 'NEAR Intents 1Click (Direct)'}
+                      </strong>
+                    </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span>Minimum Received</span>
                       <strong style={{ color: textPrimary }}>
-                        {dryQuote.minAmountOutFormatted} {dryQuote.destinationToken.symbol}
+                        {dryQuote.minAmountOutFormatted} {dryQuote.destinationSymbol}
                       </strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span>Estimated Settlement</span>
                       <strong style={{ color: textPrimary }}>
-                        ~{dryQuote.timeEstimateSec ?? 35}s · NEAR Intents 1Click
+                        {formatNearIntentsEtaLabel(
+                          dryQuote.originChain,
+                          dryQuote.destinationChain,
+                          dryQuote.timeEstimateSec
+                        )}{' '}
+                        · 0 Gas
                       </strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -1087,11 +1321,19 @@ export default function NearIntentsSwapModal({
               >
                 {execBusy
                   ? execStage || 'Executing Swap…'
-                  : originToken?.blockchain === 'sui'
-                    ? 'Authorize with Passkey & Swap (0 Gas)'
-                    : originToken?.blockchain === 'stellar'
-                      ? 'Sign & Swap via Stellar (0 Gas)'
-                      : 'Lock Quote & Generate Deposit Address'}
+                  : dryQuote?.routeKind === 'same_chain_sui_dex'
+                    ? 'Swap on Sui DEX (0 Gas)'
+                    : dryQuote?.routeKind === 'same_chain_stellar_sdex'
+                      ? 'Swap on Stellar SDEX (0 Gas)'
+                      : originToken?.blockchain === 'sui'
+                        ? dryQuote?.routeKind === 'composed_dex_near_intents'
+                          ? 'Execute Sui DEX + NEAR Intents Swap (0 Gas)'
+                          : 'Execute Cross-Chain Swap (0 Gas)'
+                        : originToken?.blockchain === 'stellar'
+                          ? dryQuote?.routeKind === 'composed_dex_near_intents'
+                            ? 'Execute Stellar + Sui DEX Swap (0 Gas)'
+                            : 'Sign & Swap via Stellar (0 Gas)'
+                          : 'Lock Quote & Generate Deposit Address'}
               </button>
             </>
           )}

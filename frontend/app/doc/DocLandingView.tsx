@@ -109,19 +109,15 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         }
         .doc-root {
           min-height: 100vh;
-          background: #0a0a0a;
-          color: #e5e5e5;
+          background: var(--hig-bg);
+          color: var(--hig-label);
+          font-family: var(--iw-font-sans);
+          -webkit-font-smoothing: antialiased;
           position: relative;
           overflow-x: clip;
         }
         .doc-grain {
-          position: fixed;
-          inset: 0;
-          pointer-events: none;
-          opacity: 0.04;
-          background-image: radial-gradient(rgba(255, 255, 255, 0.7) 0.55px, transparent 0.55px);
-          background-size: 3px 3px;
-          z-index: 15;
+          display: none;
         }
         .doc-preloader {
           position: fixed;
@@ -167,16 +163,16 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           left: 0;
           right: 0;
           z-index: 40;
-          background: rgba(10, 10, 10, 0);
-          border-bottom: 1px solid rgba(255, 255, 255, 0);
+          background: transparent;
+          border-bottom: 1px solid transparent;
           transition: background 0.32s ease, border-color 0.32s ease, backdrop-filter 0.32s ease;
           pointer-events: none;
         }
         .doc-topbar-wrap[data-scrolled="true"] {
-          background: rgba(10, 10, 10, 0.78);
-          backdrop-filter: blur(12px);
-          -webkit-backdrop-filter: blur(12px);
-          border-bottom-color: rgba(255, 255, 255, 0.07);
+          background: var(--hig-glass-material);
+          backdrop-filter: blur(20px) saturate(180%);
+          -webkit-backdrop-filter: blur(20px) saturate(180%);
+          border-bottom-color: var(--hig-separator);
         }
         .doc-topbar {
           width: 100%;
@@ -197,16 +193,16 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           gap: 10px;
           min-height: 36px;
           text-decoration: none;
-          color: #f5f5f5;
-          font-size: 13px;
-          font-weight: 500;
-          letter-spacing: -0.01em;
+          color: var(--hig-label);
+          font-size: 14px;
+          font-weight: 600;
+          letter-spacing: -0.015em;
         }
         .doc-brand-sep {
-          color: #4a4a4a;
+          color: var(--hig-separator-opaque);
         }
         .doc-brand-tag {
-          color: #7c7c7c;
+          color: var(--hig-label-secondary);
           font-weight: 400;
         }
         .doc-back-link {
@@ -214,13 +210,13 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           align-items: center;
           min-height: 36px;
           text-decoration: none;
-          color: #a3a3a3;
-          font-size: 12.5px;
+          color: var(--hig-label-secondary);
+          font-size: 13px;
           white-space: nowrap;
           transition: color 0.16s ease;
         }
         .doc-back-link:hover {
-          color: var(--iw-brand-400, #ff5c2b);
+          color: var(--hig-tint);
         }
         .doc-auth-actions {
           display: inline-flex;
@@ -231,26 +227,21 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          min-height: 32px;
-          padding: 6px 14px;
-          border-radius: 2px;
-          background: var(--iw-p400, #d42b00);
-          border: 1px solid var(--iw-p400, #d42b00);
+          min-height: 34px;
+          padding: 0 16px;
+          border-radius: var(--hig-radius-pill, 9999px);
+          background: var(--hig-tint);
+          border: none;
           color: #ffffff;
           text-decoration: none;
-          font-size: 12px;
-          font-weight: 500;
+          font-size: 13px;
+          font-weight: 600;
           letter-spacing: -0.01em;
           white-space: nowrap;
-          transition: background 0.15s ease, border-color 0.15s ease;
+          transition: filter 0.15s ease;
         }
         .doc-signup-cta:hover {
-          background: var(--iw-p300, #fb3401);
-          border-color: var(--iw-p300, #fb3401);
-        }
-        .doc-signup-cta:active {
-          background: var(--iw-p500, #9e2000);
-          border-color: var(--iw-p500, #9e2000);
+          filter: brightness(1.06);
         }
         .doc-scroll-progress {
           position: fixed;
@@ -305,13 +296,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         .doc-curtain-sheet {
           position: relative;
           z-index: 5;
-          background: linear-gradient(
-            180deg,
-            rgba(10, 10, 10, 0) 0%,
-            rgba(10, 10, 10, 0.18) 170px,
-            rgba(10, 10, 10, 0.34) 480px,
-            rgba(10, 10, 10, 0.44) 100%
-          );
+          background: var(--hig-bg);
         }
         .doc-scroll-cue {
           position: absolute;
@@ -394,17 +379,16 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         .doc-hero-headline {
           margin: 0;
           font-size: clamp(28px, 3.85vw, 46px);
-          font-weight: 400;
-          line-height: 1.16;
-          letter-spacing: -0.026em;
-          color: #848484;
+          font-weight: 600;
+          line-height: 1.12;
+          letter-spacing: -0.03em;
+          color: var(--hig-label-secondary);
           max-width: 600px;
           perspective: 900px;
-          text-shadow: 0 2px 20px rgba(0, 0, 0, 0.88);
         }
         .doc-hero-headline strong {
-          font-weight: 400;
-          color: #ffffff;
+          font-weight: 650;
+          color: var(--hig-label);
           transition: color 0.95s cubic-bezier(0.16, 1, 0.3, 1) 200ms;
         }
         .doc-hero-line {
@@ -423,27 +407,22 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          background: var(--iw-p400, #d42b00);
-          border: 1px solid var(--iw-p400, #d42b00);
+          background: var(--hig-tint);
+          border: none;
           color: #ffffff;
           text-decoration: none;
-          font-size: 12.5px;
-          font-weight: 500;
+          font-size: 14px;
+          font-weight: 600;
           letter-spacing: -0.01em;
-          padding: 12px 22px;
-          min-height: 42px;
-          border-radius: 2px;
+          padding: 0 24px;
+          min-height: 46px;
+          border-radius: var(--hig-radius-pill, 9999px);
           white-space: nowrap;
           flex-shrink: 0;
-          transition: background 0.15s ease, border-color 0.15s ease;
+          transition: filter 0.15s ease;
         }
         .doc-primary-cta:hover {
-          background: var(--iw-p300, #fb3401);
-          border-color: var(--iw-p300, #fb3401);
-        }
-        .doc-primary-cta:active {
-          background: var(--iw-p500, #9e2000);
-          border-color: var(--iw-p500, #9e2000);
+          filter: brightness(1.06);
         }
         .doc-matrix {
           display: grid;
@@ -456,17 +435,17 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           align-items: center;
           gap: 8px;
           margin: 0 0 14px;
-          font-size: 10.5px;
-          font-weight: 500;
-          letter-spacing: 0.11em;
+          font-size: 11px;
+          font-weight: 600;
+          letter-spacing: 0.06em;
           text-transform: uppercase;
-          color: #6a6a6a;
+          color: var(--hig-label-tertiary);
         }
         .doc-matrix-heading::before {
           content: '';
           width: 0;
           height: 1px;
-          background: var(--iw-p300, #fb3401);
+          background: var(--hig-tint);
           opacity: 0;
           transition: width 0.65s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--reveal-delay, 0ms) + 180ms), opacity 0.45s ease calc(var(--reveal-delay, 0ms) + 180ms);
         }
@@ -481,47 +460,47 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         .doc-matrix-link {
           display: inline-flex;
           align-items: center;
-          min-height: 30px;
-          color: #dcdcdc;
+          min-height: 32px;
+          color: var(--hig-label);
           text-decoration: none;
-          font-size: 12.5px;
+          font-size: 13.5px;
           line-height: 1.4;
           overflow-wrap: anywhere;
           transition: color 0.16s ease;
         }
         .doc-matrix-link:hover {
-          color: var(--iw-brand-400, #ff5c2b);
+          color: var(--hig-tint);
         }
         .doc-hairline-footer {
-          border-top: 1px solid #1d1d1d;
+          border-top: 1px solid var(--hig-separator);
           padding: 14px 0;
           display: flex;
           align-items: center;
           justify-content: space-between;
           gap: 16px;
-          font-size: 10.5px;
-          letter-spacing: 0.08em;
+          font-size: 11px;
+          letter-spacing: 0.05em;
           text-transform: uppercase;
-          color: #4f4f4f;
+          color: var(--hig-label-tertiary);
         }
         .doc-hairline-footer a {
-          color: #7c7c7c;
+          color: var(--hig-label-secondary);
           text-decoration: none;
           white-space: nowrap;
           transition: color 0.15s ease;
         }
         .doc-hairline-footer a:hover {
-          color: var(--iw-brand-400, #ff5c2b);
+          color: var(--hig-tint);
         }
         .doc-sticky-nav {
           position: sticky;
           top: 0;
           z-index: 20;
-          background: rgba(10, 10, 10, 0.9);
-          backdrop-filter: blur(12px);
-          -webkit-backdrop-filter: blur(12px);
-          border-top: 1px solid #191919;
-          border-bottom: 1px solid #191919;
+          background: var(--hig-glass-material);
+          backdrop-filter: blur(20px) saturate(180%);
+          -webkit-backdrop-filter: blur(20px) saturate(180%);
+          border-top: 1px solid var(--hig-separator);
+          border-bottom: 1px solid var(--hig-separator);
           margin-bottom: 56px;
         }
         .doc-sticky-inner {
@@ -552,28 +531,30 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           display: inline-flex;
           align-items: center;
           min-height: 36px;
-          color: #888888;
+          color: var(--hig-label-secondary);
           text-decoration: none;
-          font-size: 12px;
+          font-size: 13px;
+          font-weight: 500;
           flex-shrink: 0;
           transition: color 0.15s ease;
         }
         .doc-sticky-links a:hover {
-          color: var(--iw-brand-400, #ff5c2b);
+          color: var(--hig-tint);
         }
         .doc-sticky-launch {
           display: inline-flex;
           align-items: center;
           min-height: 36px;
-          color: var(--iw-brand-400, #ff5c2b);
+          color: var(--hig-tint);
           text-decoration: none;
-          font-size: 11.5px;
+          font-size: 13px;
+          font-weight: 600;
           white-space: nowrap;
           flex-shrink: 0;
-          transition: color 0.15s ease;
+          transition: opacity 0.15s ease;
         }
         .doc-sticky-launch:hover {
-          color: var(--iw-brand-300, #ff8d69);
+          opacity: 0.82;
         }
         .doc-manual {
           padding-top: 0;
@@ -583,19 +564,19 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           gap: 72px;
         }
         .doc-bottom-footer {
-          border-top: 1px solid #1d1d1d;
+          border-top: 1px solid var(--hig-separator);
           padding: 18px 0 calc(36px + env(safe-area-inset-bottom, 0px));
           display: flex;
           align-items: center;
           justify-content: space-between;
           gap: 16px;
-          font-size: 10.5px;
-          letter-spacing: 0.08em;
+          font-size: 11px;
+          letter-spacing: 0.05em;
           text-transform: uppercase;
-          color: #4f4f4f;
+          color: var(--hig-label-tertiary);
         }
         .doc-bottom-footer a {
-          color: #7c7c7c;
+          color: var(--hig-label-secondary);
           text-decoration: none;
           display: inline-flex;
           align-items: center;
@@ -604,7 +585,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           transition: color 0.15s ease;
         }
         .doc-bottom-footer a:hover {
-          color: var(--iw-brand-400, #ff5c2b);
+          color: var(--hig-tint);
         }
         .doc-section {
           position: relative;
@@ -613,7 +594,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           grid-template-columns: 230px minmax(0, 1fr);
           gap: 40px;
           padding-top: 32px;
-          border-top: 1px solid #1a1a1a;
+          border-top: 1px solid var(--hig-separator);
         }
         .doc-section-rail {
           display: flex;
@@ -627,23 +608,23 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           display: inline-flex;
           align-items: center;
           gap: 8px;
-          font-size: 10.5px;
-          font-weight: 500;
-          letter-spacing: 0.11em;
+          font-size: 11px;
+          font-weight: 600;
+          letter-spacing: 0.06em;
           text-transform: uppercase;
-          color: #6e6e6e;
+          color: var(--hig-label-tertiary);
           transition: color 0.45s cubic-bezier(0.22, 1, 0.36, 1);
         }
         .doc-section-kicker::before {
           content: '';
           width: 0;
           height: 1px;
-          background: var(--iw-p300, #fb3401);
+          background: var(--hig-tint);
           transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease;
           opacity: 0;
         }
         .doc-section[data-active="true"] .doc-section-kicker {
-          color: var(--iw-p200, #ff6d42);
+          color: var(--hig-tint);
         }
         .doc-section[data-active="true"] .doc-section-kicker::before {
           width: 14px;
@@ -651,115 +632,115 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         }
         .doc-section-title {
           margin: 0;
-          font-size: 20px;
-          font-weight: 400;
-          letter-spacing: -0.02em;
-          line-height: 1.28;
-          color: #f5f5f5;
-          text-shadow: 0 2px 16px rgba(0, 0, 0, 0.85);
+          font-size: 21px;
+          font-weight: 600;
+          letter-spacing: -0.025em;
+          line-height: 1.25;
+          color: var(--hig-label);
         }
         .doc-section-body {
           display: flex;
           flex-direction: column;
           gap: 20px;
-          color: #b5b5b5;
-          font-size: 14.5px;
-          line-height: 1.72;
+          color: var(--hig-label-secondary);
+          font-size: 15px;
+          line-height: 1.65;
           min-width: 0;
-          text-shadow: 0 1px 12px rgba(0, 0, 0, 0.82);
         }
         .doc-section-body p {
           margin: 0;
         }
         .doc-section-body strong {
-          color: #f3f3f3;
-          font-weight: 500;
+          color: var(--hig-label);
+          font-weight: 600;
         }
         .doc-code {
-          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 12.5px;
-          color: #efefef;
-          background: #151515;
-          border: 1px solid #262626;
-          padding: 1px 6px;
-          border-radius: 3px;
+          font-family: var(--iw-font-mono);
+          font-size: 13px;
+          color: var(--hig-label);
+          background: var(--hig-surface-secondary);
+          border: 1px solid var(--hig-separator);
+          padding: 2px 7px;
+          border-radius: 6px;
           overflow-wrap: anywhere;
         }
         .doc-steps {
           display: flex;
           flex-direction: column;
-          border-top: 1px solid #1a1a1a;
+          border-top: 1px solid var(--hig-separator);
         }
         .doc-step {
           display: grid;
           grid-template-columns: 44px minmax(0, 1fr);
           gap: 16px;
           padding: 18px 0;
-          border-bottom: 1px solid #171717;
+          border-bottom: 1px solid var(--hig-separator);
         }
         .doc-step-num {
-          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 12px;
-          color: var(--iw-brand-400, #ff5c2b);
+          font-family: var(--iw-font-mono);
+          font-size: 12.5px;
+          font-weight: 600;
+          color: var(--hig-tint);
           padding-top: 2px;
         }
         .doc-step-title {
           margin: 0 0 4px;
-          font-size: 14.5px;
-          font-weight: 500;
-          color: #f2f2f2;
+          font-size: 15px;
+          font-weight: 600;
+          color: var(--hig-label);
         }
         .doc-step-desc {
           margin: 0;
-          font-size: 13.5px;
-          color: #8f8f8f;
-          line-height: 1.62;
+          font-size: 14px;
+          color: var(--hig-label-secondary);
+          line-height: 1.6;
         }
         .doc-prompts-list {
           display: flex;
           flex-direction: column;
-          border-top: 1px solid #1a1a1a;
+          border-top: 1px solid var(--hig-separator);
         }
         .doc-prompt-row {
           display: grid;
           grid-template-columns: minmax(210px, 0.95fr) minmax(0, 1.35fr);
           gap: 20px;
           padding: 16px 0;
-          border-bottom: 1px solid #171717;
+          border-bottom: 1px solid var(--hig-separator);
           align-items: baseline;
           transition: border-color 0.25s ease, padding-left 0.28s cubic-bezier(0.22, 1, 0.36, 1);
         }
         .doc-prompt-row:hover {
-          border-bottom-color: rgba(251, 52, 1, 0.28);
+          border-bottom-color: var(--hig-tint-border);
           padding-left: 6px;
         }
         .doc-prompt-cmd {
-          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 12.5px;
-          color: #f5f5f5;
+          font-family: var(--iw-font-mono);
+          font-size: 13px;
+          font-weight: 500;
+          color: var(--hig-label);
           overflow-wrap: anywhere;
           transition: color 0.2s ease;
         }
         .doc-prompt-row:hover .doc-prompt-cmd {
-          color: var(--iw-p50, #ffefe9);
+          color: var(--hig-tint);
         }
         .doc-prompt-outcome {
-          font-size: 13.5px;
-          color: #8f8f8f;
+          font-size: 14px;
+          color: var(--hig-label-secondary);
           line-height: 1.58;
         }
         .doc-callout {
-          border-left: 2px solid var(--iw-p300, #fb3401);
-          padding: 4px 0 4px 18px;
-          color: #b5b5b5;
-          font-size: 13.5px;
-          line-height: 1.65;
+          border-left: 2.5px solid var(--hig-tint);
+          padding: 6px 0 6px 18px;
+          color: var(--hig-label-secondary);
+          font-size: 14px;
+          line-height: 1.62;
         }
         .doc-callout-warn {
-          border-left-color: var(--iw-p200, #ff6d42);
+          border-left-color: var(--hig-orange);
         }
         .doc-callout-safe {
-          border-left-color: #10b981;
+          border-left-color: var(--hig-green);
         }
         .doc-comparison {
           display: grid;
@@ -767,44 +748,43 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           gap: 16px;
         }
         .doc-panel {
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          background: rgba(14, 14, 14, 0.78);
-          backdrop-filter: blur(8px);
-          -webkit-backdrop-filter: blur(8px);
-          padding: 18px 20px;
-          border-radius: 2px;
-          transition: border-color 0.28s ease, background 0.28s ease;
+          border: 1px solid var(--hig-separator);
+          background: var(--hig-surface);
+          box-shadow: var(--hig-shadow-sm);
+          padding: 20px 22px;
+          border-radius: var(--hig-radius-md, 14px);
+          transition: border-color 0.22s ease;
         }
         .doc-panel:hover {
-          border-color: rgba(251, 52, 1, 0.3);
-          background: rgba(18, 18, 18, 0.86);
+          border-color: var(--hig-separator-opaque);
         }
         .doc-panel-label {
-          font-size: 10.5px;
-          letter-spacing: 0.1em;
+          font-size: 11px;
+          font-weight: 600;
+          letter-spacing: 0.06em;
           text-transform: uppercase;
-          color: #6a6a6a;
+          color: var(--hig-label-tertiary);
           margin-bottom: 8px;
         }
         .doc-panel-heading {
-          font-size: 14.5px;
-          font-weight: 500;
-          color: #f5f5f5;
+          font-size: 15.5px;
+          font-weight: 600;
+          color: var(--hig-label);
           margin: 0 0 8px;
         }
         .doc-panel-copy {
-          font-size: 13px;
-          color: #8e8e8e;
-          line-height: 1.6;
+          font-size: 13.5px;
+          color: var(--hig-label-secondary);
+          line-height: 1.58;
           margin: 0;
         }
         .doc-faq-list {
           display: flex;
           flex-direction: column;
-          border-top: 1px solid #1b1b1b;
+          border-top: 1px solid var(--hig-separator);
         }
         .doc-faq-item {
-          border-bottom: 1px solid #181818;
+          border-bottom: 1px solid var(--hig-separator);
           padding: 6px 0;
         }
         .doc-faq-item summary {
@@ -815,30 +795,30 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           align-items: center;
           justify-content: space-between;
           gap: 16px;
-          color: #ededed;
-          font-size: 14px;
-          font-weight: 500;
+          color: var(--hig-label);
+          font-size: 15px;
+          font-weight: 550;
           padding: 8px 0;
         }
         .doc-faq-item summary::-webkit-details-marker {
           display: none;
         }
         .doc-faq-plus {
-          color: #666666;
-          font-size: 16px;
+          color: var(--hig-label-tertiary);
+          font-size: 18px;
           line-height: 1;
           transition: transform 0.18s ease, color 0.18s ease;
           flex-shrink: 0;
         }
         .doc-faq-item[open] .doc-faq-plus {
           transform: rotate(45deg);
-          color: var(--iw-brand-500, #fb3401);
+          color: var(--hig-tint);
         }
         .doc-faq-item p {
           margin: 4px 0 14px;
-          font-size: 13.5px;
-          color: #8f8f8f;
-          line-height: 1.65;
+          font-size: 14px;
+          color: var(--hig-label-secondary);
+          line-height: 1.62;
         }
 
         /* Mature, minimalist optical focus-pull scroll choreography (SSR stays 100% visible) */
@@ -875,16 +855,16 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           will-change: transform, opacity, filter;
         }
         [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-headline strong {
-          color: #848484;
+          color: var(--hig-label-secondary);
         }
         [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"] .doc-hero-line-inner {
           opacity: 1;
           filter: none;
-          letter-spacing: -0.026em;
+          letter-spacing: -0.03em;
           transform: translate3d(0, 0, 0) rotateX(0deg) scale(1);
         }
         [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"] .doc-hero-headline strong {
-          color: #ffffff;
+          color: var(--hig-label);
         }
         [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-cta-wrap {
           opacity: 0;
@@ -1387,9 +1367,8 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     <h3 className="doc-step-title">Easy deposits from other wallets</h3>
                     <p className="doc-step-desc">
                       Share your <span className="doc-code">username.iwallet.sui</span> handle to
-                      receive funds from Slush or any Sui wallet. Then tap{' '}
-                      <strong>Stage Incoming Coins</strong> (or ask in chat) to make new deposits
-                      instantly spendable.
+                      receive funds from Slush or any Sui wallet. New deposits are automatically
+                      credited to your spendable balance with 0 gas.
                     </p>
                   </div>
                 </div>
@@ -1626,8 +1605,8 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     <h3 className="doc-step-title">Add funds anytime</h3>
                     <p className="doc-step-desc">
                       Send SUI or USDC to your <span className="doc-code">username.iwallet.sui</span>{' '}
-                      handle and tap <strong>Stage Incoming Coins</strong> in Profile (or say{' '}
-                      <em>&ldquo;stage my incoming coins&rdquo;</em>).
+                      handle from any wallet, or deposit ₦ Naira via bank transfer. Incoming
+                      deposits are automatically credited to your spendable balance with 0 gas.
                     </p>
                   </div>
                 </div>
@@ -1697,21 +1676,29 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           {/* Section 9: Easy Backup & Device Recovery */}
           <section id="iwallet-key-json" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">09 · Backup &amp; Keys</span>
-              <h2 className="doc-section-title">Your keys stay on your device — easy to back up</h2>
+              <span className="doc-section-kicker">09 · Backup &amp; ZK Security</span>
+              <h2 className="doc-section-title">
+                Not a private key or 12-word phrase — a ZK credential gated by Passkey
+              </h2>
             </div>
             <div className="doc-section-body">
               <p>
-                Your private signing key is generated directly on your own phone or computer and
-                stays encrypted there — <strong>never uploaded to our servers</strong>. No 12-word
-                seed phrases required.
+                iWallet uses <strong>no raw private keys and no 12-word seed phrases</strong>.
+                Instead, your phone or computer generates a{' '}
+                <strong>Zero-Knowledge (ZK) credential</strong> that stays encrypted on your device
+                — <strong>never uploaded to our servers</strong> — and is strictly{' '}
+                <strong>gated by your hardware Passkey</strong> (Face ID, Touch ID, or device
+                biometrics).
               </p>
 
               <div className="doc-callout doc-callout-safe">
-                <strong>Private by Design:</strong> Neither iWallet nor our hosting providers ever
-                see or store your private key. On desktop, the optional local helper lets you share
-                your key seamlessly across browsers on your own computer; on mobile, it stays locked
-                in your browser&apos;s encrypted vault.
+                <strong>ZK Gated by Passkey (Not a Master Private Key):</strong> Your Passkey is the
+                true on-chain owner of your vault. The local ZK credential only proves your identity
+                within the spending limits you set — it cannot override your caps, alter your
+                security policy, or move funds off-platform to a bank without your Passkey. Neither
+                iWallet nor our hosting providers ever see or store it. On desktop, the optional
+                local helper lets you share your ZK credential seamlessly across browsers on your
+                own computer; on mobile, it stays locked in your browser&apos;s encrypted vault.
               </div>
 
               <div id="export-import">
@@ -1722,11 +1709,11 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                   <div className="doc-step">
                     <span className="doc-step-num">01</span>
                     <div>
-                      <h3 className="doc-step-title">Save a 1-tap backup file</h3>
+                      <h3 className="doc-step-title">Save a 1-tap ZK backup file</h3>
                       <p className="doc-step-desc">
                         Open <strong>Settings → Security → Export ZK Secret</strong> to download a{' '}
-                        <span className="doc-code">.iwallet-key.json</span> file or copy your backup
-                        code in one tap.
+                        <span className="doc-code">.iwallet-key.json</span> file or copy your
+                        revocable ZK backup code in one tap.
                       </p>
                     </div>
                   </div>
@@ -1735,7 +1722,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     <div>
                       <h3 className="doc-step-title">Import on your new phone or browser</h3>
                       <p className="doc-step-desc">
-                        Sign into the same Google account on your new device, open{' '}
+                        Sign into the same Google or email account on your new device, open{' '}
                         <strong>Settings → Security</strong>, and upload the file or paste the code.
                         Your wallet is ready immediately.
                       </p>
@@ -1744,12 +1731,13 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                   <div className="doc-step">
                     <span className="doc-step-num">03</span>
                     <div>
-                      <h3 className="doc-step-title">Lost your old device? Reset with Face ID</h3>
+                      <h3 className="doc-step-title">Lost your old device? Rotate with Passkey</h3>
                       <p className="doc-step-desc">
                         Tap <strong>Reset ZK Key with Passkey</strong> in{' '}
-                        <strong>Settings → Security</strong>. Your Face ID or Touch ID creates a
-                        brand-new key and cancels the old one — keeping your exact balance,
-                        collectibles, and <span className="doc-code">@username</span> untouched.
+                        <strong>Settings → Security</strong>. Because your Passkey owns the vault,
+                        Face ID or Touch ID instantly mints a brand-new ZK credential and revokes
+                        the old one — keeping your exact balance, collectibles, and{' '}
+                        <span className="doc-code">@username</span> untouched.
                       </p>
                     </div>
                   </div>
@@ -1757,10 +1745,11 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
               </div>
 
               <div id="recovery-rules" className="doc-callout doc-callout-warn">
-                <strong>Keep your backup file private:</strong> Store your{' '}
-                <span className="doc-code">.iwallet-key.json</span> file somewhere safe, just like a
-                spare house key. If you ever think someone saw it, use{' '}
-                <strong>Reset ZK Key with Passkey</strong> to revoke it instantly.
+                <strong>Keep your ZK backup private:</strong> Unlike a traditional private key or
+                12-word phrase, your <span className="doc-code">.iwallet-key.json</span> file is
+                bounded by your Passkey spending limits and can be revoked at any time — still store
+                it somewhere safe, and tap <strong>Reset ZK Key with Passkey</strong> to invalidate
+                it immediately if you ever think someone saw it.
               </div>
 
               <div id="passkeys" className="doc-panel">
@@ -1787,22 +1776,60 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
               <h2 className="doc-section-title">Frequently asked</h2>
             </div>
             <div className="doc-section-body">
-              <div className="doc-faq-list">
-                <details className="doc-faq-item" open>
+              <div
+                className="doc-faq-list"
+                onClick={(e) => {
+                  const summary = (e.target as HTMLElement | null)?.closest('summary');
+                  const clickedDetails = summary?.parentElement as HTMLDetailsElement | null;
+                  if (!clickedDetails || clickedDetails.tagName !== 'DETAILS') return;
+                  const list = clickedDetails.parentElement;
+                  if (!list) return;
+                  // If it is about to open, immediately close all sibling FAQ items (works on every browser)
+                  if (!clickedDetails.open) {
+                    list.querySelectorAll('details[open]').forEach((el) => {
+                      if (el !== clickedDetails) el.removeAttribute('open');
+                    });
+                  }
+                }}
+              >
+                <details className="doc-faq-item" name="iwallet-doc-faq" open>
+                  <summary>
+                    <span>Why blockchain instead of a regular banking app?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    Simple: <strong>autonomous agents only scale safely with programmable assets, and the security is fundamentally better.</strong>{' '}
+                    Traditional banking rails weren’t built for an AI agent to run hands-free
+                    transfers, scheduled debt reminders, payroll, or 24/7 market execution without
+                    handing over full account access. On blockchain rails (Sui &amp; Stellar),
+                    spending caps, recipient allowlists, and Passkey ownership are enforced
+                    mathematically by on-chain code—so your agent moves fast while remaining unable
+                    to spend beyond your rules.
+                  </p>
+                </details>
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>Which networks are live on iWallet right now?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
-                    <strong>Sui Mainnet</strong> and <strong>Stellar Mainnet (V2)</strong> are live
-                    with sponsored 0-gas onboarding, unified <code>@username</code>{' '}
-                    (<code>&lt;name&gt;.iwallet.sui</code>) cross-chain transfers, and{' '}
-                    <strong>NEAR Intents 1Click</strong> cross-chain swaps. Chains still in testing
-                    (such as Solana Mainnet) are clearly labeled <strong>Coming Soon</strong> and
-                    excluded from your Mainnet total balance.
+                    Your non-custodial Passkey-gated ZK vaults live on{' '}
+                    <strong>Sui Mainnet</strong> and <strong>Stellar Mainnet (V2)</strong> with
+                    sponsored 0-gas onboarding and unified <code>@username</code>{' '}
+                    (<code>&lt;name&gt;.iwallet.sui</code>) transfers. Through{' '}
+                    <strong>NEAR Intents 1Click</strong>, iWallet also supports receiving, sending,
+                    and swapping across <strong>Solana (SOL)</strong>,{' '}
+                    <strong>Ethereum (ETH)</strong>, <strong>Bitcoin (BTC)</strong>,{' '}
+                    <strong>BNB Chain</strong>, <strong>Base</strong>, <strong>Arbitrum</strong>,{' '}
+                    <strong>Optimism</strong>, <strong>Polygon</strong>,{' '}
+                    <strong>Cardano (ADA)</strong>, <strong>TON</strong>, <strong>TRON</strong>,
+                    and 35+ other chains — settling directly into or out of your Sui or Stellar
+                    vault with zero browser wallet extensions. Direct{' '}
+                    <strong>₦ Naira bank deposits and cash-outs</strong> across Nigerian banks are
+                    live too.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>My Passkey stopped working after moving to iwallet.finance — what do I do?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1821,7 +1848,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     <code>@username</code>.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>Will my vault balance be lost if I re-bind my Passkey?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1834,7 +1861,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     funds before switching your <code>.iwallet.sui</code> handle to your new Vault.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>How are my Stellar Vault spending limits protected on-chain?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1849,7 +1876,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     <strong>exact same Stellar Vault and balance</strong>.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>How do I swap assets across Sui, Stellar, and other chains?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1862,7 +1889,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     Stellar <code>MEMO</code> handling and USDC trustline verification.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>How does Auto-Earn work when I have a daily profit goal?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1875,7 +1902,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     or withdraw 100% back to your wallet in one click.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>Do I have to tap approve on every single transfer or swap?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1886,18 +1913,20 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     transfers outside your limits simply ask for a quick Face ID or Touch ID tap.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>Can the AI ever spend more than I allow or take my money?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
                     No. Your spending limits are enforced directly by the wallet&apos;s on-chain
-                    rules, not just AI instructions, and our servers never hold your private keys.
-                    You can lower limits, pause Auto-Earn, or withdraw everything yourself anytime.
+                    rules, not just AI instructions — there is no raw private key or 12-word phrase,
+                    only a Passkey-gated Zero-Knowledge credential that our servers never hold. You
+                    can lower limits, pause Auto-Earn, rotate your ZK credential, or withdraw
+                    everything with your Passkey anytime.
                   </p>
                 </details>
-                <details className="doc-faq-item">
+                <details className="doc-faq-item" name="iwallet-doc-faq">
                   <summary>
                     <span>Do I need coding or design skills to launch NFTs or tokens?</span>
                     <span className="doc-faq-plus">+</span>
@@ -1906,18 +1935,6 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     Not at all. Pick artwork from 69 built-in styles (or upload your own), describe
                     your event ticket, collectible drop, or community token in plain English, and
                     iWallet sets up everything automatically.
-                  </p>
-                </details>
-                <details className="doc-faq-item">
-                  <summary>
-                    <span>Why don&apos;t deposits from another wallet show as spendable right away?</span>
-                    <span className="doc-faq-plus">+</span>
-                  </summary>
-                  <p>
-                    New deposits first land safely under <strong>Pending Incoming</strong>. Tap{' '}
-                    <strong>Stage Incoming Coins</strong> in your Profile — or just say{' '}
-                    <em>&ldquo;stage my incoming coins&rdquo;</em> — to add them to your active
-                    balance.
                   </p>
                 </details>
               </div>

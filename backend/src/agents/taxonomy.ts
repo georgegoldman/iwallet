@@ -46,8 +46,8 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'get_agent_wallet_assets',
     owner: 'wallet',
-    grantedTo: ['payroll', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'yield', 'prediction', 'nft'],
-    reason: 'read-only vault balance check before bulk payouts, DeFi trades, perps margin, LP/yield deposits, prediction bets, or Kiosk purchases',
+    grantedTo: ['payroll', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'yield', 'prediction', 'nft', 'onramp', 'offramp'],
+    reason: 'read-only vault balance check before bulk payouts, DeFi trades, perps margin, LP/yield deposits, prediction bets, Kiosk purchases, or fiat onramp/offramp routing',
   },
   {
     tool: 'resolve_token_metadata',
@@ -58,8 +58,8 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'get_sui_price',
     owner: 'market',
-    grantedTo: ['deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'prediction'],
-    reason: 'USD quote context while evaluating spot prices, perp notional/margin, or prediction stakes',
+    grantedTo: ['deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'prediction', 'offramp'],
+    reason: 'USD quote context while evaluating spot prices, perp notional/margin, prediction stakes, or crypto-to-fiat offramp conversions',
   },
   {
     tool: 'render_data_visualization',
@@ -395,6 +395,34 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'stellar_coingecko_market',
       'stellar_testnet_faucet',
       'stellar_manage_alerts',
+    ],
+  },
+  onramp: {
+    id: 'onramp',
+    kind: 'core',
+    name: 'Naira Onramp Agent',
+    summary:
+      'Dedicated Nigerian Naira (₦) fiat-to-crypto deposit specialist: fetches live Linq NGN/USD & NGN/XLM rates with progressive fees (0.10% -> 0.01%), generates one-time Nigerian NUBAN virtual bank accounts delivering directly into the user Sui Vault (USDC) or Stellar Vault (USDC/XLM), handles one-time NIN verification when needed, and tracks live deposit settlement.',
+    specialization:
+      '₦ Naira bank transfers (Linq NUBAN) directly into Sui Vault (USDC) or Stellar Vault (USDC/XLM)',
+    capabilities: [
+      'naira_onramp_quote',
+      'naira_onramp_create',
+      'naira_onramp_status',
+    ],
+  },
+  offramp: {
+    id: 'offramp',
+    kind: 'core',
+    name: 'Naira Offramp Agent',
+    summary:
+      'Dedicated crypto-to-Nigerian-bank cash-out specialist: converts any USD, crypto (USDC/XLM/SUI), NGN, or all-balance amount at live Linq rates, inspects & smartly aggregates BOTH Sui and Stellar vaults via NEAR Intents when split, auto-resolves the bank account holder name from verified profile, locks Linq payouts, grosses up Sui on-chain fees so Linq receives exact net USDC, pulls crypto straight from the user vault via ZK/Passkey, and tracks live bank payout settlement.',
+    specialization:
+      'Autonomous Sui/Stellar crypto-to-₦ Nigerian bank payouts (OPay, GTBank, UBA, Access, Zenith, Kuda & 28 CBN banks via Linq)',
+    capabilities: [
+      'naira_offramp_quote',
+      'naira_offramp_create',
+      'naira_offramp_status',
     ],
   },
 };
@@ -883,7 +911,9 @@ export type LegacyTurnDomain =
   | 'sui_guard'
   | 'solana_rail'
   | 'stellar_rail'
-  | 'near_intents';
+  | 'near_intents'
+  | 'naira_onramp'
+  | 'naira_offramp';
 
 /**
  * Derives `DOMAIN_CANONICAL_TOOLS` from the single-source-of-truth taxonomy so `context-engine.ts`
@@ -984,5 +1014,10 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       'near_intents_prepare_swap',
       'near_intents_swap_status',
     ]),
+    naira_onramp: [...canonical('onramp')],
+    naira_offramp: [
+      ...canonical('offramp'),
+      ...pick('offramp', ['get_agent_wallet_assets', 'get_sui_price']),
+    ],
   };
 }

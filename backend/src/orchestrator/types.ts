@@ -13,6 +13,10 @@ import type { ChatChartSpec } from '../visualization/echarts-diagram.types.js';
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import type { A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import type { RouteDecision } from '../agents/wallet/route-planner.js';
+import type {
+  TransactionFlowBlueprint,
+  TransactionFlowSummary,
+} from './transaction-flow.js';
 
 export type OrchestratorMode = 'off' | 'shadow' | 'on';
 
@@ -98,6 +102,8 @@ export interface BlackboardSlice {
     }
   >;
   sharedMemory: ImmutableSharedMemoryState;
+  /** Compact Orchestrator task-complexity & transaction-flow slice for the controlled sub-agent. */
+  transactionFlow?: TransactionFlowSummary | null;
   /** Server-side authorization flags (never exposed to LLM tool schemas). */
   serverAuthorizedExternal?: boolean;
 }
@@ -119,6 +125,9 @@ export interface TaskResult {
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
   pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
   pendingSolanaPtbPolicy?: AgentTurnResult['pendingSolanaPtbPolicy'];
+  pendingStellarZkIntent?: AgentTurnResult['pendingStellarZkIntent'];
+  pendingSolanaZkIntent?: AgentTurnResult['pendingSolanaZkIntent'];
+  pendingNearIntentsSwap?: AgentTurnResult['pendingNearIntentsSwap'];
   pendingDeposit?: AgentTurnResult['pendingDeposit'];
   policyId?: string;
   updatedVoicePersona?: AgentTurnResult['updatedVoicePersona'];
@@ -160,6 +169,9 @@ export interface TaskRecord {
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
   pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
   pendingSolanaPtbPolicy?: AgentTurnResult['pendingSolanaPtbPolicy'];
+  pendingStellarZkIntent?: AgentTurnResult['pendingStellarZkIntent'];
+  pendingSolanaZkIntent?: AgentTurnResult['pendingSolanaZkIntent'];
+  pendingNearIntentsSwap?: AgentTurnResult['pendingNearIntentsSwap'];
   /** Pending device ZK intent IDs or Passkey sendTicket for settlement matching. */
   pendingIntentIds?: string[];
   pendingSendTicket?: string;
@@ -229,12 +241,17 @@ export interface OrchestratorRunOutcome {
   pendingOwnerSend: AgentTurnResult['pendingOwnerSend'];
   pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
   pendingSolanaPtbPolicy?: AgentTurnResult['pendingSolanaPtbPolicy'];
+  pendingStellarZkIntent?: AgentTurnResult['pendingStellarZkIntent'];
+  pendingSolanaZkIntent?: AgentTurnResult['pendingSolanaZkIntent'];
+  pendingNearIntentsSwap?: AgentTurnResult['pendingNearIntentsSwap'];
   pendingDeposit: AgentTurnResult['pendingDeposit'];
   policyId: string;
   updatedVoicePersona: AgentTurnResult['updatedVoicePersona'];
   historyPanel: AgentTurnResult['historyPanel'];
   selectedHistoryRow?: number | null;
   routeDecisions: RouteDecision[];
+  /** Orchestrator task-complexity classification and ordered multi-rail transaction flow stages. */
+  flowBlueprint?: TransactionFlowBlueprint | null;
   sharedMemory: ImmutableSharedMemoryState;
   subtasks: PublicTaskUpdate[];
   agentLabel?: string;

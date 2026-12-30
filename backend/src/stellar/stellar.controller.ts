@@ -15,18 +15,27 @@ import type { Request } from 'express';
 import { Public } from '../auth/auth.guard.js';
 import { getAuthPrincipalKey, requireUser } from '../auth/user-context.js';
 import {
+  getStellarEnvironmentConfig,
+  getStellarNetwork,
   isValidStellarAccountId,
   isValidStellarContractId,
+  normalizeStellarNetwork,
 } from '../utils/constants.js';
 import {
   StellarVaultService,
+  bindStellarDeviceOwnerForUser,
   bindStellarOwnerForUser,
+  deriveStellarVaultContractId,
+  resolveBoundStellarOwnerForUser,
 } from './stellar-vault.service.js';
 import {
   StellarPasskeyService,
   type StellarPasskeyActionName,
 } from './stellar-passkey.service.js';
-import { bindStellarVaultForAuthenticatedUser } from '../cross-chain/cross-chain-directory.js';
+import {
+  bindStellarVaultForAuthenticatedUser,
+  lookupCrossChainBindingForUser,
+} from '../cross-chain/cross-chain-directory.js';
 import {
   StellarAlertBriefService,
   type StellarPoolScoutRules,
@@ -98,27 +107,113 @@ export class StellarController {
   @Post('vault/bind-session')
   async bindSession(
     @Req() req: Request,
-    @Body() body: { ownerAddress: string; network?: string },
+    @Body()
+    body: {
+      ownerAddress: string;
+      deviceOwnerAddress?: string;
+      network?: string;
+      forceReplace?: boolean;
+    },
     @Headers('x-stellar-network') networkHeader?: string
   ) {
     const user = requireUser();
     const principal = getAuthPrincipalKey(user);
     stellarRateLimit(req, principal, 30);
     const cleanOwner = assertValidStellarAddress(body?.ownerAddress, 'ownerAddress');
+    const resolvedNetwork = normalizeStellarNetwork(
+      body?.network || networkHeader,
+      getStellarNetwork()
+    );
     // Strictly bind ONLY the authenticated caller's own keys — never trust arbitrary client userKeys.
-    const ownKeys = [user.gmail, user.address, user.agentId, principal].filter(Boolean);
+    const ownKeys = [user.gmail, user.address, user.agentId, user.sub, principal].filter(Boolean);
+    const cleanDeviceG = String(body?.deviceOwnerAddress || '').trim();
+
+    // Cross-origin / multi-device safety guard:
+    // Never silently overwrite an existing canonical Stellar vault binding with a fresh
+    // unactivated/unfunded random key generated on another browser origin (e.g. localhost vs production).
+    // Note: recipients can receive XLM/USDC SAC tokens to their pre-computed C... vault address
+    // BEFORE deploying the contract, so we preserve the existing binding whenever the incoming
+    // key is not itself active/funded on-chain (unless `forceReplace: true`).
+    if (!body?.forceReplace) {
+      const existing = await lookupCrossChainBindingForUser({
+        chain: 'stellar',
+        network: resolvedNetwork,
+        keys: ownKeys,
+      }).catch(() => null);
+      if (existing?.owner_address && existing.owner_address !== cleanOwner) {
+        const [existingVault, existingHorizon, incomingVault, incomingHorizon] = await Promise.all([
+          this.vault.getVaultByOwner(existing.owner_address, resolvedNetwork).catch(() => null),
+          isValidStellarAccountId(existing.owner_address)
+            ? this.vault
+                .getAccountHorizonStatus(existing.owner_address, resolvedNetwork)
+                .catch(() => null)
+            : Promise.resolve(null),
+          this.vault.getVaultByOwner(cleanOwner, resolvedNetwork).catch(() => null),
+          isValidStellarAccountId(cleanOwner)
+            ? this.vault.getAccountHorizonStatus(cleanOwner, resolvedNetwork).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        const existingHasFunds = Boolean(
+          existingVault?.tokens?.some((t) => Number(t.amount || 0) > 0)
+        );
+        const incomingHasFunds = Boolean(
+          incomingVault?.tokens?.some((t) => Number(t.amount || 0) > 0)
+        );
+        const existingActive = Boolean(
+          existingVault?.exists || existingHorizon?.exists || existingHasFunds
+        );
+        const incomingActive = Boolean(
+          incomingVault?.exists || incomingHorizon?.exists || incomingHasFunds
+        );
+        if (existingActive || !incomingActive) {
+          bindStellarOwnerForUser(ownKeys, existing.owner_address);
+          if (isValidStellarAccountId(existing.owner_address)) {
+            bindStellarDeviceOwnerForUser(ownKeys, existing.owner_address);
+          }
+          return {
+            ok: true,
+            preservedExistingBinding: true,
+            needsKeyImport: true,
+            ownerAddress: existing.owner_address,
+            vaultAddress: existing.vault_address,
+            localDeviceOwnerAddress: cleanOwner,
+            network: existing.network,
+          };
+        }
+      }
+    }
+
     bindStellarOwnerForUser(ownKeys, cleanOwner);
+    if (cleanDeviceG && isValidStellarAccountId(cleanDeviceG)) {
+      bindStellarDeviceOwnerForUser(ownKeys, cleanDeviceG);
+    }
     const binding = await bindStellarVaultForAuthenticatedUser({
       ownerAddress: cleanOwner,
-      network: body?.network || networkHeader,
+      network: resolvedNetwork,
       user,
     }).catch(() => null);
     return {
       ok: true,
+      preservedExistingBinding: false,
+      needsKeyImport: false,
       ownerAddress: cleanOwner,
+      ...(cleanDeviceG && isValidStellarAccountId(cleanDeviceG)
+        ? { deviceOwnerAddress: cleanDeviceG }
+        : {}),
       vaultAddress: binding?.vault_address || null,
       network: binding?.network || null,
     };
+  }
+
+  @Get('account-status/:owner')
+  async getAccountStatus(
+    @Param('owner') owner: string,
+    @Query('network') network?: string,
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    requireUser();
+    const cleanOwner = assertValidStellarAccount(owner, 'owner');
+    return this.vault.getAccountHorizonStatus(cleanOwner, network || networkHeader);
   }
 
   @Get('vault/:owner')
@@ -171,6 +266,36 @@ export class StellarController {
         maxTxXlm: Number(body.maxTxXlm ?? 5),
         dailyCapXlm: Number(body.dailyCapXlm ?? 20),
         network: body.network || networkHeader,
+        callerPrincipalKey: principal,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('vault/ensure-bridge-hopper')
+  async ensureBridgeHopper(
+    @Req() req: Request,
+    @Body()
+    body: {
+      deviceOwnerG: string;
+      vaultOwnerAddress?: string;
+      network?: string;
+    },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    const principal = getAuthPrincipalKey(user);
+    stellarRateLimit(req, principal, 6);
+    const deviceOwnerG = assertValidStellarAccount(body?.deviceOwnerG, 'deviceOwnerG');
+    const vaultOwnerAddress = body?.vaultOwnerAddress
+      ? assertValidStellarAddress(body.vaultOwnerAddress, 'vaultOwnerAddress')
+      : deviceOwnerG;
+    try {
+      return await this.vault.ensureBridgeHopperAccountOnLedger({
+        deviceOwnerG,
+        vaultOwnerAddress,
+        network: body?.network || networkHeader,
         callerPrincipalKey: principal,
       });
     } catch (err) {
@@ -287,6 +412,160 @@ export class StellarController {
     }
   }
 
+  @Post('vault/build-deposit')
+  async buildDepositToVault(
+    @Req() req: Request,
+    @Body()
+    body: {
+      ownerAddress: string;
+      vaultOwnerAddress?: string;
+      tokenContractId: string;
+      amountBaseUnits: string;
+      network?: string;
+    },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    const principal = getAuthPrincipalKey(user);
+    stellarRateLimit(req, principal, 15);
+    const ownerAddress = assertValidStellarAccount(body?.ownerAddress, 'ownerAddress');
+    const vaultOwnerAddress = body?.vaultOwnerAddress
+      ? assertValidStellarAddress(body.vaultOwnerAddress, 'vaultOwnerAddress')
+      : ownerAddress;
+    const tokenContractId = String(body?.tokenContractId || '').trim();
+    if (!isValidStellarContractId(tokenContractId)) {
+      throw new BadRequestException('tokenContractId must be a valid Stellar contract ID (C...)');
+    }
+    let amountBaseUnits: bigint;
+    try {
+      amountBaseUnits = BigInt(body?.amountBaseUnits || '0');
+    } catch {
+      throw new BadRequestException('amountBaseUnits must be an integer string');
+    }
+    if (amountBaseUnits <= 0n) {
+      throw new BadRequestException('amountBaseUnits must be positive');
+    }
+    try {
+      return await this.vault.buildDepositToVaultTransaction({
+        ownerAddress,
+        vaultOwnerAddress,
+        tokenContractId,
+        amountBaseUnits,
+        network: body.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('vault/build-convert-xlm-to-usdc')
+  async buildConvertXlmToUsdc(
+    @Req() req: Request,
+    @Body()
+    body: {
+      ownerAddress: string;
+      destinationAmountUsdc: number;
+      maxSendXlm?: number;
+      network?: string;
+    },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    stellarRateLimit(req, getAuthPrincipalKey(user), 12);
+    const ownerAddress = assertValidStellarAccount(body?.ownerAddress, 'ownerAddress');
+    const destinationAmountUsdc = Number(body?.destinationAmountUsdc);
+    if (!Number.isFinite(destinationAmountUsdc) || destinationAmountUsdc <= 0) {
+      throw new BadRequestException('destinationAmountUsdc must be positive');
+    }
+    try {
+      return await this.vault.buildConvertXlmToUsdcTransaction({
+        ownerAddress,
+        destinationAmountUsdc,
+        maxSendXlm: body?.maxSendXlm ?? null,
+        network: body?.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('vault/relay-convert-xlm-to-usdc')
+  async relayConvertXlmToUsdc(
+    @Req() req: Request,
+    @Body() body: { signedTransactionXdr: string; network?: string },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    stellarRateLimit(req, getAuthPrincipalKey(user), 12);
+    if (!body?.signedTransactionXdr) {
+      throw new BadRequestException('signedTransactionXdr is required');
+    }
+    try {
+      return await this.vault.relayClassicXlmToUsdcConvertTx({
+        signedTransactionXdr: body.signedTransactionXdr,
+        network: body?.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('vault/build-sdex-swap')
+  async buildSdexSwap(
+    @Req() req: Request,
+    @Body()
+    body: {
+      ownerAddress: string;
+      fromSymbol: 'XLM' | 'USDC';
+      toSymbol: 'XLM' | 'USDC';
+      amountUi: number;
+      slippageBps?: number;
+      network?: string;
+    },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    stellarRateLimit(req, getAuthPrincipalKey(user), 12);
+    const ownerAddress = assertValidStellarAccount(body?.ownerAddress, 'ownerAddress');
+    const amountUi = Number(body?.amountUi);
+    if (!Number.isFinite(amountUi) || amountUi <= 0) {
+      throw new BadRequestException('amountUi must be positive');
+    }
+    try {
+      return await this.vault.buildStellarSdexSwapTransaction({
+        ownerAddress,
+        fromSymbol: body.fromSymbol,
+        toSymbol: body.toSymbol,
+        amountUi,
+        slippageBps: body.slippageBps,
+        network: body?.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('vault/relay-sdex-swap')
+  async relaySdexSwap(
+    @Req() req: Request,
+    @Body() body: { signedTransactionXdr: string; network?: string },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    stellarRateLimit(req, getAuthPrincipalKey(user), 12);
+    if (!body?.signedTransactionXdr) {
+      throw new BadRequestException('signedTransactionXdr is required');
+    }
+    try {
+      return await this.vault.relayClassicSdexSelfSwapTx({
+        signedTransactionXdr: body.signedTransactionXdr,
+        network: body?.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   @Post('vault/relay-fee-bump')
   async relayFeeBump(
     @Req() req: Request,
@@ -294,20 +573,43 @@ export class StellarController {
     body: {
       signedTransactionXdr: string;
       fundStarterDeposit?: boolean;
+      vaultOwnerAddress?: string;
       network?: string;
     },
     @Headers('x-stellar-network') networkHeader?: string
   ) {
     const user = requireUser();
-    stellarRateLimit(req, getAuthPrincipalKey(user), 15);
+    const principal = getAuthPrincipalKey(user);
+    stellarRateLimit(req, principal, 15);
     if (!body?.signedTransactionXdr) {
       throw new BadRequestException('signedTransactionXdr is required');
     }
     try {
+      const resolvedNet = this.vault.getNetwork(body.network || networkHeader);
+      const envCfg = getStellarEnvironmentConfig(resolvedNet);
+      const allowedDepositVaultIds: string[] = [];
+      if (envCfg.factoryContractId && envCfg.networkPassphrase) {
+        const ownKeys = [user.gmail, user.address, user.agentId, user.sub, principal].filter(Boolean);
+        const boundOwner = resolveBoundStellarOwnerForUser(ownKeys);
+        if (boundOwner && (isValidStellarAccountId(boundOwner) || isValidStellarContractId(boundOwner))) {
+          allowedDepositVaultIds.push(
+            deriveStellarVaultContractId(envCfg.factoryContractId, boundOwner, envCfg.networkPassphrase)
+          );
+        }
+        const d1 = await lookupCrossChainBindingForUser({
+          chain: 'stellar',
+          network: resolvedNet,
+          keys: ownKeys,
+        }).catch(() => null);
+        if (d1?.vault_address && isValidStellarContractId(d1.vault_address)) {
+          allowedDepositVaultIds.push(d1.vault_address);
+        }
+      }
       return await this.vault.relayFeeBumpTransaction({
         signedTransactionXdr: body.signedTransactionXdr,
         fundStarterDeposit: body.fundStarterDeposit,
-        network: body.network || networkHeader,
+        allowedDepositVaultIds,
+        network: resolvedNet,
       });
     } catch (err) {
       throw new BadRequestException(err instanceof Error ? err.message : String(err));

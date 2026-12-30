@@ -451,6 +451,76 @@ export class VaultEventsGateway implements OnModuleDestroy {
   }
 
   /**
+   * Sends a private real-time `system_alert` WebSocket frame ONLY to open authenticated
+   * tabs belonging to the specified user (matched by gmail, wallet address, or vault ID).
+   * Used for payment receipts, Naira deposit settlements, and personal account notices.
+   */
+  sendUserSystemAlert(
+    target: {
+      gmail?: string | null;
+      address?: string | null;
+      identityId?: string | null;
+      addresses?: Array<string | null | undefined>;
+    },
+    alert: SystemAlertWsPayload
+  ): number {
+    const targetGmail = String(target.gmail || '').trim().toLowerCase();
+    const targetAddrSet = new Set<string>();
+    for (const raw of [target.address, target.identityId, ...(target.addresses || [])]) {
+      const norm = normalizeVaultKey(raw);
+      if (norm) targetAddrSet.add(norm);
+    }
+    if (!targetGmail && targetAddrSet.size === 0) return 0;
+
+    const matchingClients = Array.from(this.clients).filter((clientEntry) => {
+      if (clientEntry.ws.readyState !== WebSocket.OPEN) return false;
+      const clientGmail = String(clientEntry.user.gmail || '').trim().toLowerCase();
+      if (targetGmail && (clientGmail === targetGmail || clientEntry.accountGmails.has(targetGmail))) {
+        return true;
+      }
+      const clientAddr = normalizeVaultKey(clientEntry.user.address);
+      const clientAgent = normalizeVaultKey(clientEntry.user.agentId);
+      for (const candidate of targetAddrSet) {
+        if (
+          clientAddr === candidate ||
+          clientAgent === candidate ||
+          clientEntry.accountAddresses.has(candidate) ||
+          clientEntry.authorizedVaultIds.has(candidate)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    if (matchingClients.length === 0) return 0;
+
+    const payloadWithCount: SystemAlertWsPayload = {
+      ...alert,
+      deliveries: {
+        ...(alert.deliveries || {}),
+        wsClients: matchingClients.length,
+      },
+    };
+    const frame = JSON.stringify({
+      type: 'system_alert',
+      alert: payloadWithCount,
+      ts: Date.now(),
+    });
+
+    let delivered = 0;
+    for (const clientEntry of matchingClients) {
+      try {
+        clientEntry.ws.send(frame);
+        delivered++;
+      } catch {
+        // ignore broken socket write
+      }
+    }
+    return delivered;
+  }
+
+  /**
    * Broadcasts a real-time `system_alert` WebSocket frame (e.g. from background Solana Daily
    * Pool Scout crons or Proactive Watchlist Spike Alert monitors) to all open authenticated tabs.
    */

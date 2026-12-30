@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import { Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { getSolanaWatcherDefaults } from '../utils/constants.js';
+import {
+  pruneExpiredWatcherNotifications,
+  WATCHER_NOTIFICATION_TTL_MS,
+} from '../shared/alert-delivery.engine.js';
 import { gatherStructuredNewsSentiment } from '../market-research/news-sentiment.service.js';
 import {
   VaultEventsGateway,
@@ -548,7 +552,18 @@ export class SolanaAlertBriefService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  getFeed(): SolanaAlertFeedEntry[] {
+  private pruneExpiredFeed(nowMs: number = Date.now()): void {
+    this.feed = pruneExpiredWatcherNotifications(this.feed, nowMs);
+    for (const [sym, ts] of this.lastTokenSpikeAlertMs.entries()) {
+      if (nowMs - ts >= WATCHER_NOTIFICATION_TTL_MS) this.lastTokenSpikeAlertMs.delete(sym);
+    }
+    for (const [k, ts] of this.seenHeadlineAlertKeys.entries()) {
+      if (nowMs - ts >= WATCHER_NOTIFICATION_TTL_MS) this.seenHeadlineAlertKeys.delete(k);
+    }
+  }
+
+  getFeed(nowMs: number = Date.now()): SolanaAlertFeedEntry[] {
+    this.pruneExpiredFeed(nowMs);
     return this.feed.slice(0, 20);
   }
 
@@ -557,10 +572,11 @@ export class SolanaAlertBriefService implements OnModuleInit, OnModuleDestroy {
   }
 
   private pushFeedEntry(entry: SolanaAlertFeedEntry): void {
-    this.feed.unshift(entry);
-    if (this.feed.length > 25) {
-      this.feed = this.feed.slice(0, 25);
-    }
+    this.pruneExpiredFeed();
+    this.feed = pruneExpiredWatcherNotifications([
+      entry,
+      ...this.feed.filter((f) => f.id !== entry.id),
+    ]).slice(0, 25);
   }
 
   private buildCompactSummary(markdownBody: string, maxLen = 190): string {
@@ -887,6 +903,7 @@ export class SolanaAlertBriefService implements OnModuleInit, OnModuleDestroy {
     this.busy = true;
     try {
       const now = Date.now();
+      this.pruneExpiredFeed(now);
       if (
         this.config.dailyBriefEnabled &&
         now - this.lastDailyBriefAtMs >= this.config.dailyBriefIntervalMinutes * 60_000

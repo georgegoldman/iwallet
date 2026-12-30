@@ -1,4 +1,5 @@
 import { getSuiExplorerBaseUrlClient } from '../utils/constants';
+import type { ProfessionalReceiptData } from './professionalReceipt';
 
 /**
  * Shared data structures, filtering helpers, and zero-latency (<50ms) voice command
@@ -63,6 +64,8 @@ export interface HistoryRowEntry {
   moveCalls: HistoryMoveCall[];
   events: HistoryEventItem[];
   balanceChanges: HistoryBalanceChangeItem[];
+  receiptUrl?: string | null;
+  receiptData?: ProfessionalReceiptData | null;
 }
 
 export interface HistoryCursor {
@@ -172,6 +175,11 @@ export function normalizeHistoryPanelData(raw: unknown): HistoryPanelData | null
             ownerDomain: b?.ownerDomain ? String(b.ownerDomain) : null,
           }))
         : [],
+      receiptUrl: t?.receiptUrl ? String(t.receiptUrl) : null,
+      receiptData:
+        t?.receiptData && typeof t.receiptData === 'object'
+          ? (t.receiptData as ProfessionalReceiptData)
+          : null,
     };
   });
 

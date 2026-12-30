@@ -7,6 +7,7 @@ import {
   Headers,
   HttpCode,
   HttpException,
+  Optional,
   Post,
   Query,
   Req,
@@ -108,10 +109,20 @@ import {
 import { bindUnassignedMemoriesToOnboardedAgent } from '../memory/memory.store.js';
 import { type ExecutionReceipt } from '../agent/receipts.js';
 import { settlementBus } from '../orchestrator/settlement-bus.js';
+import { spotProtocolRouterSingleton } from '../router/spot-router.service.js';
+import { LinqOnrampService, deriveLinqCustomerRef } from '../naira/linq-onramp.service.js';
+import { LinqOfframpService, classifyOfframpStatus } from '../naira/linq-offramp.service.js';
+import { PayInvoiceService, normalizePayUsername } from '../pay/pay-invoice.service.js';
+import { triggerAutoStageVaultIncoming } from '../vault-worker/auto-stage-bus.js';
 
 @Controller('api')
 export class AccountController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    @Optional() private readonly payInvoices?: PayInvoiceService,
+    @Optional() private readonly linqOnramp?: LinqOnrampService,
+    @Optional() private readonly linqOfframp?: LinqOfframpService
+  ) {}
 
   /**
    * Returns the authenticated Google user's non-custodial Passkey owner address and
@@ -273,7 +284,7 @@ export class AccountController {
                 agentId: onChain.identityId.toLowerCase(),
                 agentName: onChain.name,
                 kind: 'user',
-                method: 'google',
+                method: user.method === 'email' ? 'email' : 'google',
               })
             : undefined;
           if (refreshedSession?.token) {
@@ -512,6 +523,11 @@ export class AccountController {
           gmail: onboarded.gmail,
         }).catch(() => {});
       }
+      if (onboarded.iwalletIdentityId) {
+        triggerAutoStageVaultIncoming(onboarded.iwalletIdentityId, 'vault_onboarded', {
+          agentName: onboarded.iwalletAgentName || null,
+        });
+      }
 
       // If this user just claimed one of their reserved Testnet -> Mainnet handles with a fresh
       // new-domain Passkey, mark the reservation claimed & bind the new Passkey/Vault cleanly.
@@ -555,7 +571,7 @@ export class AccountController {
         agentId: onboarded.iwalletIdentityId,
         agentName: onboarded.iwalletAgentName,
         kind: 'user',
-        method: 'google',
+        method: user.method === 'email' ? 'email' : 'google',
       });
 
       const onChain = await fetchOnChainIWalletForAddress(onboarded.iwalletIdentityId).catch(
@@ -572,16 +588,16 @@ export class AccountController {
         status: 'CONFIRMED',
         timestamp: new Date().toISOString(),
         summarySteps: [
-          `Authenticated ${onboarded.gmail} via Google OAuth`,
+          `Authenticated ${onboarded.gmail} via ${user.method === 'email' ? 'Verified Email' : 'Google OAuth'}`,
           `Created non-custodial Passkey owner (${onboarded.passkeyAddress.slice(0, 8)}...${onboarded.passkeyAddress.slice(-4)}) for policy guardrails`,
           onboarded.custodyMode === 'agent-seal'
             ? `Encrypted Poseidon spend key via Mysten Seal for autonomous MCP execution within Passkey limits`
             : `Generated Poseidon secret (zk_secret, salt, w) exclusively on your device — only public commitment sent`,
-          `Deployed Agent IIdentityV2 (${onboarded.iwalletIdentityId.slice(0, 8)}...${onboarded.iwalletIdentityId.slice(-4)}) on Sui Testnet with owner = Passkey`,
+          `Deployed Agent IIdentityV2 (${onboarded.iwalletIdentityId.slice(0, 8)}...${onboarded.iwalletIdentityId.slice(-4)}) with owner = Passkey`,
           `Assigned SuiNS subdomain "${onboarded.iwalletSuinsName}" directly to IIdentityV2`,
         ],
         metrics: [
-          { label: 'Google Account', value: onboarded.gmail },
+          { label: user.method === 'email' ? 'Email Account' : 'Google Account', value: onboarded.gmail },
           {
             label: 'Passkey Owner',
             value: `${onboarded.passkeyAddress.slice(0, 8)}...${onboarded.passkeyAddress.slice(-4)}`,
@@ -685,7 +701,7 @@ export class AccountController {
             agentId: res.identityId,
             agentName: res.iwalletAgentName,
             kind: 'user',
-            method: 'google',
+            method: user.method === 'email' ? 'email' : 'google',
           })
         : undefined;
 
@@ -994,12 +1010,368 @@ export class AccountController {
         );
       }
 
+      // Merge caller's /pay/@username invoices and direct Linq ₦ Naira onramp deposits into page 1
+      let mergedTransactions: any[] = Array.isArray(history.transactions)
+        ? [...history.transactions]
+        : [];
+      if (isSelf && !objCursor && !addrCursor) {
+        const payUsername = normalizePayUsername(
+          finalSuins || ownSuins || finalHandle || ''
+        );
+        const customerRef =
+          user.gmail || user.sub ? deriveLinqCustomerRef(user.gmail || user.sub) : '';
+        const [myInvoices, myLinqOrders, myOfframpOrders] = await Promise.all([
+          payUsername && this.payInvoices
+            ? this.payInvoices.listInvoicesForRecipient(payUsername).catch(() => [])
+            : Promise.resolve([]),
+          customerRef && this.linqOnramp
+            ? this.linqOnramp.listOrdersForCustomer(customerRef).catch(() => [])
+            : Promise.resolve([]),
+          customerRef && this.linqOfframp
+            ? this.linqOfframp.listOrdersForCustomer(customerRef).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+
+        const seenTxDigests = new Set(
+          mergedTransactions.map((r) => String(r?.digest || '').trim()).filter(Boolean)
+        );
+        const coveredLinqOrderIds = new Set<string>();
+        const extraRows: any[] = [];
+
+        for (const inv of myInvoices) {
+          if (inv.nairaOrder?.orderId) coveredLinqOrderIds.add(inv.nairaOrder.orderId);
+          if (inv.status === 'cancelled' || inv.status === 'expired') continue;
+          const txDigest = inv.txHash || `pay:${inv.id}`;
+          const paidAmt = inv.paidAmount ?? inv.amount;
+          const paidAsset = inv.paidAsset ?? inv.asset;
+          const isPaid = inv.status === 'paid';
+          const railLabel =
+            inv.paidRail === 'naira' || inv.selectedRail === 'naira'
+              ? '₦ Naira Bank (Linq)'
+              : inv.paidRail === 'cross_chain' || inv.selectedRail === 'cross_chain'
+                ? 'Cross-Chain (NEAR Intents)'
+                : `${(inv.paidRail || inv.settlementChain).toUpperCase()} On-Chain`;
+          const ngnAmt = inv.nairaOrder?.amountNgn;
+          const receiptUrl = `/pay/@${inv.recipientUsername}/${inv.id}`;
+          const baseRate = inv.nairaOrder?.platformFee?.baseRateNgn ?? inv.nairaOrder?.rate ?? null;
+          const iwalletFeeNgn = inv.nairaOrder?.platformFee?.feeNgn ?? null;
+          const bankRailFeeNgn =
+            inv.nairaOrder && baseRate
+              ? Math.max(
+                  0,
+                  Number(
+                    (
+                      inv.nairaOrder.amountNgn -
+                      inv.nairaOrder.amountCrypto * baseRate -
+                      (inv.nairaOrder.platformFee?.appliedToRate ? iwalletFeeNgn || 0 : 0)
+                    ).toFixed(2)
+                  )
+                )
+              : null;
+
+          const receiptData = {
+            receiptNumber: inv.code,
+            invoiceCode: inv.code,
+            status: isPaid ? 'PAID' : inv.status.toUpperCase(),
+            title: inv.title || `Payment to ${inv.recipientHandle}`,
+            settledAtIso: inv.paidAt || inv.updatedAt || inv.createdAt,
+            createdAtIso: inv.createdAt,
+            recipientHandle: inv.recipientHandle,
+            recipientDomain: inv.recipientDomain,
+            recipientAddress: inv.recipientAddress,
+            payerName: inv.payerName || inv.nairaOrder?.bankName || null,
+            payerBankName: inv.nairaOrder?.bankName || null,
+            virtualAccountNumber: inv.nairaOrder?.accountNumber || null,
+            virtualAccountName: inv.nairaOrder?.accountName || null,
+            settledAmount: paidAmt,
+            settledAsset: paidAsset,
+            settlementChain: inv.settlementChain,
+            settlementNetwork: inv.settlementNetwork,
+            paymentRailLabel: railLabel,
+            fiatCurrency: ngnAmt ? 'NGN' : null,
+            fiatTotalPaid: ngnAmt ?? null,
+            fxRateNgn: baseRate,
+            bankRailFeeNgn,
+            iwalletFeeNgn,
+            iwalletFeeRatePct: inv.nairaOrder?.platformFee?.ratePct ?? null,
+            iwalletFeeTier: inv.nairaOrder?.platformFee?.tierId ?? null,
+            memo: inv.memo,
+            txHash: inv.txHash,
+            explorerUrl: inv.explorerUrl,
+            receiptPageUrl: receiptUrl,
+          };
+
+          // Enrich existing on-chain row if the hash already appeared in Sui RPC history
+          if (inv.txHash && seenTxDigests.has(inv.txHash)) {
+            const match = mergedTransactions.find((r) => r?.digest === inv.txHash);
+            if (match) {
+              match.receiptUrl = receiptUrl;
+              match.receiptData = receiptData;
+              if (ngnAmt) {
+                match.subtitle = `${railLabel} · ₦${ngnAmt.toLocaleString('en-NG')} · ${inv.code}`;
+              }
+            }
+            continue;
+          }
+
+          extraRows.push({
+            rowNumber: 0,
+            digest: txDigest,
+            suiscanUrl: inv.explorerUrl || receiptUrl,
+            timestamp: inv.paidAt || inv.updatedAt || inv.createdAt,
+            checkpoint: null,
+            status: isPaid ? 'SUCCESS' : inv.status.toUpperCase(),
+            sender: inv.payerName || inv.nairaOrder?.bankName || null,
+            senderHandle: inv.payerName || null,
+            protocol: inv.paidRail === 'naira' || inv.selectedRail === 'naira' ? 'naira_linq' : 'pay_link',
+            action: isPaid ? 'payment_received' : 'payment_pending',
+            category: 'receive',
+            direction: 'IN',
+            title: isPaid
+              ? `Received ${paidAmt} ${paidAsset}${ngnAmt ? ` (₦${ngnAmt.toLocaleString('en-NG')})` : ''}`
+              : `Pending ${paidAmt} ${paidAsset}${ngnAmt ? ` (₦${ngnAmt.toLocaleString('en-NG')})` : ''}`,
+            subtitle: `${railLabel} · ${inv.code}${inv.payerName ? ` · ${inv.payerName}` : ''}`,
+            amountFormatted: `+${paidAmt} ${paidAsset}`,
+            counterpartyAddress: inv.recipientAddress,
+            counterpartyHandle: inv.payerName || inv.nairaOrder?.bankName || inv.code,
+            counterpartyDomain: inv.recipientDomain,
+            spokenDetail: `${isPaid ? 'Received' : 'Pending'} ${paidAmt} ${paidAsset} via ${railLabel}, invoice ${inv.code}.`,
+            reference: inv.code,
+            summary: `${railLabel}: ${paidAmt} ${paidAsset}${ngnAmt ? ` (₦${ngnAmt.toLocaleString('en-NG')})` : ''}`,
+            moveCalls: [],
+            events: [],
+            balanceChanges: [],
+            receiptUrl,
+            receiptData,
+          });
+          seenTxDigests.add(txDigest);
+        }
+
+        for (const ord of myLinqOrders) {
+          if (coveredLinqOrderIds.has(ord.orderId)) continue;
+          const digest = ord.txHash || `linq:${ord.orderId}`;
+          const symbol = ord.asset === 'xlm' ? 'XLM' : 'USDC';
+          const chain = ord.asset === 'sui' ? 'sui' : 'stellar';
+          const baseRate = ord.platformFee?.baseRateNgn ?? ord.rate;
+          const iwalletFeeNgn = ord.platformFee?.feeNgn ?? 0;
+          const bankRailFeeNgn =
+            baseRate > 0
+              ? Math.max(
+                  0,
+                  Number(
+                    (
+                      ord.amountNgn -
+                      ord.amountStableCoin * baseRate -
+                      (ord.platformFee?.appliedToRate ? iwalletFeeNgn : 0)
+                    ).toFixed(2)
+                  )
+                )
+              : 0;
+          const explorerUrl = ord.txHash
+            ? chain === 'sui'
+              ? `${SUI_EXPLORER_BASE_URL}/tx/${ord.txHash}`
+              : `https://stellar.expert/explorer/public/tx/${ord.txHash}`
+            : '';
+
+          const receiptData = {
+            receiptNumber: `LQ-${ord.orderId.slice(0, 8).toUpperCase()}`,
+            invoiceCode: ord.orderId,
+            status: ord.completed ? 'PAID' : ord.status.toUpperCase(),
+            title: `₦ Naira Bank Deposit (${symbol})`,
+            settledAtIso: ord.updatedAt || ord.createdAt,
+            createdAtIso: ord.createdAt,
+            recipientHandle: finalHandle || '@me',
+            recipientDomain: finalSuins,
+            recipientAddress: ord.walletAddress,
+            payerName: ord.bankName || 'Nigerian Bank Transfer',
+            payerBankName: ord.bankName || null,
+            virtualAccountNumber: ord.accountNumber || null,
+            virtualAccountName: ord.accountName || null,
+            settledAmount: ord.amountStableCoin,
+            settledAsset: symbol,
+            settlementChain: chain,
+            settlementNetwork: 'mainnet',
+            paymentRailLabel: '₦ Naira Bank Transfer (Linq)',
+            fiatCurrency: 'NGN',
+            fiatTotalPaid: ord.amountNgn,
+            fxRateNgn: baseRate,
+            bankRailFeeNgn,
+            iwalletFeeNgn,
+            iwalletFeeRatePct: ord.platformFee?.ratePct ?? null,
+            iwalletFeeTier: ord.platformFee?.tierId ?? null,
+            txHash: ord.txHash || null,
+            explorerUrl: explorerUrl || null,
+          };
+
+          const rowTitle = ord.completed
+            ? `₦ Naira Deposit · ${ord.amountStableCoin} ${symbol}`
+            : `₦ Naira Deposit (${ord.status}) · ${ord.amountStableCoin} ${symbol}`;
+          const rowSubtitle = `₦${Number(ord.amountNgn || 0).toLocaleString('en-NG')} · ${ord.bankName || 'Linq'} → ${chain.toUpperCase()}`;
+
+          if (seenTxDigests.has(digest)) {
+            const match = mergedTransactions.find((r) => r?.digest === digest);
+            if (match) {
+              match.protocol = 'naira_linq';
+              match.action = 'naira_onramp';
+              match.title = rowTitle;
+              match.subtitle = rowSubtitle;
+              match.status = ord.completed ? 'SUCCESS' : ord.status.toUpperCase();
+              match.receiptData = receiptData;
+            }
+            continue;
+          }
+
+          extraRows.push({
+            rowNumber: 0,
+            digest,
+            suiscanUrl: explorerUrl,
+            timestamp: ord.updatedAt || ord.createdAt,
+            checkpoint: null,
+            status: ord.completed ? 'SUCCESS' : ord.status.toUpperCase(),
+            sender: ord.bankName || 'Linq Bank Transfer',
+            senderHandle: ord.bankName || null,
+            protocol: 'naira_linq',
+            action: 'naira_onramp',
+            category: 'receive',
+            direction: 'IN',
+            title: rowTitle,
+            subtitle: rowSubtitle,
+            amountFormatted: `+${ord.amountStableCoin} ${symbol}`,
+            counterpartyAddress: ord.walletAddress,
+            counterpartyHandle: ord.bankName || 'Linq Bank Transfer',
+            counterpartyDomain: null,
+            spokenDetail: `Naira deposit of ${ord.amountNgn} Naira for ${ord.amountStableCoin} ${symbol} on ${chain}, status ${ord.status}.`,
+            reference: ord.orderId,
+            summary: `₦${Number(ord.amountNgn || 0).toLocaleString('en-NG')} → ${ord.amountStableCoin} ${symbol} (${ord.status})`,
+            moveCalls: [],
+            events: [],
+            balanceChanges: [],
+            receiptUrl: null,
+            receiptData,
+          });
+          seenTxDigests.add(digest);
+        }
+
+        for (const off of myOfframpOrders) {
+          const digest = off.depositTxHash || `linq_off:${off.id}`;
+          const symbol = off.coin === 'xlm' ? 'XLM' : 'USDC';
+          const isCompleted = off.completed || classifyOfframpStatus(off.status).completed;
+          const isFailed = !isCompleted && (off.failed || classifyOfframpStatus(off.status).failed);
+          const displayStatus = isCompleted ? 'PAID' : isFailed ? off.status.toUpperCase() : off.status.toUpperCase();
+          const ngnFormatted = `₦${Number(off.amountNGN || 0).toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`;
+          const explorerUrl = off.depositTxHash
+            ? off.chain === 'sui'
+              ? `${SUI_EXPLORER_BASE_URL}/tx/${off.depositTxHash}`
+              : `https://stellar.expert/explorer/public/tx/${off.depositTxHash}`
+            : '';
+
+          const receiptData = {
+            receiptNumber: `LO-${off.id.slice(0, 8).toUpperCase()}`,
+            invoiceCode: off.id,
+            status: displayStatus,
+            title: `₦ Naira Bank Cash-Out (${symbol} → ${off.bankName})`,
+            settledAtIso: off.updatedAt || off.createdAt,
+            createdAtIso: off.createdAt,
+            recipientHandle: `${off.accountName} (${off.bankName})`,
+            recipientDomain: `NUBAN ${off.bankAccount}`,
+            recipientAddress: off.walletAddress,
+            payerName: finalHandle || '@me',
+            payerBankName: off.bankName,
+            virtualAccountNumber: off.bankAccount,
+            virtualAccountName: off.accountName,
+            settledAmount: off.amountStableCoin,
+            settledAsset: symbol,
+            settlementChain: off.chain,
+            settlementNetwork: 'mainnet',
+            paymentRailLabel: '₦ Naira Bank Cash-Out (Linq Offramp)',
+            fiatCurrency: 'NGN',
+            fiatTotalPaid: off.amountNGN,
+            fxRateNgn: off.rate,
+            bankRailFeeNgn: 0,
+            iwalletFeeNgn: off.platformFee?.feeNgn ?? 0,
+            iwalletFeeRatePct: off.platformFee?.ratePct ?? null,
+            iwalletFeeTier: off.platformFee?.tierId ?? null,
+            txHash: off.depositTxHash || null,
+            explorerUrl: explorerUrl || null,
+          };
+
+          const rowTitle = isCompleted
+            ? `₦ Naira Cash-Out · ${ngnFormatted} → ${off.bankName}`
+            : `₦ Naira Cash-Out (${off.status}) · ${ngnFormatted}`;
+          const rowSubtitle = `${off.bankName} (${off.bankAccount} · ${off.accountName}) · ${off.amountStableCoin} ${symbol} (${off.chain.toUpperCase()})`;
+          const rowSummary = isCompleted
+            ? `${ngnFormatted} delivered to ${off.bankName} (${off.bankAccount} · ${off.accountName}) from ${off.amountStableCoin} ${symbol}`
+            : `${off.amountStableCoin} ${symbol} → ${ngnFormatted} (${off.bankName} · ${off.status})`;
+
+          // Enrich the matching on-chain Sui row in place rather than dropping the cash-out metadata & receipt!
+          if (seenTxDigests.has(digest)) {
+            const match = mergedTransactions.find((r) => r?.digest === digest);
+            if (match) {
+              match.protocol = 'naira_linq';
+              match.action = 'naira_offramp';
+              match.category = 'send';
+              match.direction = 'OUT';
+              match.status = isCompleted ? 'SUCCESS' : isFailed ? 'FAILED' : off.status.toUpperCase();
+              match.title = rowTitle;
+              match.subtitle = rowSubtitle;
+              match.summary = rowSummary;
+              match.counterpartyHandle = `${off.bankName} · ${off.accountName}`;
+              match.reference = off.id;
+              match.receiptData = receiptData;
+            }
+            continue;
+          }
+
+          extraRows.push({
+            rowNumber: 0,
+            digest,
+            suiscanUrl: explorerUrl,
+            timestamp: off.updatedAt || off.createdAt,
+            checkpoint: null,
+            status: isCompleted ? 'SUCCESS' : isFailed ? 'FAILED' : off.status.toUpperCase(),
+            sender: finalHandle || '@me',
+            senderHandle: finalHandle || null,
+            protocol: 'naira_linq',
+            action: 'naira_offramp',
+            category: 'send',
+            direction: 'OUT',
+            title: rowTitle,
+            subtitle: rowSubtitle,
+            amountFormatted: `-${off.amountStableCoin} ${symbol}`,
+            counterpartyAddress: off.walletAddress,
+            counterpartyHandle: `${off.bankName} · ${off.accountName}`,
+            counterpartyDomain: null,
+            spokenDetail: `Naira cash-out of ${off.amountNGN} Naira to ${off.bankName} account ${off.bankAccount}, status ${isCompleted ? 'delivered' : off.status}.`,
+            reference: off.id,
+            summary: rowSummary,
+            moveCalls: [],
+            events: [],
+            balanceChanges: [],
+            receiptUrl: null,
+            receiptData,
+          });
+          seenTxDigests.add(digest);
+        }
+
+        if (extraRows.length > 0) {
+          mergedTransactions = [...extraRows, ...mergedTransactions]
+            .sort((a, b) => Date.parse(b?.timestamp || '') - Date.parse(a?.timestamp || ''))
+            .map((r, idx) => ({ ...r, rowNumber: idx + 1 }));
+        }
+      }
+
       return {
         ok: true,
         isSelf,
         handle: finalHandle,
         suinsName: finalSuins,
         ...history,
+        transactions: mergedTransactions,
+        returnedCount: mergedTransactions.length,
+        totalFetched: Math.max(Number(history.totalFetched || 0), mergedTransactions.length),
       };
     } catch (err) {
       this.toBadRequest(err);
@@ -1147,7 +1519,7 @@ export class AccountController {
           enforcePolicy: true,
         },
         user,
-        { serverAuthorizedExternal: true }
+        { serverAuthorizedExternal: true, disableCrossChainAutoBridge: true }
       );
       const rawText = toolOut.content?.[0]?.text || '';
       if (toolOut.isError) {
@@ -1181,6 +1553,59 @@ export class AccountController {
         status: parsed.status || 'CONFIRMED',
         result: parsed,
         receipt,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Direct autonomous Sui DEX spot swap entrypoint (e.g. post-bridge USDC -> desired Sui asset).
+   * Returns either a confirmed digest or `REQUIRES_CLIENT_ZK_PROOF` + `pendingZkIntent` for local proving.
+   */
+  @Post('account/zk-spot-swap')
+  @HttpCode(200)
+  async submitVaultZkSpotSwap(@Body() body: Record<string, any>) {
+    try {
+      requireUser();
+      const fromAsset = String(body?.fromAsset || '').trim();
+      const toAsset = String(body?.toAsset || '').trim();
+      const amount = Number(body?.amount);
+      const slippageBps =
+        body?.slippageBps !== undefined ? Math.max(25, Math.min(2000, Number(body.slippageBps))) : 150;
+      if (!fromAsset || !toAsset || !Number.isFinite(amount) || amount <= 0) {
+        throw new Error('fromAsset, toAsset, and positive amount are required.');
+      }
+
+      const swapRes = await spotProtocolRouterSingleton.executeSpotSwap({
+        fromAsset,
+        toAsset,
+        amount,
+        slippageBps,
+      });
+
+      if (swapRes.status === 'REQUIRES_CLIENT_ZK_PROOF' && swapRes.pendingZkIntent) {
+        return {
+          ok: true,
+          status: 'REQUIRES_CLIENT_ZK_PROOF',
+          pendingZkIntent: swapRes.pendingZkIntent,
+          executedProtocol: swapRes.executedProtocol,
+          estimatedOutput: swapRes.estimatedOutput,
+          fromAsset: swapRes.fromAsset,
+          toAsset: swapRes.toAsset,
+        };
+      }
+
+      return {
+        ok: true,
+        status: swapRes.status || 'CONFIRMED',
+        digest: swapRes.digest,
+        suiscanUrl: swapRes.suiscanUrl,
+        executedProtocol: swapRes.executedProtocol,
+        estimatedOutput: swapRes.estimatedOutput,
+        fromAsset: swapRes.fromAsset,
+        toAsset: swapRes.toAsset,
+        result: swapRes,
       };
     } catch (err) {
       this.toBadRequest(err);
@@ -1673,7 +2098,7 @@ export class AccountController {
         agentId: renamed.identityId,
         agentName: renamed.agentCallName,
         kind: 'user',
-        method: 'google',
+        method: user.method === 'email' ? 'email' : 'google',
       });
 
       const receipt: ExecutionReceipt = {
@@ -1748,7 +2173,7 @@ export class AccountController {
         picture: user.picture,
         address: resetPasskeyAlso ? '' : deleted.passkeyAddress,
         kind: 'user',
-        method: 'google',
+        method: user.method === 'email' ? 'email' : 'google',
       });
 
       const receipt: ExecutionReceipt = {
@@ -1826,7 +2251,7 @@ export class AccountController {
         agentId: migrated.identityId,
         agentName: migrated.agentCallName || migrated.agentName || undefined,
         kind: 'user',
-        method: 'google',
+        method: user.method === 'email' ? 'email' : 'google',
       });
 
       return {
@@ -1991,8 +2416,8 @@ export class AccountController {
   async getPasskeyRebindStatus() {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to re-bind a Passkey for a new domain.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to re-bind a Passkey for a new domain.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const userRec = await getUserRecordByAddressOrEmail(cleanGmail);
@@ -2091,8 +2516,8 @@ export class AccountController {
   async issuePasskeyRebindChallenge(@Body() body: Record<string, any>) {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to re-bind a Passkey for a new domain.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to re-bind a Passkey for a new domain.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const newPasskeyAddress = String(body?.newPasskeyAddress || '').trim().toLowerCase();
@@ -2163,8 +2588,8 @@ export class AccountController {
   ) {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to complete Domain Passkey Recovery.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to complete Domain Passkey Recovery.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const rebindTicket = String(body?.rebindTicket || '').trim();
@@ -2274,6 +2699,12 @@ export class AccountController {
         agentPronunciation: targetPronunciation,
       });
 
+      if (onboarded.iwalletIdentityId) {
+        triggerAutoStageVaultIncoming(onboarded.iwalletIdentityId, 'vault_rebind_onboarded', {
+          agentName: onboarded.iwalletAgentName || null,
+        });
+      }
+
       // Remove stale old-domain agent row from iwallet_user_agents so only the active vault appears
       if (oldVaultId && oldVaultId.toLowerCase() !== onboarded.iwalletIdentityId.toLowerCase()) {
         try {
@@ -2335,7 +2766,7 @@ export class AccountController {
         agentId: onboarded.iwalletIdentityId,
         agentName: onboarded.iwalletAgentName,
         kind: 'user',
-        method: 'google',
+        method: user.method === 'email' ? 'email' : 'google',
       });
       res.setHeader(
         'Set-Cookie',
@@ -2366,8 +2797,8 @@ export class AccountController {
   async preparePasskeyRebindZkSweep(@Body() body: Record<string, any>) {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to prepare a ZK balance recovery sweep.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to prepare a ZK balance recovery sweep.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const rawDest = String(body?.destinationAddress || body?.recipient || '').trim();
@@ -2533,8 +2964,8 @@ export class AccountController {
   async executePasskeyRebindZkSweep(@Body() body: Record<string, any>) {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to execute a ZK balance recovery sweep.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to execute a ZK balance recovery sweep.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const zkSweepTicket = String(body?.zkSweepTicket || '').trim();
@@ -2676,8 +3107,8 @@ export class AccountController {
   async preparePasskeyRebindOwnerSweep(@Body() body: Record<string, any>) {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to prepare a Passkey owner balance sweep.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to prepare a Passkey owner balance sweep.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const rawDest = String(body?.destinationAddress || body?.recipient || '').trim();
@@ -2845,8 +3276,8 @@ export class AccountController {
   async executePasskeyRebindOwnerSweep(@Body() body: Record<string, any>) {
     try {
       const user = requireUser();
-      if (!user.gmail || user.method !== 'google') {
-        throw new Error('Google sign-in is required to execute a Passkey owner balance sweep.');
+      if (!user.gmail || (user.method !== 'google' && user.method !== 'email')) {
+        throw new Error('Account sign-in is required to execute a Passkey owner balance sweep.');
       }
       const cleanGmail = user.gmail.trim().toLowerCase();
       const ownerSweepTicket = String(body?.ownerSweepTicket || '').trim();

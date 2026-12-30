@@ -15,8 +15,10 @@ import {
   isVerifiedPasskeyBinding,
   verifyAgentAuthProof,
 } from '../iwallet_zk.js';
-import { SUI_NETWORK } from '../utils/constants.js';
+import { SUI_NETWORK, getAppleClientId } from '../utils/constants.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
+import { verifyAppleIdToken } from './apple-jwt.js';
+import { sendAuthOtpEmail } from './email-delivery.service.js';
 import { verifyGoogleIdToken } from './google-jwt.js';
 import { getBackendHmacSecret } from './hmac-secret.js';
 import { SessionRegistry } from './session-registry.js';
@@ -31,7 +33,7 @@ const CHALLENGE_SECONDS = 5 * 60;
 const GOOGLE_TOKEN_REPLAY_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours (> Google ID token 1h lifetime)
 const REVOKED_JTI_DB_KEY = 'auth_revoked_session_jtis';
 
-export type OAuthProvider = 'google' | 'apple';
+export type OAuthProvider = 'google' | 'apple' | 'email';
 export type AuthIntent = 'login' | 'signup';
 
 /**
@@ -68,6 +70,29 @@ interface Challenge {
   expiresAt: number;
 }
 
+interface AppleOAuthPendingState {
+  nonce: string;
+  intent: AuthIntent;
+  redirectUri: string;
+  expiresAt: number;
+}
+
+interface EmailOtpChallenge {
+  challengeId: string;
+  email: string;
+  codeHash: string;
+  intent: AuthIntent;
+  attempts: number;
+  maxAttempts: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+const APPLE_STATE_TTL_MS = 10 * 60 * 1000;
+const EMAIL_OTP_TTL_MS = 10 * 60 * 1000;
+const EMAIL_OTP_MAX_ATTEMPTS = 5;
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 export interface Session {
   token: string;
   jti?: string;
@@ -93,19 +118,49 @@ export interface Session {
  *   2. Groth16 proof over a challenge   -> iWallet AGENT, verified against its on-chain IIdentityV2
  */
 const UNBOUND_HYDRATE_TTL_MS = 15_000;
+const MAX_UNBOUND_CACHE_ENTRIES = 4_000;
+const MAX_AUTH_MAP_ENTRIES = 10_000;
+const MAX_PERSISTED_REVOKED_JTIS = 2_500;
+const REVOKED_PERSIST_DEBOUNCE_MS = 250;
+
+function pruneExpiredEntries<V>(map: Map<string, V>, getExpMs: (v: V) => number, maxEntries: number): void {
+  if (map.size <= maxEntries) return;
+  const now = Date.now();
+  for (const [k, v] of map) {
+    if (getExpMs(v) <= now) map.delete(k);
+  }
+  if (map.size > maxEntries) {
+    const excess = map.size - maxEntries;
+    let removed = 0;
+    for (const k of map.keys()) {
+      map.delete(k);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
 
 @Injectable()
 export class AuthService {
   private secretPromise: Promise<Uint8Array> | null = null;
   private ephemeralTestMode = false;
   private revokedHydrated = false;
+  private revokedLoadPromise: Promise<void> | null = null;
+  private revokedPersistTimer: ReturnType<typeof setTimeout> | null = null;
   public sessionRegistry = new SessionRegistry();
   private readonly challenges = new Map<string, Challenge>();
+  private readonly appleOAuthStates = new Map<string, AppleOAuthPendingState>();
+  private readonly emailOtpById = new Map<string, EmailOtpChallenge>();
+  private readonly latestOtpIdByEmail = new Map<string, string>();
   private readonly consumedGoogleTokens = new Map<string, number>();
   private readonly revokedSessionJtis = new Map<string, number>();
   private readonly unboundResolutionCache = new Map<
     string,
     { resolved: { address: string; agentId?: string; agentName?: string }; expiresAt: number }
+  >();
+  private readonly resolveUserInFlight = new Map<
+    string,
+    Promise<{ address: string; agentId?: string; agentName?: string }>
   >();
 
   static createForTest(): AuthService {
@@ -121,36 +176,57 @@ export class AuthService {
       this.revokedHydrated = true;
       return;
     }
-    this.revokedHydrated = true;
-    try {
-      const raw = await getProtocolObjectId(REVOKED_JTI_DB_KEY, '');
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Array<[string, number]>;
-      const now = Date.now();
-      if (Array.isArray(parsed)) {
-        for (const [jti, expMs] of parsed) {
-          if (typeof jti === 'string' && typeof expMs === 'number' && expMs > now) {
-            this.revokedSessionJtis.set(jti, expMs);
+    if (!this.revokedLoadPromise) {
+      this.revokedLoadPromise = (async () => {
+        try {
+          const raw = await getProtocolObjectId(REVOKED_JTI_DB_KEY, '');
+          if (raw) {
+            const parsed = JSON.parse(raw) as Array<[string, number]>;
+            const now = Date.now();
+            if (Array.isArray(parsed)) {
+              for (const [jti, expMs] of parsed) {
+                if (typeof jti === 'string' && typeof expMs === 'number' && expMs > now) {
+                  this.revokedSessionJtis.set(jti, expMs);
+                }
+              }
+            }
           }
+        } catch {
+          // ignore offline or cold DB
+        } finally {
+          this.revokedHydrated = true;
+          this.revokedLoadPromise = null;
         }
-      }
-    } catch {
-      // ignore offline or cold DB
+      })();
     }
+    return this.revokedLoadPromise;
   }
 
   private persistRevokedListNonBlocking(): void {
-    if (this.ephemeralTestMode) return;
-    const now = Date.now();
-    for (const [k, exp] of this.revokedSessionJtis) {
-      if (exp <= now) this.revokedSessionJtis.delete(k);
-    }
-    const entries = [...this.revokedSessionJtis.entries()].slice(-400);
-    void saveProtocolObjectId(
-      REVOKED_JTI_DB_KEY,
-      JSON.stringify(entries),
-      'Revoked session JTIs for server-side Sign Out enforcement'
-    ).catch(() => {});
+    if (this.ephemeralTestMode || this.revokedPersistTimer) return;
+    this.revokedPersistTimer = setTimeout(() => {
+      this.revokedPersistTimer = null;
+      const now = Date.now();
+      for (const [k, exp] of this.revokedSessionJtis) {
+        if (exp <= now) this.revokedSessionJtis.delete(k);
+      }
+      if (this.revokedSessionJtis.size > MAX_PERSISTED_REVOKED_JTIS) {
+        const excess = this.revokedSessionJtis.size - MAX_PERSISTED_REVOKED_JTIS;
+        let removed = 0;
+        for (const k of this.revokedSessionJtis.keys()) {
+          this.revokedSessionJtis.delete(k);
+          removed += 1;
+          if (removed >= excess) break;
+        }
+      }
+      const entries = [...this.revokedSessionJtis.entries()];
+      void saveProtocolObjectId(
+        REVOKED_JTI_DB_KEY,
+        JSON.stringify(entries),
+        'Revoked session JTIs for server-side Sign Out enforcement'
+      ).catch(() => {});
+    }, REVOKED_PERSIST_DEBOUNCE_MS);
+    this.revokedPersistTimer.unref?.();
   }
 
   private async getSecret(): Promise<Uint8Array> {
@@ -265,7 +341,9 @@ export class AuthService {
           ? 'agent-zk'
           : payload.method === 'apple'
             ? 'apple'
-            : 'google',
+            : payload.method === 'email'
+              ? 'email'
+              : 'google',
       agentId,
       agentName: payload.agentName ? String(payload.agentName) : undefined,
       ...(typeof payload.jti === 'string' && payload.jti ? { sessionJti: payload.jti } : {}),
@@ -326,10 +404,7 @@ export class AuthService {
 
     // Prune expired entries & enforce single-use replay protection when an OIDC nonce was bound
     const now = Date.now();
-    for (const [fp, expAt] of this.consumedGoogleTokens) {
-      if (expAt < now) this.consumedGoogleTokens.delete(fp);
-    }
-    if (this.consumedGoogleTokens.size > 5000) this.consumedGoogleTokens.clear();
+    pruneExpiredEntries(this.consumedGoogleTokens, (expAt) => expAt, MAX_AUTH_MAP_ENTRIES);
 
     if (loginOpts?.expectedNonce && verified.tokenFingerprint) {
       if (this.consumedGoogleTokens.has(verified.tokenFingerprint)) {
@@ -375,6 +450,299 @@ export class AuthService {
     };
   }
 
+  // ------------------------------------------------------- 1b. Apple OAuth
+
+  startAppleOAuth(params: {
+    redirectUri: string;
+    intent?: AuthIntent;
+    clientIdOverride?: string;
+  }): { authorizeUrl: string; state: string; expiresAt: string } {
+    const clientId = (params.clientIdOverride ?? getAppleClientId()).trim();
+    if (!clientId) {
+      throw new Error(
+        'APPLE_NOT_CONFIGURED: Set APPLE_CLIENT_ID in backend/.env to enable Sign in with Apple.'
+      );
+    }
+    const redirectUri = String(params.redirectUri || '').trim();
+    if (!/^https?:\/\/[^/\s]+/i.test(redirectUri)) {
+      throw new Error('Invalid Apple redirectUri');
+    }
+
+    pruneExpiredEntries(this.appleOAuthStates, (s) => s.expiresAt, MAX_AUTH_MAP_ENTRIES);
+    const state = crypto.randomBytes(32).toString('hex');
+    const nonce = crypto.randomBytes(32).toString('hex');
+    const expiresAtMs = Date.now() + APPLE_STATE_TTL_MS;
+    this.appleOAuthStates.set(state, {
+      nonce,
+      intent: params.intent === 'signup' ? 'signup' : 'login',
+      redirectUri,
+      expiresAt: expiresAtMs,
+    });
+
+    const hashedNonce = crypto.createHash('sha256').update(nonce, 'utf8').digest('hex');
+    const query = new URLSearchParams({
+      response_type: 'code id_token',
+      response_mode: 'form_post',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      state,
+      scope: 'name email',
+      nonce: hashedNonce,
+    });
+
+    return {
+      authorizeUrl: `https://appleid.apple.com/auth/authorize?${query.toString()}`,
+      state,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  async loginWithApple(params: {
+    idToken: string;
+    state?: string;
+    expectedNonce?: string;
+    userJson?: string | Record<string, any> | null;
+    userAgent?: string | null;
+    verifyFn?: typeof verifyAppleIdToken;
+    resolveFn?: (email: string) => Promise<{ address: string; agentId?: string; agentName?: string }>;
+  }): Promise<Session> {
+    const cleanToken = String(params.idToken || '').trim();
+    if (!cleanToken) {
+      throw new UnauthorizedException({
+        ok: false,
+        error: 'A signed Apple OIDC id_token is required.',
+      });
+    }
+
+    let expectedNonce = params.expectedNonce?.trim() || undefined;
+    const rawState = String(params.state || '').trim();
+    if (rawState) {
+      const pending = this.appleOAuthStates.get(rawState);
+      this.appleOAuthStates.delete(rawState);
+      if (!pending || pending.expiresAt < Date.now()) {
+        throw new Error('OAUTH_NONCE_MISMATCH: Apple sign-in state expired or was already used.');
+      }
+      expectedNonce = pending.nonce;
+    }
+
+    let optionalDisplayName: string | undefined;
+    if (params.userJson) {
+      try {
+        const parsed =
+          typeof params.userJson === 'string' ? JSON.parse(params.userJson) : params.userJson;
+        const first = String(parsed?.name?.firstName || '').trim();
+        const last = String(parsed?.name?.lastName || '').trim();
+        const combined = [first, last].filter(Boolean).join(' ').trim();
+        if (combined) optionalDisplayName = combined.slice(0, 80);
+      } catch {
+        // Ignore malformed optional Apple user payload
+      }
+    }
+
+    const verifyFn = params.verifyFn ?? verifyAppleIdToken;
+    const verified = await verifyFn(cleanToken, expectedNonce, optionalDisplayName);
+
+    const now = Date.now();
+    pruneExpiredEntries(this.consumedGoogleTokens, (expAt) => expAt, MAX_AUTH_MAP_ENTRIES);
+    if (verified.tokenFingerprint) {
+      if (this.consumedGoogleTokens.has(verified.tokenFingerprint)) {
+        throw new Error('OAUTH_TOKEN_REPLAYED: This Apple sign-in token was already exchanged.');
+      }
+      this.consumedGoogleTokens.set(verified.tokenFingerprint, now + GOOGLE_TOKEN_REPLAY_TTL_MS);
+    }
+
+    const resolveFn = params.resolveFn ?? ((email: string) => this.resolveUserByGmail(email));
+    const resolved = await resolveFn(verified.email);
+    const hasOnChainVault = Boolean(resolved.address && resolved.agentId);
+
+    const session = await this.issueSessionForUser(
+      {
+        gmail: verified.email,
+        sub: verified.sub,
+        name: verified.name,
+        address: resolved.address,
+        agentId: resolved.agentId,
+        agentName: resolved.agentName,
+        kind: 'user',
+        method: 'apple',
+      },
+      USER_SESSION_SECONDS,
+      { userAgent: params.userAgent }
+    );
+
+    return {
+      ...session,
+      isExistingAccount: hasOnChainVault,
+      hasOnChainVault,
+    };
+  }
+
+  // ------------------------------------------------ 1c. Personal Email OTP
+
+  private async hashEmailOtp(email: string, code: string): Promise<string> {
+    const secret = await this.getSecret();
+    return crypto
+      .createHmac('sha256', secret)
+      .update(`email-otp:${email}:${code}`, 'utf8')
+      .digest('hex');
+  }
+
+  async startEmailOtp(params: {
+    email: string;
+    intent?: AuthIntent;
+    sendFn?: typeof sendAuthOtpEmail;
+  }): Promise<{
+    challengeId: string;
+    email: string;
+    expiresInSeconds: number;
+    deliveryMode: 'resend' | 'brevo' | 'dev_console';
+    devCode?: string;
+  }> {
+    const cleanEmail = String(params.email || '').trim().toLowerCase();
+    if (!SIMPLE_EMAIL_RE.test(cleanEmail) || cleanEmail.length > 160) {
+      throw new Error('EMAIL_INVALID: Please enter a valid personal email address.');
+    }
+
+    pruneExpiredEntries(this.emailOtpById, (c) => c.expiresAt, MAX_AUTH_MAP_ENTRIES);
+
+    const prevId = this.latestOtpIdByEmail.get(cleanEmail);
+    if (prevId) {
+      const prev = this.emailOtpById.get(prevId);
+      const cooldownMs = this.ephemeralTestMode
+        ? 0
+        : process.env.NODE_ENV === 'production'
+          ? 30_000
+          : 5_000;
+      if (prev && Date.now() - prev.createdAt < cooldownMs) {
+        throw new Error('EMAIL_OTP_COOLDOWN: Please wait a moment before requesting another code.');
+      }
+      this.emailOtpById.delete(prevId);
+    }
+
+    const code = String(crypto.randomInt(100_000, 1_000_000));
+    const challengeId = crypto.randomUUID();
+    const now = Date.now();
+    const codeHash = await this.hashEmailOtp(cleanEmail, code);
+
+    this.emailOtpById.set(challengeId, {
+      challengeId,
+      email: cleanEmail,
+      codeHash,
+      intent: params.intent === 'signup' ? 'signup' : 'login',
+      attempts: 0,
+      maxAttempts: EMAIL_OTP_MAX_ATTEMPTS,
+      createdAt: now,
+      expiresAt: now + EMAIL_OTP_TTL_MS,
+    });
+    this.latestOtpIdByEmail.set(cleanEmail, challengeId);
+
+    const sendFn = params.sendFn ?? sendAuthOtpEmail;
+    let delivery;
+    try {
+      delivery = await sendFn({
+        to: cleanEmail,
+        code,
+        expiresMinutes: Math.round(EMAIL_OTP_TTL_MS / 60_000),
+      });
+    } catch (err) {
+      this.emailOtpById.delete(challengeId);
+      if (this.latestOtpIdByEmail.get(cleanEmail) === challengeId) {
+        this.latestOtpIdByEmail.delete(cleanEmail);
+      }
+      throw err;
+    }
+
+    return {
+      challengeId,
+      email: cleanEmail,
+      expiresInSeconds: Math.round(EMAIL_OTP_TTL_MS / 1000),
+      deliveryMode: delivery.deliveryMode,
+      ...(delivery.devCode ? { devCode: delivery.devCode } : {}),
+    };
+  }
+
+  async verifyEmailOtp(params: {
+    email: string;
+    code: string;
+    challengeId?: string;
+    userAgent?: string | null;
+    resolveFn?: (email: string) => Promise<{ address: string; agentId?: string; agentName?: string }>;
+  }): Promise<Session> {
+    const cleanEmail = String(params.email || '').trim().toLowerCase();
+    const cleanCode = String(params.code || '').replace(/\s+/g, '').trim();
+    if (!SIMPLE_EMAIL_RE.test(cleanEmail)) {
+      throw new Error('EMAIL_INVALID: Please enter a valid email address.');
+    }
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new Error('EMAIL_OTP_INVALID: Enter the 6-digit verification code sent to your email.');
+    }
+
+    const targetId =
+      (params.challengeId && params.challengeId.trim()) ||
+      this.latestOtpIdByEmail.get(cleanEmail) ||
+      '';
+    const challenge = targetId ? this.emailOtpById.get(targetId) : undefined;
+    if (!challenge || challenge.email !== cleanEmail || challenge.expiresAt < Date.now()) {
+      if (targetId) this.emailOtpById.delete(targetId);
+      throw new Error('EMAIL_OTP_EXPIRED: Your verification code expired. Request a new code.');
+    }
+
+    challenge.attempts += 1;
+    const submittedHash = await this.hashEmailOtp(cleanEmail, cleanCode);
+    const bufA = Buffer.from(submittedHash, 'utf8');
+    const bufB = Buffer.from(challenge.codeHash, 'utf8');
+    const matched = bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+
+    if (!matched) {
+      if (challenge.attempts >= challenge.maxAttempts) {
+        this.emailOtpById.delete(challenge.challengeId);
+        if (this.latestOtpIdByEmail.get(cleanEmail) === challenge.challengeId) {
+          this.latestOtpIdByEmail.delete(cleanEmail);
+        }
+        throw new Error(
+          'EMAIL_OTP_LOCKED: Too many incorrect attempts. Please request a fresh code.'
+        );
+      }
+      throw new Error('EMAIL_OTP_INVALID: That verification code is incorrect. Please try again.');
+    }
+
+    // Consume single-use OTP immediately upon match
+    this.emailOtpById.delete(challenge.challengeId);
+    if (this.latestOtpIdByEmail.get(cleanEmail) === challenge.challengeId) {
+      this.latestOtpIdByEmail.delete(cleanEmail);
+    }
+
+    const resolveFn = params.resolveFn ?? ((email: string) => this.resolveUserByGmail(email));
+    const resolved = await resolveFn(cleanEmail);
+    const hasOnChainVault = Boolean(resolved.address && resolved.agentId);
+    const emailSub = `email:${crypto
+      .createHash('sha256')
+      .update(cleanEmail, 'utf8')
+      .digest('hex')
+      .slice(0, 32)}`;
+
+    const session = await this.issueSessionForUser(
+      {
+        gmail: cleanEmail,
+        sub: emailSub,
+        name: cleanEmail.split('@')[0],
+        address: resolved.address,
+        agentId: resolved.agentId,
+        agentName: resolved.agentName,
+        kind: 'user',
+        method: 'email',
+      },
+      USER_SESSION_SECONDS,
+      { userAgent: params.userAgent }
+    );
+
+    return {
+      ...session,
+      isExistingAccount: hasOnChainVault,
+      hasOnChainVault,
+    };
+  }
+
   invalidateUserResolutionCache(gmail?: string | null): void {
     const clean = (gmail || '').trim().toLowerCase();
     if (clean) this.unboundResolutionCache.delete(clean);
@@ -396,9 +764,11 @@ export class AuthService {
       resolved = cached.resolved;
     } else {
       resolved = await this.resolveUserByGmail(cleanGmail).catch(() => ({ address: '' }));
-      if (this.unboundResolutionCache.size > 5000) {
-        this.unboundResolutionCache.clear();
-      }
+      pruneExpiredEntries(
+        this.unboundResolutionCache,
+        (entry) => entry.expiresAt,
+        MAX_UNBOUND_CACHE_ENTRIES
+      );
       this.unboundResolutionCache.set(cleanGmail, {
         resolved,
         expiresAt: now + UNBOUND_HYDRATE_TTL_MS,
@@ -423,6 +793,22 @@ export class AuthService {
     gmail: string
   ): Promise<{ address: string; agentId?: string; agentName?: string }> {
     const cleanGmail = gmail.trim().toLowerCase();
+    const inflight = this.resolveUserInFlight.get(cleanGmail);
+    if (inflight) return inflight;
+    const work = this.resolveUserByGmailUncoalesced(cleanGmail);
+    this.resolveUserInFlight.set(cleanGmail, work);
+    try {
+      return await work;
+    } finally {
+      if (this.resolveUserInFlight.get(cleanGmail) === work) {
+        this.resolveUserInFlight.delete(cleanGmail);
+      }
+    }
+  }
+
+  private async resolveUserByGmailUncoalesced(
+    cleanGmail: string
+  ): Promise<{ address: string; agentId?: string; agentName?: string }> {
     const [agentRows, userRecord] = await Promise.all([
       getIWalletAgentsForUser(cleanGmail),
       getUserRecordByAddressOrEmail(cleanGmail),
@@ -518,9 +904,7 @@ export class AuthService {
   }
 
   private sweep() {
-    const now = Date.now();
-    for (const [k, c] of this.challenges) if (c.expiresAt < now) this.challenges.delete(k);
-    if (this.challenges.size > 5000) this.challenges.clear();
+    pruneExpiredEntries(this.challenges, (c) => c.expiresAt, MAX_AUTH_MAP_ENTRIES);
   }
 
   createAgentChallenge(agentId: string) {

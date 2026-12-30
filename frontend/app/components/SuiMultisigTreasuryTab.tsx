@@ -269,10 +269,10 @@ export default function SuiMultisigTreasuryTab({
   const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 17, 23, 0.10)';
   const ceramicBg = theme.isDark ? '#1b1d24' : '#f7f6f2';
   const ceramicBorder = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : '#e6e4dc';
-  const emeraldBg = theme.isDark ? 'rgba(16, 185, 129, 0.11)' : '#ecfdf5';
+  const emeraldBg = theme.isDark ? 'var(--hig-green-soft)' : '#ecfdf5';
   const emeraldBorder = theme.isDark ? 'rgba(16, 185, 129, 0.36)' : 'rgba(16, 185, 129, 0.44)';
   const emeraldText = theme.isDark ? '#6ee7b7' : '#059669';
-  const vermilionBg = theme.isDark ? 'rgba(251, 52, 1, 0.13)' : '#ffefe9';
+  const vermilionBg = theme.isDark ? 'var(--hig-tint-soft)' : '#ffefe9';
   const vermilionBorder = theme.isDark ? 'rgba(251, 52, 1, 0.36)' : 'rgba(251, 52, 1, 0.32)';
   const vermilionText = theme.isDark ? '#ff8d69' : '#d42b00';
   const linkColor = theme.isDark ? '#ff8d69' : '#c2410c';
@@ -362,7 +362,7 @@ export default function SuiMultisigTreasuryTab({
           borderRadius: 24,
           padding: isMobile ? 18 : 24,
           boxShadow: theme.isDark
-            ? '0 20px 56px rgba(0, 0, 0, 0.45)'
+            ? '0 20px 56px var(--hig-surface-secondary)'
             : '0 20px 52px rgba(15, 17, 23, 0.06), 0 4px 14px rgba(15, 17, 23, 0.03)',
           display: 'flex',
           flexDirection: 'column',
@@ -1026,7 +1026,7 @@ export default function SuiMultisigTreasuryTab({
                     style={{
                       padding: '8px 10px',
                       borderRadius: 10,
-                      background: theme.isDark ? 'rgba(0,0,0,0.35)' : '#ffffff',
+                      background: theme.isDark ? 'var(--hig-surface-secondary)' : '#ffffff',
                       border: `1px solid ${cardBorder}`,
                       fontFamily: 'ui-monospace, monospace',
                       fontSize: 10.5,

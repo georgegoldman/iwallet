@@ -370,11 +370,17 @@ function scrubConversationalDisplayJargon(text: string): string {
 
   out = out
     .replace(
+      /(?:^|(?<=[\s\[])|(?<=[a-z]))emotion_(?:user|model)\s*[:=]?\s*[a-z_-]+?(?=emotion_(?:user|model)|[\s\].,!?;:]|$)/gi,
+      ' '
+    )
+    .replace(/(?:^|(?<=[\s\[])|(?<=[a-z]))emotion_(?:user|model)\b\s*[:=]?/gi, ' ')
+    .replace(
       /\s+(?:autonomously\s+)?via\s+(?:your\s+)?(?:device\s+)?(?:bn254\s+)?(?:groth16\s+)?(?:zero[- ]knowledge|zk(?:[- ]snark)?)\s+(?:proofs?|keys?)(?=[.!,;:]|$)/gi,
       ''
     )
     .replace(/\bnft[_ ]gas[_ ]share\b/gi, 'NFT update')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^\s+/, '')
     .trim();
 
   return out;

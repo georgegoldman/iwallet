@@ -198,8 +198,8 @@ export default function BudgetCalibrationFader({
           gap: 10,
           flex: '0 1 auto',
           margin: '0 auto',
-          background: 'rgba(0, 0, 0, 0.34)',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
+          background: 'var(--hig-surface-secondary)',
+          border: '1px solid var(--hig-separator)',
           borderRadius: 16,
           padding: '14px 14px 14px 12px',
           userSelect: 'none',
@@ -258,13 +258,13 @@ export default function BudgetCalibrationFader({
             width: 58,
             height: 224,
             borderRadius: 14,
-            background: 'linear-gradient(180deg, rgba(22, 12, 10, 0.94) 0%, rgba(10, 6, 5, 0.98) 100%)',
+            background: 'var(--hig-surface)',
             border: dragging
-              ? '1.5px solid rgba(251, 52, 1, 0.85)'
-              : '1px solid rgba(255, 255, 255, 0.16)',
+              ? '1.5px solid var(--hig-tint)'
+              : '1px solid var(--hig-separator-opaque)',
             boxShadow: dragging
-              ? 'inset 0 0 18px rgba(251, 52, 1, 0.28), 0 0 18px rgba(251, 52, 1, 0.34)'
-              : 'inset 0 2px 10px rgba(0, 0, 0, 0.75)',
+              ? '0 0 0 3px var(--hig-tint-soft), var(--hig-shadow-sm)'
+              : 'inset 0 1px 3px rgba(0, 0, 0, 0.08)',
             padding: '6px 7px',
             boxSizing: 'border-box',
             display: 'flex',
@@ -282,10 +282,10 @@ export default function BudgetCalibrationFader({
             const isAboveCurrentCap = segRatio > floorRatio;
             const isHighZone = segRatio > 0.72;
             const litColor = isHighZone
-              ? 'linear-gradient(90deg, #ff8d69, #ff5c2b)'
+              ? 'var(--hig-orange)'
               : isAboveCurrentCap
-              ? 'linear-gradient(90deg, #ff5c2b, #fb3401)'
-              : 'linear-gradient(90deg, #dc2c00, #b32300)';
+              ? 'var(--hig-tint)'
+              : 'var(--hig-tint)';
             return (
               <div
                 key={idx}
@@ -293,13 +293,9 @@ export default function BudgetCalibrationFader({
                   width: '100%',
                   height: 4.5,
                   borderRadius: 2,
-                  background: isLit ? litColor : 'rgba(255, 255, 255, 0.07)',
-                  boxShadow: isLit
-                    ? isAboveCurrentCap
-                      ? '0 0 7px rgba(251, 52, 1, 0.5)'
-                      : '0 0 6px rgba(220, 44, 0, 0.38)'
-                    : 'none',
-                  transition: dragging ? 'none' : 'background 0.14s ease, box-shadow 0.14s ease',
+                  background: isLit ? litColor : 'var(--hig-fill-secondary)',
+                  opacity: isLit ? (isAboveCurrentCap ? 1 : 0.72) : 1,
+                  transition: dragging ? 'none' : 'background 0.14s ease, opacity 0.14s ease',
                   pointerEvents: 'none',
                 }}
               />
@@ -315,7 +311,7 @@ export default function BudgetCalibrationFader({
                 left: -3,
                 right: -3,
                 bottom: `${Math.max(0, Math.min(100, floorRatio * 100))}%`,
-                borderTop: '1.5px dashed rgba(255, 141, 105, 0.85)',
+                borderTop: '1.5px dashed var(--hig-tint)',
                 pointerEvents: 'none',
               }}
             />
@@ -330,9 +326,9 @@ export default function BudgetCalibrationFader({
               bottom: `calc(${Math.max(2, Math.min(98, fillRatio * 100))}% - 9px)`,
               height: 18,
               borderRadius: 9,
-              background: 'linear-gradient(180deg, #fff1ec 0%, #ffddd1 100%)',
-              border: '1.5px solid #fb3401',
-              boxShadow: '0 3px 12px rgba(0, 0, 0, 0.65), 0 0 12px rgba(251, 52, 1, 0.6)',
+              background: 'var(--hig-surface)',
+              border: '1.5px solid var(--hig-tint)',
+              boxShadow: 'var(--hig-shadow-sm)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -345,7 +341,7 @@ export default function BudgetCalibrationFader({
                 width: 22,
                 height: 2.5,
                 borderRadius: 2,
-                background: '#b32300',
+                background: 'var(--hig-tint)',
               }}
             />
           </div>
@@ -358,7 +354,7 @@ export default function BudgetCalibrationFader({
             width: 56,
             height: 224,
             fontSize: 10,
-            fontFamily: 'monospace',
+            fontFamily: 'var(--iw-font-mono)',
           }}
         >
           {/* Minor midpoint calibration dashes */}
@@ -372,7 +368,7 @@ export default function BudgetCalibrationFader({
                   left: 0,
                   bottom: `${midRatio * 100}%`,
                   width: 5,
-                  borderTop: '1px solid rgba(255, 255, 255, 0.22)',
+                  borderTop: '1px solid var(--hig-separator-opaque)',
                   pointerEvents: 'none',
                 }}
               />
@@ -412,14 +408,15 @@ export default function BudgetCalibrationFader({
                   padding: '1px 0',
                   cursor: disabled || isBelowFloor ? 'default' : 'pointer',
                   color: isSelected
-                    ? '#ff5c2b'
+                    ? 'var(--hig-tint)'
                     : isCurrentCap
-                    ? '#ffb9a1'
+                    ? 'var(--hig-label)'
                     : isBelowFloor
-                    ? 'rgba(148, 163, 184, 0.35)'
-                    : 'rgba(255, 241, 236, 0.78)',
+                    ? 'var(--hig-label-tertiary)'
+                    : 'var(--hig-label-secondary)',
+                  opacity: isBelowFloor ? 0.45 : 1,
                   fontWeight: isSelected || isCurrentCap ? 700 : 500,
-                  fontFamily: 'monospace',
+                  fontFamily: 'var(--iw-font-mono)',
                   fontSize: 10,
                 }}
               >
@@ -428,12 +425,12 @@ export default function BudgetCalibrationFader({
                     width: isSelected ? 11 : 8,
                     height: 1.5,
                     background: isSelected
-                      ? '#fb3401'
+                      ? 'var(--hig-tint)'
                       : isCurrentCap
-                      ? '#ff8d69'
+                      ? 'var(--hig-label)'
                       : isBelowFloor
-                      ? 'rgba(148, 163, 184, 0.28)'
-                      : 'rgba(255, 255, 255, 0.45)',
+                      ? 'var(--hig-separator)'
+                      : 'var(--hig-separator-opaque)',
                     display: 'inline-block',
                   }}
                 />
@@ -457,8 +454,8 @@ export default function BudgetCalibrationFader({
       >
         <div
           style={{
-            background: 'rgba(0, 0, 0, 0.3)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 12,
             padding: '10px 12px',
             display: 'flex',
@@ -467,7 +464,7 @@ export default function BudgetCalibrationFader({
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-            <span style={{ fontSize: 10.5, color: '#94a3b8', fontWeight: 600 }}>
+            <span style={{ fontSize: 10.5, color: 'var(--hig-label-secondary)', fontWeight: 600 }}>
               Target {sym} Limit
             </span>
             {hasDedicatedPolicy ? (
@@ -475,11 +472,11 @@ export default function BudgetCalibrationFader({
                 <span
                   style={{
                     fontSize: 10,
-                    fontFamily: 'monospace',
+                    fontFamily: 'var(--iw-font-mono)',
                     fontWeight: 700,
-                    color: '#6ee7b7',
-                    background: 'rgba(16, 185, 129, 0.16)',
-                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                    color: 'var(--hig-green)',
+                    background: 'var(--hig-green-soft)',
+                    border: '1px solid var(--hig-green-border)',
                     borderRadius: 999,
                     padding: '1px 7px',
                   }}
@@ -491,11 +488,11 @@ export default function BudgetCalibrationFader({
               <span
                 style={{
                   fontSize: 9.5,
-                  fontFamily: 'monospace',
+                  fontFamily: 'var(--iw-font-mono)',
                   fontWeight: 700,
-                  color: '#ffddd1',
-                  background: 'rgba(251, 52, 1, 0.16)',
-                  border: '1px solid rgba(251, 52, 1, 0.42)',
+                  color: 'var(--hig-tint)',
+                  background: 'var(--hig-tint-soft)',
+                  border: '1px solid var(--hig-tint-border)',
                   borderRadius: 999,
                   padding: '1px 7px',
                 }}
@@ -504,15 +501,15 @@ export default function BudgetCalibrationFader({
               </span>
             )}
           </div>
-          <div style={{ fontSize: 22, fontWeight: 800, fontFamily: 'monospace', color: '#fff1ec' }}>
-            {formatCoinReadout(safeValue)} <span style={{ fontSize: 13, color: '#ff8d69' }}>{sym}</span>
+          <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'var(--iw-font-mono)', color: 'var(--hig-label)', fontVariantNumeric: 'tabular-nums' }}>
+            {formatCoinReadout(safeValue)} <span style={{ fontSize: 13, color: 'var(--hig-tint)' }}>{sym}</span>
           </div>
-          <div style={{ fontSize: 10.5, color: 'rgba(255, 241, 236, 0.68)', lineHeight: 1.4 }}>
+          <div style={{ fontSize: 10.5, color: 'var(--hig-label-secondary)', lineHeight: 1.4 }}>
             {hasDedicatedPolicy ? (
               <>
                 Current limit: <code>{formatCoinReadout(currentCapSui)} {sym}</code> • Used:{' '}
                 <code>{formatCoinReadout(amountSpentSui)}</code> • Left:{' '}
-                <code style={{ color: remainingSui <= 0.1 ? '#fda4af' : '#ff8d69' }}>
+                <code style={{ color: remainingSui <= 0.1 ? 'var(--hig-red)' : 'var(--hig-tint)' }}>
                   {formatCoinReadout(remainingSui)} {sym}
                 </code>
                 {isExpired ? ' (Expired)' : ''}
@@ -530,14 +527,14 @@ export default function BudgetCalibrationFader({
             disabled={disabled || safeValue <= scale.floorSui}
             onClick={() => handleNudge(-stepAmount)}
             style={{
-              width: 32,
-              height: 34,
-              borderRadius: 9,
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              background: 'rgba(255, 255, 255, 0.06)',
-              color: '#fff7ed',
+              width: 34,
+              height: 36,
+              borderRadius: 10,
+              border: '1px solid var(--hig-separator)',
+              background: 'var(--hig-surface-secondary)',
+              color: 'var(--hig-label)',
               fontSize: 15,
-              fontWeight: 700,
+              fontWeight: 600,
               cursor: disabled || safeValue <= scale.floorSui ? 'not-allowed' : 'pointer',
               opacity: disabled || safeValue <= scale.floorSui ? 0.45 : 1,
             }}
@@ -562,12 +559,12 @@ export default function BudgetCalibrationFader({
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
-                background: 'rgba(0, 0, 0, 0.38)',
-                border: '1px solid rgba(255, 255, 255, 0.18)',
-                borderRadius: 9,
+                background: 'var(--hig-surface)',
+                border: '1px solid var(--hig-separator-opaque)',
+                borderRadius: 10,
                 padding: '7px 54px 7px 10px',
-                color: '#fff7ed',
-                fontFamily: 'monospace',
+                color: 'var(--hig-label)',
+                fontFamily: 'var(--iw-font-mono)',
                 fontSize: 12.5,
                 fontWeight: 700,
                 outline: 'none',
@@ -580,8 +577,8 @@ export default function BudgetCalibrationFader({
                 top: '50%',
                 transform: 'translateY(-50%)',
                 fontSize: 10.5,
-                color: '#94a3b8',
-                fontFamily: 'monospace',
+                color: 'var(--hig-label-secondary)',
+                fontFamily: 'var(--iw-font-mono)',
                 pointerEvents: 'none',
               }}
             >
@@ -593,14 +590,14 @@ export default function BudgetCalibrationFader({
             disabled={disabled || safeValue >= maxEditableLimit}
             onClick={() => handleNudge(stepAmount)}
             style={{
-              width: 32,
-              height: 34,
-              borderRadius: 9,
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              background: 'rgba(255, 255, 255, 0.06)',
-              color: '#fff7ed',
+              width: 34,
+              height: 36,
+              borderRadius: 10,
+              border: '1px solid var(--hig-separator)',
+              background: 'var(--hig-surface-secondary)',
+              color: 'var(--hig-label)',
               fontSize: 15,
-              fontWeight: 700,
+              fontWeight: 600,
               cursor: disabled || safeValue >= maxEditableLimit ? 'not-allowed' : 'pointer',
               opacity: disabled || safeValue >= maxEditableLimit ? 0.45 : 1,
             }}
@@ -626,16 +623,16 @@ export default function BudgetCalibrationFader({
                   onClick={() => onChange(preset)}
                   style={{
                     background: isActive
-                      ? 'rgba(16, 185, 129, 0.24)'
-                      : 'rgba(255, 255, 255, 0.06)',
+                      ? 'var(--hig-green-soft)'
+                      : 'var(--hig-fill-tertiary)',
                     border: isActive
-                      ? '1px solid rgba(52, 211, 153, 0.55)'
-                      : '1px solid rgba(255, 255, 255, 0.14)',
-                    color: isActive ? '#6ee7b7' : '#e2e8f0',
+                      ? '1px solid var(--hig-green-border)'
+                      : '1px solid var(--hig-separator)',
+                    color: isActive ? 'var(--hig-green)' : 'var(--hig-label)',
                     borderRadius: 8,
                     padding: '4px 9px',
                     fontSize: 10.5,
-                    fontFamily: 'monospace',
+                    fontFamily: 'var(--iw-font-mono)',
                     fontWeight: 600,
                     cursor: disabled ? 'not-allowed' : 'pointer',
                   }}
@@ -649,9 +646,9 @@ export default function BudgetCalibrationFader({
           </div>
         )}
 
-        <div style={{ fontSize: 10.5, color: 'rgba(255, 247, 237, 0.62)', lineHeight: 1.4 }}>
+        <div style={{ fontSize: 10.5, color: 'var(--hig-label-secondary)', lineHeight: 1.4 }}>
           Slide the bar up to set a{' '}
-          <strong style={{ color: '#a7f3d0' }}>
+          <strong style={{ color: 'var(--hig-label)' }}>
             {formatCoinReadout(safeValue)} {sym}
           </strong>{' '}
           spending limit for your assistant.

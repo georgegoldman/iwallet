@@ -158,15 +158,15 @@ export default function SuiMarketIntelTerminal({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            background: 'rgba(255,255,255,0.03)',
-            border: '1px solid rgba(255,255,255,0.08)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 12,
             padding: '8px 12px',
           }}
         >
           <div>
-            <div style={{ fontSize: 11, color: '#94a3b8' }}>Sui Kiosk & Marketplace Pulse</div>
-            <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+            <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)' }}>Sui Kiosk & Marketplace Pulse</div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
               {nftTrades?.tapeSummary?.salesCount ?? 0} Sales •{' '}
               {(nftTrades?.tapeSummary?.salesVolumeSui ?? 0).toFixed(2)} SUI Vol
             </div>
@@ -178,8 +178,8 @@ export default function SuiMarketIntelTerminal({
               style={{
                 background: nftPaidOnly ? 'rgba(52,211,153,0.16)' : 'rgba(255,255,255,0.05)',
                 border: nftPaidOnly
-                  ? '1px solid rgba(52,211,153,0.4)'
-                  : '1px solid rgba(255,255,255,0.1)',
+                  ? '1px solid var(--hig-green-border)'
+                  : '1px solid var(--hig-separator)',
                 color: nftPaidOnly ? '#34d399' : '#94a3b8',
                 fontSize: 10,
                 fontWeight: 600,
@@ -194,9 +194,9 @@ export default function SuiMarketIntelTerminal({
               type="button"
               onClick={() => void fetchNftPulse(nftPaidOnly)}
               style={{
-                background: 'rgba(251, 52, 1, 0.16)',
-                border: '1px solid rgba(251, 52, 1, 0.42)',
-                color: '#ff8d69',
+                background: 'var(--hig-tint-soft)',
+                border: '1px solid var(--hig-tint-border)',
+                color: 'var(--hig-tint)',
                 fontSize: 10,
                 fontWeight: 600,
                 borderRadius: 999,
@@ -213,12 +213,12 @@ export default function SuiMarketIntelTerminal({
         {sweeps.length > 0 && (
           <div
             style={{
-              background: 'rgba(251, 52, 1, 0.12)',
-              border: '1px solid rgba(251, 52, 1, 0.38)',
+              background: 'var(--hig-tint-soft)',
+              border: '1px solid var(--hig-tint-border)',
               borderRadius: 12,
               padding: '8px 11px',
               fontSize: 11,
-              color: '#ffddd1',
+              color: 'var(--hig-tint)',
             }}
           >
             ⚡ <strong>Floor Sweep Detected:</strong> {sweeps[0].itemsSwept}x{' '}
@@ -229,7 +229,7 @@ export default function SuiMarketIntelTerminal({
                 href={sweeps[0].suiscanTxUrl}
                 target="_blank"
                 rel="noreferrer"
-                style={{ color: '#ff8d69', marginLeft: 4 }}
+                style={{ color: 'var(--hig-tint)', marginLeft: 4 }}
               >
                 Tx ↗
               </a>
@@ -241,7 +241,7 @@ export default function SuiMarketIntelTerminal({
         <div
           style={{
             background: 'rgba(255,255,255,0.025)',
-            border: '1px solid rgba(255,255,255,0.08)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 14,
             padding: 12,
             display: 'flex',
@@ -249,7 +249,7 @@ export default function SuiMarketIntelTerminal({
             gap: 8,
           }}
         >
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#cbd5e1' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--hig-label-secondary)' }}>
             ACTIVE SUI NFT COLLECTIONS
           </div>
           {collections.length > 0 ? (
@@ -271,7 +271,7 @@ export default function SuiMarketIntelTerminal({
                     style={{
                       fontSize: 12,
                       fontWeight: 600,
-                      color: '#f8fafc',
+                      color: 'var(--hig-label)',
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -293,7 +293,7 @@ export default function SuiMarketIntelTerminal({
                           ? `Last ${c.lastSaleSui} SUI`
                           : 'Active'}
                     </div>
-                    <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                    <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)' }}>
                       Vol {Number(c.observedVolumeSui || 0).toFixed(2)} SUI
                     </div>
                   </div>
@@ -306,9 +306,9 @@ export default function SuiMarketIntelTerminal({
                         )
                       }
                       style={{
-                        background: 'rgba(251, 52, 1, 0.18)',
-                        border: '1px solid rgba(251, 52, 1, 0.45)',
-                        color: '#ffddd1',
+                        background: 'var(--hig-tint-soft)',
+                        border: '1px solid var(--hig-tint-border)',
+                        color: 'var(--hig-tint)',
                         borderRadius: 8,
                         padding: '4px 7px',
                         fontSize: 10,
@@ -332,9 +332,9 @@ export default function SuiMarketIntelTerminal({
                     onAskCopilot?.(`Analyze the ${c.title} NFT collection on Sui`)
                   }
                   style={{
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    color: '#e2e8f0',
+                    background: 'var(--hig-surface-secondary)',
+                    border: '1px solid var(--hig-separator)',
+                    color: 'var(--hig-label)',
                     borderRadius: 999,
                     padding: '4px 10px',
                     fontSize: 11,
@@ -352,7 +352,7 @@ export default function SuiMarketIntelTerminal({
         <div
           style={{
             background: 'rgba(255,255,255,0.025)',
-            border: '1px solid rgba(255,255,255,0.08)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 14,
             padding: 12,
             display: 'flex',
@@ -360,7 +360,7 @@ export default function SuiMarketIntelTerminal({
             gap: 6,
           }}
         >
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#cbd5e1' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--hig-label-secondary)' }}>
             LIVE KIOSK NFT SALES & LISTINGS TAPE
           </div>
           {events.length === 0 ? (
@@ -395,7 +395,7 @@ export default function SuiMarketIntelTerminal({
                       background:
                         ev.eventKind === 'SALE'
                           ? 'rgba(52,211,153,0.18)'
-                          : 'rgba(251, 52, 1, 0.18)',
+                          : 'var(--hig-tint-soft)',
                       color: ev.eventKind === 'SALE' ? '#34d399' : '#ff8d69',
                     }}
                   >
@@ -403,7 +403,7 @@ export default function SuiMarketIntelTerminal({
                   </span>
                   <span
                     style={{
-                      color: '#e2e8f0',
+                      color: 'var(--hig-label)',
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -414,7 +414,7 @@ export default function SuiMarketIntelTerminal({
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontWeight: 600, color: '#f8fafc' }}>
+                  <span style={{ fontWeight: 600, color: 'var(--hig-label)' }}>
                     {ev.priceSui} SUI
                   </span>
                   {ev.suiscanTxUrl && (
@@ -422,7 +422,7 @@ export default function SuiMarketIntelTerminal({
                       href={ev.suiscanTxUrl}
                       target="_blank"
                       rel="noreferrer"
-                      style={{ color: '#ff8d69', textDecoration: 'none', fontSize: 10 }}
+                      style={{ color: 'var(--hig-tint)', textDecoration: 'none', fontSize: 10 }}
                     >
                       ↗
                     </a>
@@ -452,15 +452,15 @@ export default function SuiMarketIntelTerminal({
           display: 'grid',
           gridTemplateColumns: '1fr 1fr 1fr',
           gap: 8,
-          background: 'rgba(255,255,255,0.03)',
-          border: '1px solid rgba(255,255,255,0.08)',
+          background: 'var(--hig-surface-secondary)',
+          border: '1px solid var(--hig-separator)',
           borderRadius: 14,
           padding: '10px 12px',
         }}
       >
         <div>
           <div style={{ fontSize: 10, color: '#64748b' }}>SUI Oracle (Pyth)</div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
             {suiSpot?.formattedPrice || '—'}
             {typeof suiSpot?.change24hPct === 'number' && (
               <span
@@ -478,7 +478,7 @@ export default function SuiMarketIntelTerminal({
         </div>
         <div>
           <div style={{ fontSize: 10, color: '#64748b' }}>Sui Chain TVL</div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#ff8d69', marginTop: 2 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-tint)', marginTop: 2 }}>
             {formatCompactUsd(pulse?.suiChainTvlUsd)}
           </div>
         </div>
@@ -508,11 +508,11 @@ export default function SuiMarketIntelTerminal({
               type="button"
               onClick={() => setSelectedAsset(sym)}
               style={{
-                background: isSel ? 'rgba(251, 52, 1, 0.22)' : 'rgba(255,255,255,0.03)',
+                background: isSel ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
                 border: isSel
-                  ? '1px solid rgba(251, 52, 1, 0.56)'
-                  : '1px solid rgba(255,255,255,0.08)',
-                color: isSel ? '#fff1ec' : '#94a3b8',
+                  ? '1px solid var(--hig-tint-border)'
+                  : '1px solid var(--hig-separator)',
+                color: isSel ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                 borderRadius: 999,
                 padding: '3px 9px',
                 fontSize: 10,
@@ -544,10 +544,10 @@ export default function SuiMarketIntelTerminal({
               onClick={() => setMarketCategory(key)}
               style={{
                 flex: 1,
-                background: active ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255,255,255,0.03)',
+                background: active ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
                 border: active
-                  ? '1px solid rgba(251, 52, 1, 0.48)'
-                  : '1px solid rgba(255,255,255,0.08)',
+                  ? '1px solid var(--hig-tint-border)'
+                  : '1px solid var(--hig-separator)',
                 color: active ? '#ffddd1' : '#94a3b8',
                 borderRadius: 999,
                 padding: '5px 8px',
@@ -566,7 +566,7 @@ export default function SuiMarketIntelTerminal({
       <div
         style={{
           background: 'rgba(255,255,255,0.025)',
-          border: '1px solid rgba(255,255,255,0.08)',
+          border: '1px solid var(--hig-separator)',
           borderRadius: 14,
           padding: 10,
           display: 'flex',
@@ -592,16 +592,16 @@ export default function SuiMarketIntelTerminal({
                   justifyContent: 'space-between',
                   alignItems: 'center',
                   background: isSelected
-                    ? 'rgba(251, 52, 1, 0.14)'
+                    ? 'var(--hig-tint-soft)'
                     : 'rgba(5,6,10,0.55)',
                   border: isSelected
-                    ? '1px solid rgba(251, 52, 1, 0.48)'
+                    ? '1px solid var(--hig-tint-border)'
                     : '1px solid rgba(255,255,255,0.05)',
                   borderRadius: 10,
                   padding: '6px 9px',
                   cursor: 'pointer',
                   textAlign: 'left',
-                  color: '#f8fafc',
+                  color: 'var(--hig-label)',
                 }}
               >
                 <div>
@@ -611,7 +611,7 @@ export default function SuiMarketIntelTerminal({
                       • {p.dex}
                     </span>
                   </div>
-                  <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                  <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)' }}>
                     Vol {formatCompactUsd(p.volume24hUsd)} • TVL {formatCompactUsd(p.liquidityUsd)}
                   </div>
                 </div>
@@ -639,8 +639,8 @@ export default function SuiMarketIntelTerminal({
       {/* Selected Asset Quant TA Card (Sui DEX & BondingCurve tokens) */}
       <div
         style={{
-          background: 'rgba(255,255,255,0.03)',
-          border: '1px solid rgba(255,255,255,0.09)',
+          background: 'var(--hig-surface-secondary)',
+          border: '1px solid var(--hig-separator)',
           borderRadius: 14,
           padding: 12,
           display: 'flex',
@@ -650,7 +650,7 @@ export default function SuiMarketIntelTerminal({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc' }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-label)' }}>
               {selectedAsset.toUpperCase()} Quant TA
             </span>
             {ta?.signalBias && (
@@ -683,12 +683,12 @@ export default function SuiMarketIntelTerminal({
                 type="button"
                 onClick={() => setTimeframe(tf)}
                 style={{
-                  background: timeframe === tf ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
+                  background: timeframe === tf ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.04)',
                   border:
                     timeframe === tf
-                      ? '1px solid rgba(251, 52, 1, 0.56)'
-                      : '1px solid rgba(255,255,255,0.08)',
-                  color: timeframe === tf ? '#fff1ec' : '#94a3b8',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
+                  color: timeframe === tf ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                   borderRadius: 6,
                   padding: '2px 6px',
                   fontSize: 10,
@@ -716,9 +716,9 @@ export default function SuiMarketIntelTerminal({
                 }}
               >
                 <div style={{ color: '#64748b' }}>RSI(14)</div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', marginTop: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--hig-label)', marginTop: 1 }}>
                   {ta.rsi14 ?? '—'}{' '}
-                  <span style={{ fontSize: 9, color: '#94a3b8' }}>{ta.rsiZone}</span>
+                  <span style={{ fontSize: 9, color: 'var(--hig-label-tertiary)' }}>{ta.rsiZone}</span>
                 </div>
               </div>
               <div
@@ -750,7 +750,7 @@ export default function SuiMarketIntelTerminal({
                 }}
               >
                 <div style={{ color: '#64748b' }}>S1 / R1 Pivots</div>
-                <div style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1', marginTop: 1 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--hig-label-secondary)', marginTop: 1 }}>
                   {ta.pivots
                     ? `${formatCompactUsd(ta.pivots.support1)} / ${formatCompactUsd(ta.pivots.resistance1)}`
                     : '—'}
@@ -766,8 +766,8 @@ export default function SuiMarketIntelTerminal({
                   )
                 }
                 style={{
-                  background: 'linear-gradient(135deg, rgba(251, 52, 1, 0.22), rgba(179, 35, 0, 0.24))',
-                  border: '1px solid rgba(251, 52, 1, 0.46)',
+                  background: 'linear-gradient(135deg, var(--hig-tint-soft), rgba(179, 35, 0, 0.24))',
+                  border: '1px solid var(--hig-tint-border)',
                   color: '#fff1ec',
                   borderRadius: 9,
                   padding: '6px 10px',
@@ -786,8 +786,8 @@ export default function SuiMarketIntelTerminal({
       {/* Specialist AI Forecast & Market Research Service Agent Card */}
       <div
         style={{
-          background: 'linear-gradient(180deg, rgba(251, 52, 1, 0.09), rgba(33, 6, 0, 0.3))',
-          border: '1px solid rgba(251, 52, 1, 0.3)',
+          background: 'linear-gradient(180deg, var(--hig-tint-soft), rgba(33, 6, 0, 0.3))',
+          border: '1px solid var(--hig-tint-border)',
           borderRadius: 14,
           padding: 12,
           display: 'flex',
@@ -797,7 +797,7 @@ export default function SuiMarketIntelTerminal({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#f8fafc' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--hig-label)' }}>
               ✦ {selectedAsset.toUpperCase()} Forecast Agent
             </span>
             {forecastData?.directionalBias && (
@@ -831,12 +831,12 @@ export default function SuiMarketIntelTerminal({
                 onClick={() => setForecastHorizon(h)}
                 style={{
                   background:
-                    forecastHorizon === h ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
+                    forecastHorizon === h ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.04)',
                   border:
                     forecastHorizon === h
-                      ? '1px solid rgba(251, 52, 1, 0.56)'
-                      : '1px solid rgba(255,255,255,0.08)',
-                  color: forecastHorizon === h ? '#fff1ec' : '#94a3b8',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
+                  color: forecastHorizon === h ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                   borderRadius: 6,
                   padding: '2px 6px',
                   fontSize: 10,
@@ -852,9 +852,9 @@ export default function SuiMarketIntelTerminal({
               onClick={() => void fetchMarketForecast(selectedAsset, forecastHorizon)}
               title="Refresh Forecast"
               style={{
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.1)',
-                color: '#cbd5e1',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-label-secondary)',
                 borderRadius: 6,
                 padding: '2px 6px',
                 fontSize: 10,
@@ -874,7 +874,7 @@ export default function SuiMarketIntelTerminal({
               {(
                 [
                   ['BULL', forecastData.scenarios.bull, '#34d399', 'rgba(52,211,153,0.12)'],
-                  ['BASE', forecastData.scenarios.base, '#ff8d69', 'rgba(251, 52, 1, 0.12)'],
+                  ['BASE', forecastData.scenarios.base, '#ff8d69', 'var(--hig-tint-soft)'],
                   ['BEAR', forecastData.scenarios.bear, '#f87171', 'rgba(248,113,113,0.12)'],
                 ] as const
               ).map(([label, sc, color, bg]) => (
@@ -882,7 +882,7 @@ export default function SuiMarketIntelTerminal({
                   key={label}
                   style={{
                     background: bg,
-                    border: '1px solid rgba(255,255,255,0.07)',
+                    border: '1px solid var(--hig-separator)',
                     borderRadius: 9,
                     padding: '6px 7px',
                     fontSize: 10,
@@ -892,10 +892,10 @@ export default function SuiMarketIntelTerminal({
                     <strong>{label}</strong>
                     <span>{sc.probabilityPct}%</span>
                   </div>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
                     {formatCompactUsd(sc.targetLowUsd)}–{formatCompactUsd(sc.targetHighUsd)}
                   </div>
-                  <div style={{ fontSize: 9.5, color: '#cbd5e1' }}>
+                  <div style={{ fontSize: 9.5, color: 'var(--hig-label-secondary)' }}>
                     {sc.expectedReturnPct >= 0 ? '+' : ''}
                     {sc.expectedReturnPct}% est.
                   </div>
@@ -910,7 +910,7 @@ export default function SuiMarketIntelTerminal({
                 flexWrap: 'wrap',
                 gap: 6,
                 fontSize: 10,
-                color: '#cbd5e1',
+                color: 'var(--hig-label-secondary)',
                 background: 'rgba(5,6,10,0.5)',
                 borderRadius: 8,
                 padding: '5px 8px',
@@ -938,15 +938,15 @@ export default function SuiMarketIntelTerminal({
 
             {Array.isArray(forecastData.observedMarketSignals) &&
               forecastData.observedMarketSignals.length > 0 && (
-                <div style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.45 }}>
-                  <strong style={{ color: '#e2e8f0' }}>Market Observations:</strong>{' '}
+                <div style={{ fontSize: 10, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
+                  <strong style={{ color: 'var(--hig-label)' }}>Market Observations:</strong>{' '}
                   {forecastData.observedMarketSignals.slice(0, 2).join(' ')}
                 </div>
               )}
 
             {forecastData.catalysts?.[0] && (
-              <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.4 }}>
-                <strong style={{ color: '#cbd5e1' }}>Research Note:</strong> {forecastData.catalysts[0]}
+              <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', lineHeight: 1.4 }}>
+                <strong style={{ color: 'var(--hig-label-secondary)' }}>Research Note:</strong> {forecastData.catalysts[0]}
               </div>
             )}
 
@@ -964,7 +964,7 @@ export default function SuiMarketIntelTerminal({
                 }
                 style={{
                   background: 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.26))',
-                  border: '1px solid rgba(251, 52, 1, 0.55)',
+                  border: '1px solid var(--hig-tint-border)',
                   color: '#fff1ec',
                   borderRadius: 9,
                   padding: '6px 10px',
@@ -984,7 +984,7 @@ export default function SuiMarketIntelTerminal({
       <div
         style={{
           background: 'rgba(255,255,255,0.025)',
-          border: '1px solid rgba(255,255,255,0.08)',
+          border: '1px solid var(--hig-separator)',
           borderRadius: 14,
           padding: 10,
           display: 'flex',
@@ -993,7 +993,7 @@ export default function SuiMarketIntelTerminal({
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontSize: 11, fontWeight: 700, color: '#cbd5e1' }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--hig-label-secondary)' }}>
             LIVE {selectedAsset.toUpperCase()} TRADE TAPE
           </span>
           {flow && (
@@ -1036,14 +1036,14 @@ export default function SuiMarketIntelTerminal({
               >
                 {t.side}
               </span>
-              <span style={{ color: '#cbd5e1' }}>
+              <span style={{ color: 'var(--hig-label-secondary)' }}>
                 {Number(t.tokenAmount).toLocaleString('en-US', { maximumFractionDigits: 2 })}{' '}
                 {t.baseSymbol}
               </span>
               {t.isWhale && <span title="Whale Trade">🐋</span>}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontWeight: 600, color: '#f8fafc' }}>
+              <span style={{ fontWeight: 600, color: 'var(--hig-label)' }}>
                 {formatCompactUsd(t.volumeUsd)}
               </span>
               {t.suiscanTxUrl && (
@@ -1051,7 +1051,7 @@ export default function SuiMarketIntelTerminal({
                   href={t.suiscanTxUrl}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: '#ff8d69', textDecoration: 'none', fontSize: 10 }}
+                  style={{ color: 'var(--hig-tint)', textDecoration: 'none', fontSize: 10 }}
                 >
                   ↗
                 </a>

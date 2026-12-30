@@ -1337,7 +1337,7 @@ export async function clearUserRecordAgentFieldsInDb(params: {
 }
 
 const USER_RECORD_CACHE_TTL_MS = 15_000;
-const MAX_USER_RECORD_CACHE_KEYS = 256;
+const MAX_USER_RECORD_CACHE_KEYS = 10_000;
 const userRecordCache = new Map<string, { record: UserRecord | null; expiresAt: number }>();
 const userRecordInFlight = new Map<string, Promise<UserRecord | null>>();
 
@@ -1415,7 +1415,19 @@ export async function getUserRecordByAddressOrEmail(query?: string | null): Prom
       if (record?.iwallet_identity_id) storeKeys.add(record.iwallet_identity_id.toLowerCase());
       if (record?.iwallet_suins_name) storeKeys.add(record.iwallet_suins_name.toLowerCase());
       if (userRecordCache.size > MAX_USER_RECORD_CACHE_KEYS) {
-        userRecordCache.clear();
+        const now = Date.now();
+        for (const [k, entry] of userRecordCache) {
+          if (entry.expiresAt <= now) userRecordCache.delete(k);
+        }
+        if (userRecordCache.size > MAX_USER_RECORD_CACHE_KEYS) {
+          const excess = userRecordCache.size - MAX_USER_RECORD_CACHE_KEYS;
+          let removed = 0;
+          for (const k of userRecordCache.keys()) {
+            userRecordCache.delete(k);
+            removed += 1;
+            if (removed >= excess) break;
+          }
+        }
       }
       for (const k of storeKeys) {
         userRecordCache.set(k, { record, expiresAt });
@@ -1997,11 +2009,35 @@ export function phoneticSkeleton(word: string): string {
   let out = '';
   let prev = '';
   for (const ch of w) {
-    if (ch < 'a' || ch > 'z' || ch === prev) continue;
+    const isLetter = ch >= 'a' && ch <= 'z';
+    const isDigit = ch >= '0' && ch <= '9';
+    if (!isLetter && !isDigit) continue;
+    if (isLetter && ch === prev) continue;
     out += ch;
     prev = ch;
   }
   return out;
+}
+
+const WAKE_RECIPIENT_PREPOSITION_RE =
+  /^(?:to|for|from|into|onto|at|pay|paying|tip|tipping|wire|wiring)$/i;
+
+function isProtectedWakeEntityToken(rawToken: string): boolean {
+  const token = rawToken.trim();
+  if (!token) return false;
+  if (token.startsWith('@') || token.includes('@')) return true;
+  const stripped = token.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '');
+  if (/^0x[a-f0-9]+$/i.test(stripped)) return true;
+  if (/[a-z0-9]\.[a-z0-9]/i.test(token) || token.includes('://')) return true;
+  return false;
+}
+
+function isPrecededByWakeRecipientPrep(words: string[], idx: number): boolean {
+  if (idx <= 0) return false;
+  const prev = words[idx - 1] || '';
+  if (/[,.;:!?]$/.test(prev)) return false;
+  const prevClean = prev.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '');
+  return WAKE_RECIPIENT_PREPOSITION_RE.test(prevClean);
 }
 
 /** Detects whether a spoken/typed message addresses the agent by its call name or pronunciation. */
@@ -2015,28 +2051,56 @@ export function matchAgentWakeCall(
   const pron = pronunciation.trim() || call;
   if (!msg || !call) return { called: false, message: msg };
 
-  const msgLower = msg.toLowerCase();
+  const callLower = call.toLowerCase();
   const pronLower = pron.toLowerCase();
-  const pronSpaced = pronLower.replace(/[-_]/g, ' ');
-  const pronJoined = pronSpaced.replace(/ /g, '');
-  if (
-    msgLower.includes(call.toLowerCase()) ||
-    msgLower.includes(pronLower) ||
-    msgLower.includes(pronSpaced) ||
-    msgLower.includes(pronJoined)
-  ) {
-    return { called: true, message: msg };
+  const pronSpaced = pronLower.replace(/[-_]+/g, ' ').trim();
+  const pronTokens = pronSpaced.split(/\s+/).filter(Boolean);
+  const pronJoined = pronTokens.join('');
+
+  const words = msg.split(/\s+/);
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (isProtectedWakeEntityToken(w) || isPrecededByWakeRecipientPrep(words, i)) continue;
+    const pm = w.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+    const core = pm ? pm[2]!.toLowerCase() : '';
+    if (core && (core === callLower || (pronTokens.length === 1 && core === pronJoined))) {
+      return { called: true, message: msg };
+    }
+  }
+
+  if (pronTokens.length >= 2) {
+    for (let i = 0; i <= words.length - pronTokens.length; i++) {
+      if (isPrecededByWakeRecipientPrep(words, i)) continue;
+      let ok = true;
+      for (let j = 0; j < pronTokens.length; j++) {
+        const tok = words[i + j]!;
+        if (isProtectedWakeEntityToken(tok) || (j < pronTokens.length - 1 && /[.!?]$/.test(tok))) {
+          ok = false;
+          break;
+        }
+        const pm = tok.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+        if (!pm || pm[2]!.toLowerCase() !== pronTokens[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return { called: true, message: msg };
+    }
   }
 
   const t1 = phoneticSkeleton(call);
   const t2 = phoneticSkeleton(pron);
-  const words = msg.split(/\s+/);
-  const idx = words.findIndex((w) => {
-    const s = phoneticSkeleton(w);
+  const idx = words.findIndex((w, i) => {
+    if (isProtectedWakeEntityToken(w) || isPrecededByWakeRecipientPrep(words, i)) return false;
+    const pm = w.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+    if (!pm) return false;
+    const s = phoneticSkeleton(pm[2]!);
     return s.length >= 2 && (s === t1 || s === t2);
   });
   if (idx >= 0) {
-    words[idx] = call;
+    const pm = words[idx]!.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+    words[idx] = pm ? `${pm[1]}${call}${pm[3]}` : call;
     return { called: true, message: words.join(' ') };
   }
   return { called: false, message: msg };

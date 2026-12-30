@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { currentExecutionContext } from '../../auth/user-context.js';
+import { currentExecutionContext, getAuthPrincipalKey } from '../../auth/user-context.js';
+import { getIWalletVaultPortfolio } from '../../iwallet_zk.js';
+import { nearIntentsServiceSingleton } from '../../near-intents/near-intents.service.js';
 import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
 import { SolanaGuardService } from '../../solana/solana-guard.service.js';
 import {
@@ -11,9 +13,18 @@ import {
   resolveBoundSolanaOwnerForUser,
 } from '../../solana/solana-vault.service.js';
 import {
+  StellarVaultService,
+  resolveBoundStellarDeviceOwnerForUser,
+  resolveBoundStellarOwnerForUser,
+} from '../../stellar/stellar-vault.service.js';
+import {
   getSolanaCluster,
   getSolanaEnvironmentConfig,
   getSolanaUsdcMint,
+  getStellarNetwork,
+  getSuiNetwork,
+  isValidStellarAccountId,
+  isValidStellarContractId,
   normalizeSolanaCluster,
 } from '../../utils/constants.js';
 import {
@@ -1191,27 +1202,14 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
           ? normalizeSolanaCluster(args.cluster, getSolanaCluster())
           : getSolanaCluster();
         const owner = await resolveActiveUserSolanaOwnerAsync(cluster);
-        if (!owner || !isValidSolanaBase58Address(owner)) {
-          return asError(
-            'Solana ZK Vault not bound on this device',
-            'Open Settings -> Balances & Limits -> Solana once to activate your non-custodial Solana ZK Vault.'
-          );
-        }
-
-        const envCfg = getSolanaEnvironmentConfig(cluster);
-        if (!envCfg.vaultConfigured) {
-          return asError(
-            `Solana ${cluster} ZK Vault program is not configured`,
-            `Missing environment keys: ${envCfg.missingEnvKeys.join(', ')}`
-          );
-        }
 
         const ctx = currentExecutionContext();
+        const user = ctx?.user || null;
         const resolvedRecipient = await resolveCrossChainRecipient({
           rawRecipient: String(args.recipientAddress || '').trim(),
           chain: 'solana',
           network: cluster,
-          user: ctx?.user || null,
+          user,
         });
         if (resolvedRecipient.status !== 'resolved' && resolvedRecipient.status !== 'raw_address') {
           return asError(
@@ -1226,9 +1224,137 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
           resolvedRecipient.status === 'resolved' ? resolvedRecipient.domain : null;
         const shortRecipient = resolvedRecipient.displayLabel;
 
+        const rawAsset = String(args.asset || 'SOL').trim();
+        const upperAsset = rawAsset.toUpperCase();
+        const amountUi = Number(args.amount);
+        if (!Number.isFinite(amountUi) || amountUi <= 0) {
+          return asError('Invalid transfer amount', 'Amount must be greater than zero.');
+        }
+
+        const isNativeSol = upperAsset === 'SOL' || upperAsset === 'SOLANA';
+        const isMainnetAutoBridgeEligible =
+          cluster === 'mainnet-beta' &&
+          getSuiNetwork() === 'mainnet' &&
+          (isNativeSol || upperAsset === 'USDC') &&
+          Boolean(user);
+
+        const tryDirectAutoBridgeToSolana = async (complement?: {
+          existingSolanaVaultBalance: number;
+          solanaVaultOwnerAddress: string;
+          solanaVaultPda: string;
+          solanaTreasuryPda: string;
+          solanaMintAddress?: string | null;
+          solanaTokenProgramId?: string | null;
+          solanaDecimals: number;
+          solanaExplorerVaultUrl?: string | null;
+        }) => {
+          if (!isMainnetAutoBridgeEligible || !user) return null;
+          const suiPortfolio = await getIWalletVaultPortfolio().catch(() => null);
+          const suiVaultId = suiPortfolio?.identityId || ctx?.vaultId || user.agentId || '';
+
+          // Also resolve user's Stellar AI Vault as a cross-vault funding fallback if Sui lacks funds
+          let stellarFallback: {
+            stellarDeviceG: string;
+            stellarVaultOwnerAddress: string;
+            stellarVaultContractId?: string | null;
+            stellarVaultExists: boolean;
+            stellarVaultXlmBalance: number;
+            stellarVaultUsdcBalance: number;
+          } | null = null;
+          if (getStellarNetwork() === 'mainnet') {
+            const keys = [user.gmail, user.address, user.agentId, user.sub, ctx?.vaultId, suiVaultId];
+            let deviceG = resolveBoundStellarDeviceOwnerForUser(keys);
+            let stellarOwner = resolveBoundStellarOwnerForUser(keys) || deviceG;
+            if (!deviceG || !stellarOwner) {
+              const d1 = await lookupCrossChainBindingForUser({
+                chain: 'stellar',
+                network: 'mainnet',
+                keys,
+              }).catch(() => null);
+              if (d1?.owner_address) {
+                if (!stellarOwner) stellarOwner = d1.owner_address;
+                if (!deviceG && isValidStellarAccountId(d1.owner_address)) {
+                  deviceG = d1.owner_address;
+                }
+              }
+            }
+            if (
+              deviceG &&
+              isValidStellarAccountId(deviceG) &&
+              stellarOwner &&
+              (isValidStellarAccountId(stellarOwner) || isValidStellarContractId(stellarOwner))
+            ) {
+              const stSnap = await new StellarVaultService(getSolanaServices().coingecko)
+                .getVaultByOwner(stellarOwner, 'mainnet')
+                .catch(() => null);
+              if (stSnap && stSnap.programConfigured && !stSnap.rpcWarning) {
+                const xlmRow = stSnap.tokens?.find((t) => t.symbol.toUpperCase() === 'XLM');
+                const usdcRow = stSnap.tokens?.find((t) => t.symbol.toUpperCase() === 'USDC');
+                stellarFallback = {
+                  stellarDeviceG: deviceG,
+                  stellarVaultOwnerAddress: stellarOwner,
+                  stellarVaultContractId: stSnap.vaultContractId || null,
+                  stellarVaultExists: Boolean(stSnap.exists && stSnap.vault),
+                  stellarVaultXlmBalance: Number(xlmRow?.vaultAmount ?? xlmRow?.amount ?? 0),
+                  stellarVaultUsdcBalance: Number(usdcRow?.vaultAmount ?? usdcRow?.amount ?? 0),
+                };
+              }
+            }
+          }
+
+          const hasValidSuiVault = /^0x[0-9a-fA-F]{16,64}$/.test(suiVaultId);
+          if (!hasValidSuiVault && !stellarFallback) return null;
+
+          const plan = await nearIntentsServiceSingleton.planSolanaAutoBridgeFromSui({
+            user,
+            principalKey: getAuthPrincipalKey(user),
+            suiVaultId,
+            suiUsdcBalance: Number(suiPortfolio?.usdc?.balanceHuman ?? 0),
+            suiNativeBalance: Number(suiPortfolio?.sui?.totalAvailableSui ?? 0),
+            symbol: isNativeSol ? 'SOL' : 'USDC',
+            transferAmountUi: amountUi,
+            ...(complement ? complement : {}),
+            stellarFallback,
+            finalRecipientAddress: recipient,
+            finalRecipientHandle: recipientHandle,
+            finalRecipientDomain: recipientDomain,
+            finalRecipientDisplay: shortRecipient,
+          });
+          if (plan.kind === 'near_intents_auto_bridge') {
+            return asText({
+              status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
+              executed: false,
+              pendingNearIntentsSwap: plan.pendingNearIntentsSwap,
+              guidedReply: plan.guidedReply,
+            });
+          }
+          return null;
+        };
+
+        const envCfg = getSolanaEnvironmentConfig(cluster);
+        if (!owner || !isValidSolanaBase58Address(owner)) {
+          const bridged = await tryDirectAutoBridgeToSolana();
+          if (bridged) return bridged;
+          return asError(
+            'Solana ZK Vault not bound on this device',
+            'Open Settings -> Balances & Limits -> Solana once to activate your non-custodial Solana ZK Vault.'
+          );
+        }
+
+        if (!envCfg.vaultConfigured) {
+          const bridged = await tryDirectAutoBridgeToSolana();
+          if (bridged) return bridged;
+          return asError(
+            `Solana ${cluster} ZK Vault program is not configured`,
+            `Missing environment keys: ${envCfg.missingEnvKeys.join(', ')}`
+          );
+        }
+
         const { vault } = getSolanaServices();
-        const snap = await vault.getVaultByOwner(owner, cluster);
+        const snap = await vault.getVaultByOwner(owner, cluster, { requireFreshChain: true });
         if (!snap.exists || !snap.vault || !snap.vaultPda || !snap.treasuryPda) {
+          const bridged = await tryDirectAutoBridgeToSolana();
+          if (bridged) return bridged;
           return asError(
             'Solana ZK Vault not deployed yet',
             'Open Settings -> Balances & Limits -> Solana to activate your 0-gas Solana ZK Vault first.'
@@ -1241,14 +1367,6 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
           );
         }
 
-        const rawAsset = String(args.asset || 'SOL').trim();
-        const upperAsset = rawAsset.toUpperCase();
-        const amountUi = Number(args.amount);
-        if (!Number.isFinite(amountUi) || amountUi <= 0) {
-          return asError('Invalid transfer amount', 'Amount must be greater than zero.');
-        }
-
-        const isNativeSol = upperAsset === 'SOL' || upperAsset === 'SOLANA';
         let mintAddress: string | null = null;
         let tokenProgramId: string | null = null;
         let symbol = 'SOL';
@@ -1256,6 +1374,23 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
 
         if (isNativeSol) {
           if (snap.vault.treasuryBalanceSol < amountUi) {
+            const canComplement =
+              snap.vault.treasuryBalanceSol > 1e-6 &&
+              amountUi <= snap.vault.maxTxSol &&
+              amountUi <= snap.vault.remainingDailySol;
+            const bridged = await tryDirectAutoBridgeToSolana(
+              canComplement
+                ? {
+                    existingSolanaVaultBalance: snap.vault.treasuryBalanceSol,
+                    solanaVaultOwnerAddress: owner,
+                    solanaVaultPda: snap.vaultPda,
+                    solanaTreasuryPda: snap.treasuryPda,
+                    solanaDecimals: 9,
+                    solanaExplorerVaultUrl: snap.vault?.explorerVaultUrl || null,
+                  }
+                : undefined
+            );
+            if (bridged) return bridged;
             return asError(
               'Insufficient SOL balance in Solana ZK Vault',
               `Vault holds ${snap.vault.treasuryBalanceSol.toFixed(4)} SOL, which is less than ${amountUi} SOL.`
@@ -1298,6 +1433,30 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
           decimals = tokenRow?.decimals ?? (upperAsset === 'USDC' ? 6 : 6);
 
           if (!tokenRow || tokenRow.amount < amountUi) {
+            const splPol = tokenRow?.splPolicy;
+            const canComplementSpl = Boolean(
+              tokenRow &&
+                tokenRow.amount > 1e-6 &&
+                splPol?.exists &&
+                !splPol.paused &&
+                amountUi <= splPol.maxTx &&
+                amountUi <= splPol.remainingDaily
+            );
+            const bridged = await tryDirectAutoBridgeToSolana(
+              canComplementSpl && tokenRow
+                ? {
+                    existingSolanaVaultBalance: tokenRow.amount,
+                    solanaVaultOwnerAddress: owner,
+                    solanaVaultPda: snap.vaultPda,
+                    solanaTreasuryPda: snap.treasuryPda,
+                    solanaMintAddress: mintAddress,
+                    solanaTokenProgramId: tokenProgramId,
+                    solanaDecimals: decimals,
+                    solanaExplorerVaultUrl: snap.vault?.explorerVaultUrl || null,
+                  }
+                : undefined
+            );
+            if (bridged) return bridged;
             return asError(
               `Insufficient ${symbol} balance in Solana ZK Vault`,
               `Vault holds ${tokenRow ? tokenRow.formattedBalance : `0 ${symbol}`}, which is less than ${amountUi} ${symbol}.`

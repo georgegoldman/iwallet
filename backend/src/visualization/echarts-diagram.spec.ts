@@ -995,7 +995,59 @@ test('autoSynthesizeVisualizationsFromSteps autonomously creates comprehensive m
     ['24H CHANGE %', 'FACTOR RADAR', 'LIQUIDITY ($M)']
   );
 
-  // 7. Restraint: zero duplicates when an explicit chart already exists, and zero spam on simple sends
+  // 7. get_funding_rates populates real annualized APR, 8h bps, and Open Interest bars from PerpMarketRate fields
+  const perpsFundingCharts = autoSynthesizeVisualizationsFromSteps(
+    [
+      {
+        tool: 'get_funding_rates',
+        args: { symbol: 'ETH-PERP', chain: 'all' },
+        result: JSON.stringify({
+          network: 'mainnet',
+          chain: 'all',
+          rates: [
+            {
+              protocol: 'bluefin_perps',
+              protocolLabel: 'Bluefin Perps (Sui)',
+              chain: 'sui',
+              symbol: 'ETH-PERP',
+              markPriceUsd: 1540.3,
+              fundingRate8hPct: 0.008,
+              annualizedFundingPct: 8.76,
+              openInterestUsd: 1_040_660_980,
+            },
+            {
+              protocol: 'jupiter_perps',
+              protocolLabel: 'Jupiter Perps (Solana)',
+              chain: 'solana',
+              symbol: 'ETH-PERP',
+              markPriceUsd: 1540.3,
+              fundingRate8hPct: 0.008,
+              annualizedFundingPct: 8.76,
+              openInterestUsd: 1_040_660_980,
+            },
+          ],
+        }),
+      },
+    ],
+    [],
+    'Show live perps funding, risk analysis, and liquidation levels for ETH-PERP on sui.'
+  );
+  assert.equal(perpsFundingCharts.length, 1);
+  assert.equal(perpsFundingCharts[0]!.source, 'Multi-Chain Perps Router');
+  const primarySeriesData = (perpsFundingCharts[0]!.echartsOption?.series?.[0]?.data || []) as any[];
+  const numericValues = primarySeriesData.map((d) =>
+    typeof d === 'number' ? d : Number(d?.value ?? 0)
+  );
+  assert.ok(
+    numericValues.length === 2 && numericValues.every((v) => Math.abs(v - 8.76) < 0.01),
+    `Expected non-zero 8.76% annualized funding bars, got: ${JSON.stringify(numericValues)}`
+  );
+  assert.deepEqual(
+    (perpsFundingCharts[0]!.alternateViews || []).map((v) => v.label),
+    ['ANNUALIZED APR', '8H RATE (BPS)', 'OPEN INTEREST']
+  );
+
+  // 8. Restraint: zero duplicates when an explicit chart already exists, and zero spam on simple sends
   assert.equal(
     autoSynthesizeVisualizationsFromSteps(
       [{ tool: 'analyze_sui_market', args: {}, result: JSON.stringify({ asset: 'SUI', technicalAnalysis: { rsi14: 55 } }) }],

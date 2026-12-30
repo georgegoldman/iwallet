@@ -51,7 +51,10 @@ export interface EncryptedStellarBackupFile {
 }
 
 const deviceOwnerCache = new Map<string, DeviceStellarOwner>();
+const inFlightDeviceOwnerPromises = new Map<string, Promise<DeviceStellarOwner>>();
 const zkIdentityCache = new Map<string, LocalStellarZkIdentity>();
+const inFlightZkIdentityPromises = new Map<string, Promise<LocalStellarZkIdentity>>();
+let inFlightDeviceAesKeyPromise: Promise<CryptoKey> | null = null;
 
 let poseidonPromise: Promise<any> | null = null;
 async function loadPoseidon() {
@@ -144,16 +147,71 @@ function idbPut(db: IDBDatabase, store: string, key: string, value: unknown): Pr
   });
 }
 
+/** Atomic insert-if-absent via IDBObjectStore.add(); returns false on ConstraintError without overwriting. */
+function idbAddIfAbsent(
+  db: IDBDatabase,
+  store: string,
+  key: string,
+  value: unknown
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    const req = tx.objectStore(store).add(value, key);
+    let inserted = true;
+    req.onerror = (ev) => {
+      if (req.error?.name === 'ConstraintError') {
+        inserted = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    tx.oncomplete = () => resolve(inserted);
+    tx.onabort = () => {
+      if (!inserted) resolve(false);
+      else reject(tx.error || new Error('IndexedDB transaction aborted'));
+    };
+    tx.onerror = () => {
+      if (!inserted) resolve(false);
+      else reject(tx.error || new Error('IndexedDB add failed'));
+    };
+  });
+}
+
+function idbGetAllKeys(db: IDBDatabase, store: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).getAllKeys();
+    req.onsuccess = () =>
+      resolve(
+        Array.isArray(req.result) ? req.result.map((k) => String(k)) : []
+      );
+    req.onerror = () => reject(req.error);
+  });
+}
+
 async function getOrCreateStellarDeviceKey(db: IDBDatabase): Promise<CryptoKey> {
   const existing = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
   if (existing) return existing;
-  const key = await window.crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 },
-    false, // non-extractable origin-bound WebCrypto key
-    ['encrypt', 'decrypt']
-  );
-  await idbPut(db, STORE_KEYS, DEVICE_KEY_ID, key);
-  return key;
+  if (!inFlightDeviceAesKeyPromise) {
+    inFlightDeviceAesKeyPromise = (async () => {
+      const recheck = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+      if (recheck) return recheck;
+      const generated = await window.crypto.subtle.generateKey(
+        { name: 'AES-GCM', length: 256 },
+        false, // non-extractable origin-bound WebCrypto key
+        ['encrypt', 'decrypt']
+      );
+      const inserted = await idbAddIfAbsent(db, STORE_KEYS, DEVICE_KEY_ID, generated);
+      if (!inserted) {
+        const winner = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+        if (winner) return winner;
+      }
+      return generated;
+    })().finally(() => {
+      inFlightDeviceAesKeyPromise = null;
+    });
+  }
+  return inFlightDeviceAesKeyPromise;
 }
 
 interface EncryptedEnvelope {
@@ -162,7 +220,11 @@ interface EncryptedEnvelope {
   updatedAt: string;
 }
 
-async function saveEncryptedSecret<T>(slotKey: string, value: T): Promise<void> {
+async function saveEncryptedSecret<T>(
+  slotKey: string,
+  value: T,
+  opts?: { overwrite?: boolean }
+): Promise<boolean> {
   const db = await openStellarVaultDb();
   try {
     const key = await getOrCreateStellarDeviceKey(db);
@@ -178,7 +240,11 @@ async function saveEncryptedSecret<T>(slotKey: string, value: T): Promise<void> 
       ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
       updatedAt: new Date().toISOString(),
     };
+    if (opts?.overwrite === false) {
+      return await idbAddIfAbsent(db, STORE_SECRETS, slotKey, envelope);
+    }
     await idbPut(db, STORE_SECRETS, slotKey, envelope);
+    return true;
   } finally {
     db.close();
   }
@@ -218,64 +284,206 @@ export async function getOrCreateDeviceStellarOwnerAsync(
   const cached = deviceOwnerCache.get(cleanKey);
   if (cached) return cached;
 
-  const idbSlot = `owner:${cleanKey}`;
-  const legacyKey = `${LEGACY_LOCAL_STELLAR_OWNER_PREFIX}${cleanKey}`;
+  const existingInFlight = inFlightDeviceOwnerPromises.get(cleanKey);
+  if (existingInFlight) return existingInFlight;
 
-  // 1. Load from encrypted WebCrypto IndexedDB vault
-  const fromIdb = await loadEncryptedSecret<{ ownerAddress?: string; secretKey?: string }>(
-    idbSlot
-  );
-  if (fromIdb?.secretKey && /^S[A-Z2-7]{55}$/.test(fromIdb.secretKey)) {
-    const kp = Keypair.fromSecret(fromIdb.secretKey);
+  const run = (async (): Promise<DeviceStellarOwner> => {
+    const idbSlot = `owner:${cleanKey}`;
+    const legacyKey = `${LEGACY_LOCAL_STELLAR_OWNER_PREFIX}${cleanKey}`;
+
+    // 1. Load from encrypted WebCrypto IndexedDB vault
+    const fromIdb = await loadEncryptedSecret<{ ownerAddress?: string; secretKey?: string }>(
+      idbSlot
+    );
+    if (fromIdb?.secretKey && /^S[A-Z2-7]{55}$/.test(fromIdb.secretKey)) {
+      const kp = Keypair.fromSecret(fromIdb.secretKey);
+      const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
+      deviceOwnerCache.set(cleanKey, owner);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(legacyKey);
+        } catch {
+          // ignore
+        }
+      }
+      return owner;
+    }
+
+    // 2. Seamless one-time migration from legacy plaintext localStorage -> encrypted IndexedDB
+    if (typeof window !== 'undefined') {
+      const existingRaw = window.localStorage.getItem(legacyKey);
+      if (existingRaw) {
+        try {
+          const parsed = JSON.parse(existingRaw) as { secretKey?: string; createdAt?: string };
+          if (parsed?.secretKey && /^S[A-Z2-7]{55}$/.test(parsed.secretKey)) {
+            const kp = Keypair.fromSecret(parsed.secretKey);
+            const payload = {
+              ownerAddress: kp.publicKey(),
+              secretKey: kp.secret(),
+              createdAt: parsed.createdAt || new Date().toISOString(),
+            };
+            const inserted = await saveEncryptedSecret(idbSlot, payload, { overwrite: false }).catch(
+              () => false
+            );
+            window.localStorage.removeItem(legacyKey);
+            if (!inserted) {
+              const winner = await loadEncryptedSecret<{ secretKey?: string }>(idbSlot);
+              if (winner?.secretKey && /^S[A-Z2-7]{55}$/.test(winner.secretKey)) {
+                const winKp = Keypair.fromSecret(winner.secretKey);
+                const winOwner: DeviceStellarOwner = {
+                  ownerAddress: winKp.publicKey(),
+                  keypair: winKp,
+                };
+                deviceOwnerCache.set(cleanKey, winOwner);
+                return winOwner;
+              }
+            }
+            const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
+            deviceOwnerCache.set(cleanKey, owner);
+            return owner;
+          }
+        } catch {
+          // regenerate cleanly below
+        }
+      }
+    }
+
+    // 3. Generate fresh Ed25519 keypair and atomically insert-if-absent into IndexedDB
+    //    (prevents React StrictMode double-mount or cross-tab races from overwriting an existing key!)
+    const kp = Keypair.random();
+    const inserted = await saveEncryptedSecret(
+      idbSlot,
+      {
+        ownerAddress: kp.publicKey(),
+        secretKey: kp.secret(),
+        createdAt: new Date().toISOString(),
+      },
+      { overwrite: false }
+    ).catch(() => false);
+
+    if (!inserted) {
+      const winner = await loadEncryptedSecret<{ secretKey?: string }>(idbSlot);
+      if (winner?.secretKey && /^S[A-Z2-7]{55}$/.test(winner.secretKey)) {
+        const winKp = Keypair.fromSecret(winner.secretKey);
+        const winOwner: DeviceStellarOwner = { ownerAddress: winKp.publicKey(), keypair: winKp };
+        deviceOwnerCache.set(cleanKey, winOwner);
+        return winOwner;
+      }
+    }
+
     const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
     deviceOwnerCache.set(cleanKey, owner);
-    // Clean up any stale legacy plaintext copy if still present
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.removeItem(legacyKey);
-      } catch {
-        // ignore
-      }
-    }
     return owner;
+  })().finally(() => {
+    inFlightDeviceOwnerPromises.delete(cleanKey);
+  });
+
+  inFlightDeviceOwnerPromises.set(cleanKey, run);
+  return run;
+}
+
+/**
+ * Searches all locally stored Stellar device keys on this browser origin (in-memory cache,
+ * every `owner:*` slot in encrypted WebCrypto IndexedDB, and legacy `localStorage` slots)
+ * for an Ed25519 keypair matching `expectedOwnerAddress`. If found under another slot key
+ * (e.g. from before userKey normalization), aliases it under `aliasUserKey` automatically.
+ */
+export async function findDeviceStellarOwnerByAddress(
+  expectedOwnerAddress: string,
+  aliasUserKey?: string | null
+): Promise<DeviceStellarOwner | null> {
+  const target = String(expectedOwnerAddress || '').trim();
+  if (!/^G[A-Z2-7]{55}$/.test(target)) return null;
+  const cleanAlias = aliasUserKey ? aliasUserKey.trim().toLowerCase() : '';
+
+  for (const cached of deviceOwnerCache.values()) {
+    if (cached.ownerAddress === target) {
+      if (cleanAlias) deviceOwnerCache.set(cleanAlias, cached);
+      return cached;
+    }
   }
 
-  // 2. Seamless one-time migration from legacy plaintext localStorage -> encrypted IndexedDB
-  if (typeof window !== 'undefined') {
-    const existingRaw = window.localStorage.getItem(legacyKey);
-    if (existingRaw) {
+  if (typeof window === 'undefined') return null;
+
+  // 1. Scan all encrypted `owner:*` slots in WebCrypto IndexedDB
+  const db = await openStellarVaultDb().catch(() => null);
+  if (db) {
+    try {
+      const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+      if (key) {
+        const allKeys = await idbGetAllKeys(db, STORE_SECRETS).catch(() => []);
+        for (const slot of allKeys) {
+          if (!slot.startsWith('owner:')) continue;
+          const env = await idbGet<EncryptedEnvelope>(db, STORE_SECRETS, slot).catch(() => undefined);
+          if (!env?.ciphertextHex || !env?.ivHex) continue;
+          try {
+            const plainBuf = await window.crypto.subtle.decrypt(
+              { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(env.ivHex)) },
+              key,
+              toArrayBuffer(hexToBytes(env.ciphertextHex))
+            );
+            const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as {
+              ownerAddress?: string;
+              secretKey?: string;
+            };
+            if (parsed?.secretKey && /^S[A-Z2-7]{55}$/.test(parsed.secretKey)) {
+              const kp = Keypair.fromSecret(parsed.secretKey);
+              if (kp.publicKey() === target) {
+                const recovered: DeviceStellarOwner = { ownerAddress: target, keypair: kp };
+                if (cleanAlias) {
+                  deviceOwnerCache.set(cleanAlias, recovered);
+                  await saveEncryptedSecret(`owner:${cleanAlias}`, {
+                    ownerAddress: target,
+                    secretKey: kp.secret(),
+                    createdAt: new Date().toISOString(),
+                  }).catch(() => {});
+                }
+                return recovered;
+              }
+            }
+          } catch {
+            // Skip unreadable slot
+          }
+        }
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  // 2. Scan any legacy localStorage Stellar owner slots and migrate if matched
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const storageKey = window.localStorage.key(i);
+      if (!storageKey || !storageKey.startsWith(LEGACY_LOCAL_STELLAR_OWNER_PREFIX)) continue;
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) continue;
       try {
-        const parsed = JSON.parse(existingRaw) as { secretKey?: string; createdAt?: string };
+        const parsed = JSON.parse(raw) as { secretKey?: string; createdAt?: string };
         if (parsed?.secretKey && /^S[A-Z2-7]{55}$/.test(parsed.secretKey)) {
           const kp = Keypair.fromSecret(parsed.secretKey);
-          const payload = {
-            ownerAddress: kp.publicKey(),
-            secretKey: kp.secret(),
-            createdAt: parsed.createdAt || new Date().toISOString(),
-          };
-          await saveEncryptedSecret(idbSlot, payload).catch(() => {});
-          window.localStorage.removeItem(legacyKey);
-          const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
-          deviceOwnerCache.set(cleanKey, owner);
-          return owner;
+          if (kp.publicKey() === target) {
+            const recovered: DeviceStellarOwner = { ownerAddress: target, keypair: kp };
+            const targetSlot = cleanAlias || storageKey.slice(LEGACY_LOCAL_STELLAR_OWNER_PREFIX.length);
+            await saveEncryptedSecret(`owner:${targetSlot}`, {
+              ownerAddress: target,
+              secretKey: kp.secret(),
+              createdAt: parsed.createdAt || new Date().toISOString(),
+            }).catch(() => {});
+            window.localStorage.removeItem(storageKey);
+            if (cleanAlias) deviceOwnerCache.set(cleanAlias, recovered);
+            return recovered;
+          }
         }
       } catch {
-        // regenerate cleanly below
+        // ignore malformed legacy entry
       }
     }
+  } catch {
+    // ignore localStorage access failure
   }
 
-  // 3. Generate fresh Ed25519 keypair and encrypt into IndexedDB (never write plaintext to localStorage)
-  const kp = Keypair.random();
-  await saveEncryptedSecret(idbSlot, {
-    ownerAddress: kp.publicKey(),
-    secretKey: kp.secret(),
-    createdAt: new Date().toISOString(),
-  }).catch(() => {});
-
-  const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
-  deviceOwnerCache.set(cleanKey, owner);
-  return owner;
+  return null;
 }
 
 /**
@@ -289,11 +497,15 @@ export function getOrCreateDeviceStellarOwner(userKey: string): DeviceStellarOwn
   const kp = Keypair.random();
   const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
   deviceOwnerCache.set(cleanKey, owner);
-  void saveEncryptedSecret(`owner:${cleanKey}`, {
-    ownerAddress: kp.publicKey(),
-    secretKey: kp.secret(),
-    createdAt: new Date().toISOString(),
-  }).catch(() => {});
+  void saveEncryptedSecret(
+    `owner:${cleanKey}`,
+    {
+      ownerAddress: kp.publicKey(),
+      secretKey: kp.secret(),
+      createdAt: new Date().toISOString(),
+    },
+    { overwrite: false }
+  ).catch(() => {});
   return owner;
 }
 
@@ -345,64 +557,84 @@ export async function getOrCreateLocalStellarZkIdentity(
   const cached = zkIdentityCache.get(ownerAddress);
   if (cached) return cached;
 
-  const idbSlot = `zk:${ownerAddress}`;
-  const legacyKey = `${LEGACY_LOCAL_STELLAR_KEY_PREFIX}${ownerAddress}`;
+  const existingInFlight = inFlightZkIdentityPromises.get(ownerAddress);
+  if (existingInFlight) return existingInFlight;
 
-  // 1. Load from encrypted WebCrypto IndexedDB vault
-  const fromIdb = await loadEncryptedSecret<LocalStellarZkIdentity>(idbSlot);
-  if (fromIdb?.wStellar && fromIdb?.identityHashHex) {
-    zkIdentityCache.set(ownerAddress, fromIdb);
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.removeItem(legacyKey);
-      } catch {
-        // ignore
-      }
-    }
-    return fromIdb;
-  }
+  const run = (async (): Promise<LocalStellarZkIdentity> => {
+    const idbSlot = `zk:${ownerAddress}`;
+    const legacyKey = `${LEGACY_LOCAL_STELLAR_KEY_PREFIX}${ownerAddress}`;
 
-  // 2. Transparent one-time migration from legacy plaintext localStorage -> encrypted IndexedDB
-  if (typeof window !== 'undefined') {
-    const existingRaw = window.localStorage.getItem(legacyKey);
-    if (existingRaw) {
-      try {
-        const parsed = JSON.parse(existingRaw) as LocalStellarZkIdentity;
-        if (parsed?.wStellar && parsed?.identityHashHex) {
-          await saveEncryptedSecret(idbSlot, parsed).catch(() => {});
+    // 1. Load from encrypted WebCrypto IndexedDB vault
+    const fromIdb = await loadEncryptedSecret<LocalStellarZkIdentity>(idbSlot);
+    if (fromIdb?.wStellar && fromIdb?.identityHashHex) {
+      zkIdentityCache.set(ownerAddress, fromIdb);
+      if (typeof window !== 'undefined') {
+        try {
           window.localStorage.removeItem(legacyKey);
-          zkIdentityCache.set(ownerAddress, parsed);
-          return parsed;
+        } catch {
+          // ignore
         }
-      } catch {
-        // regenerate below
+      }
+      return fromIdb;
+    }
+
+    // 2. Transparent one-time migration from legacy plaintext localStorage -> encrypted IndexedDB
+    if (typeof window !== 'undefined') {
+      const existingRaw = window.localStorage.getItem(legacyKey);
+      if (existingRaw) {
+        try {
+          const parsed = JSON.parse(existingRaw) as LocalStellarZkIdentity;
+          if (parsed?.wStellar && parsed?.identityHashHex) {
+            await saveEncryptedSecret(idbSlot, parsed, { overwrite: false }).catch(() => false);
+            window.localStorage.removeItem(legacyKey);
+            const winner = (await loadEncryptedSecret<LocalStellarZkIdentity>(idbSlot)) || parsed;
+            zkIdentityCache.set(ownerAddress, winner);
+            return winner;
+          }
+        } catch {
+          // regenerate below
+        }
       }
     }
-  }
 
-  // 3. Fresh CSPRNG Poseidon witness encrypted into IndexedDB
-  const poseidon = await loadPoseidon();
-  const randomBytes = new Uint8Array(31);
-  crypto.getRandomValues(randomBytes);
-  const masterSecret = bytesToBigIntBE(randomBytes) % BN254_R;
-  const wStellar = poseidon.F.toObject(
-    poseidon([masterSecret, NEXT_PUBLIC_STELLAR_CHAIN_DOMAIN])
-  ) as bigint;
-  const identityHashField = poseidon.F.toObject(poseidon([wStellar])) as bigint;
-  const identityHashBe = fieldDecToBe32(identityHashField.toString());
+    // 3. Fresh CSPRNG Poseidon witness atomically inserted-if-absent into IndexedDB
+    const poseidon = await loadPoseidon();
+    const randomBytes = new Uint8Array(31);
+    crypto.getRandomValues(randomBytes);
+    const masterSecret = bytesToBigIntBE(randomBytes) % BN254_R;
+    const wStellar = poseidon.F.toObject(
+      poseidon([masterSecret, NEXT_PUBLIC_STELLAR_CHAIN_DOMAIN])
+    ) as bigint;
+    const identityHashField = poseidon.F.toObject(poseidon([wStellar])) as bigint;
+    const identityHashBe = fieldDecToBe32(identityHashField.toString());
 
-  const record: LocalStellarZkIdentity = {
-    ownerAddress,
-    masterSecret: masterSecret.toString(),
-    wStellar: wStellar.toString(),
-    identityHashDec: identityHashField.toString(),
-    identityHashHex: '0x' + bytesToHex(identityHashBe),
-    createdAt: new Date().toISOString(),
-  };
+    const record: LocalStellarZkIdentity = {
+      ownerAddress,
+      masterSecret: masterSecret.toString(),
+      wStellar: wStellar.toString(),
+      identityHashDec: identityHashField.toString(),
+      identityHashHex: '0x' + bytesToHex(identityHashBe),
+      createdAt: new Date().toISOString(),
+    };
 
-  await saveEncryptedSecret(idbSlot, record).catch(() => {});
-  zkIdentityCache.set(ownerAddress, record);
-  return record;
+    const inserted = await saveEncryptedSecret(idbSlot, record, { overwrite: false }).catch(
+      () => false
+    );
+    if (!inserted) {
+      const winner = await loadEncryptedSecret<LocalStellarZkIdentity>(idbSlot);
+      if (winner?.wStellar && winner?.identityHashHex) {
+        zkIdentityCache.set(ownerAddress, winner);
+        return winner;
+      }
+    }
+    zkIdentityCache.set(ownerAddress, record);
+    return record;
+  })().finally(() => {
+    inFlightZkIdentityPromises.delete(ownerAddress);
+  });
+
+  inFlightZkIdentityPromises.set(ownerAddress, run);
+  return run;
 }
 
 async function deriveStellarBackupKey(

@@ -73,6 +73,7 @@ export interface ConversationSidebarProps {
   onToggleNightMode?: () => void;
   onToggleChatWallpaper?: () => void;
   onToggleLiveWire?: () => void;
+  onOpenTransactionHistory?: () => void;
   onOpenBeneficiaries?: () => void;
   onReportBug?: () => void;
   onBackFromSettings?: () => void;
@@ -283,6 +284,7 @@ export default function ConversationSidebar({
   onToggleNightMode,
   onToggleChatWallpaper,
   onToggleLiveWire,
+  onOpenTransactionHistory,
   onOpenBeneficiaries,
   onReportBug,
   onBackFromSettings,
@@ -2800,13 +2802,15 @@ export default function ConversationSidebar({
 
             <div style={{ height: 1, background: theme.tgHeaderBorder, margin: '4px 8px' }} />
 
-            {/* Beneficiary (replaces Contacts) */}
+            {/* Transaction History (replaces Beneficiary in sidebar menu) */}
             <button
               type="button"
               role="menuitem"
               onClick={() => {
                 setHamburgerOpen(false);
-                if (onOpenBeneficiaries) {
+                if (onOpenTransactionHistory) {
+                  onOpenTransactionHistory();
+                } else if (onOpenBeneficiaries) {
                   onOpenBeneficiaries();
                 } else {
                   onOpenSettings('vault');
@@ -2814,20 +2818,28 @@ export default function ConversationSidebar({
                 if (isMobile) onClose();
               }}
               onMouseEnter={() => {
-                setHoveredNavId('__m_beneficiary__');
+                setHoveredNavId('__m_history__');
                 closeMoreFlyoutNow();
               }}
-              onMouseLeave={() => setHoveredNavId((p) => (p === '__m_beneficiary__' ? null : p))}
-              style={menuItemStyle('__m_beneficiary__')}
+              onMouseLeave={() => setHoveredNavId((p) => (p === '__m_history__' ? null : p))}
+              style={menuItemStyle('__m_history__')}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" style={{ color: theme.textMuted }}>
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ color: theme.textMuted }}
+                >
+                  <circle cx="12" cy="12" r="9" />
+                  <polyline points="12 7 12 12 15.5 14" />
                 </svg>
-                <span>Beneficiary</span>
+                <span>Transaction History</span>
               </span>
             </button>
 

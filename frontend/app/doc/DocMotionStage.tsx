@@ -499,9 +499,9 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
             <IWalletLogo variant="mark" size={14} />
             <span>iWallet</span>
           </Link>
-          {isAuthenticated && !isHome ? (
+          {!isHome ? (
             <Link href="/" className="doc-back-link">
-              ← Back to Studio
+              {isAuthenticated ? '← Back to Studio' : '← Back to Home'}
             </Link>
           ) : null}
         </header>

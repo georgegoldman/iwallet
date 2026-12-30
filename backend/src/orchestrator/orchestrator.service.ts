@@ -1,10 +1,17 @@
-import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
+import { Injectable, Inject, OnModuleDestroy, Optional, forwardRef } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { AgentService } from '../agent/agent.service.js';
+import type { BoundChainRails } from '../agent/context-engine.js';
 import { getAuthPrincipalKey, type AuthUser } from '../auth/user-context.js';
 import { MarketResearchAgentService } from '../market-research/market-research.service.js';
 import { createInitialSharedMemory } from '../agent/shared-memory.js';
+import { resolveBoundStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
+import { resolveBoundSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import { OrchestratorBlackboard } from './blackboard.js';
+import {
+  assessTransactionFlowAndComplexity,
+  type TransactionFlowBlueprint,
+} from './transaction-flow.js';
 import {
   buildStateGatedBrief,
   formatOrchestrationNarration,
@@ -111,7 +118,7 @@ export class OrchestratorService implements OnModuleDestroy {
   private readonly pendingSagas = new Map<string, PendingSagaContinuation>();
 
   constructor(
-    @Optional() agentService?: AgentService,
+    @Optional() @Inject(forwardRef(() => AgentService)) agentService?: AgentService,
     @Optional() marketResearch?: MarketResearchAgentService,
     @Optional()
     deps?: {
@@ -298,6 +305,28 @@ export class OrchestratorService implements OnModuleDestroy {
     });
     blackboard.seedEntitiesFromUtterance(input.request);
 
+    // Synchronous O(1) bound-rail topology projection (zero RPC/D1 delay so read fast-lanes stay <5ms same-tick)
+    const railKeys = [
+      input.user.gmail,
+      input.user.address,
+      input.user.agentId,
+      input.user.sub,
+    ];
+    const boundRails: BoundChainRails = {
+      sui: Boolean(input.user.agentId || input.user.address),
+      stellar: Boolean(resolveBoundStellarOwnerForUser(railKeys)),
+      solana: Boolean(resolveBoundSolanaOwnerForUser(railKeys)),
+    };
+    const flowBlueprint: TransactionFlowBlueprint = assessTransactionFlowAndComplexity({
+      request: input.request,
+      history: input.history,
+      boundRails,
+      sourceTool: input.sourceTool,
+      pendingConfirmation: input.pendingConfirmation,
+      selectedNftArtwork: input.selectedNftArtwork,
+    });
+    blackboard.setTransactionFlow(flowBlueprint);
+
     const subtaskRecords: TaskRecord[] = [];
     const childTaskMap = new Map<string, TaskRecord>();
 
@@ -351,6 +380,7 @@ export class OrchestratorService implements OnModuleDestroy {
         activeHistoryContext: input.activeHistoryContext,
         selectedNftArtwork: input.selectedNftArtwork,
         blackboard,
+        flowBlueprint,
         onProgress: wrappedOnProgress,
         onMemoryAdvance: input.onMemoryAdvance,
         signal: abortController.signal,
@@ -495,6 +525,7 @@ export class OrchestratorService implements OnModuleDestroy {
           updatedVoicePersona: null,
           historyPanel: null,
           routeDecisions: [],
+          flowBlueprint,
           sharedMemory: blackboard.currentMemory,
           subtasks: subtaskRecords.map(toPublicTaskUpdate),
         };
@@ -562,6 +593,9 @@ export class OrchestratorService implements OnModuleDestroy {
     let pendingOwnerSend: OrchestratorRunOutcome['pendingOwnerSend'] = null;
     let pendingTrustedRecipient: OrchestratorRunOutcome['pendingTrustedRecipient'] = null;
     let pendingSolanaPtbPolicy: OrchestratorRunOutcome['pendingSolanaPtbPolicy'] = null;
+    let pendingStellarZkIntent: OrchestratorRunOutcome['pendingStellarZkIntent'] = null;
+    let pendingSolanaZkIntent: OrchestratorRunOutcome['pendingSolanaZkIntent'] = null;
+    let pendingNearIntentsSwap: OrchestratorRunOutcome['pendingNearIntentsSwap'] = null;
     let pendingDeposit: OrchestratorRunOutcome['pendingDeposit'] = null;
     let policyId = '';
     let updatedVoicePersona: OrchestratorRunOutcome['updatedVoicePersona'] = null;
@@ -577,6 +611,9 @@ export class OrchestratorService implements OnModuleDestroy {
       if (r.pendingOwnerSend) pendingOwnerSend = r.pendingOwnerSend;
       if (r.pendingTrustedRecipient) pendingTrustedRecipient = r.pendingTrustedRecipient;
       if (r.pendingSolanaPtbPolicy) pendingSolanaPtbPolicy = r.pendingSolanaPtbPolicy;
+      if (r.pendingStellarZkIntent) pendingStellarZkIntent = r.pendingStellarZkIntent;
+      if (r.pendingSolanaZkIntent) pendingSolanaZkIntent = r.pendingSolanaZkIntent;
+      if (r.pendingNearIntentsSwap) pendingNearIntentsSwap = r.pendingNearIntentsSwap;
       if (r.pendingDeposit) pendingDeposit = r.pendingDeposit;
       if (r.policyId) policyId = r.policyId;
       if (r.updatedVoicePersona) updatedVoicePersona = r.updatedVoicePersona;
@@ -607,7 +644,11 @@ export class OrchestratorService implements OnModuleDestroy {
         Boolean(pendingSolanaPtbPolicy)) &&
       receipts.length === 0;
     const isDeviceZkPending =
-      pendingZkIntents.length > 0 && receipts.length === 0;
+      (pendingZkIntents.length > 0 ||
+        Boolean(pendingStellarZkIntent) ||
+        Boolean(pendingSolanaZkIntent) ||
+        Boolean(pendingNearIntentsSwap)) &&
+      receipts.length === 0;
 
     let finalStatus: TaskRecord['status'] =
       schedOut.status === 'out_of_scope'
@@ -648,6 +689,9 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingOwnerSend,
       pendingTrustedRecipient,
       pendingSolanaPtbPolicy,
+      pendingStellarZkIntent,
+      pendingSolanaZkIntent,
+      pendingNearIntentsSwap,
       pendingIntentIds: pendingIntentIds.length > 0 ? pendingIntentIds : undefined,
       pendingSendTicket,
       pendingChainTasks:
@@ -727,12 +771,16 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingOwnerSend,
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
       ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
+      ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
+      ...(pendingSolanaZkIntent ? { pendingSolanaZkIntent } : {}),
+      ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
       pendingDeposit,
       policyId,
       updatedVoicePersona,
       historyPanel,
       selectedHistoryRow,
       routeDecisions,
+      flowBlueprint: blackboard.getTransactionFlow(),
       sharedMemory: blackboard.currentMemory,
       subtasks: subtaskRecords.map(toPublicTaskUpdate),
       agentLabel,
@@ -962,6 +1010,20 @@ export class OrchestratorService implements OnModuleDestroy {
       sendTicket: event.sendTicket,
     });
     if (!task) return;
+
+    // A cross-chain NEAR Intents bridge/auto-send executes its Sui ZK funding deposit as Phase 1,
+    // followed by NEAR Intents solver settlement (~40-90s) and Phase 2 Stellar/Sui final delivery.
+    // Never prematurely close the task or tell Live Voice "ZK-SNARK transfer receipt" after Phase 1!
+    if (
+      event.status !== 'failed' &&
+      event.kind === 'zk_intent' &&
+      (task.pendingNearIntentsSwap || task.pendingStellarZkIntent || task.pendingSolanaZkIntent)
+    ) {
+      this.registry.updateTask(task.taskId, {
+        progressLabel: 'Origin funding confirmed — bridging via NEAR Intents…',
+      });
+      return;
+    }
 
     if (event.status === 'failed') {
       this.pendingSagas.delete(task.taskId);

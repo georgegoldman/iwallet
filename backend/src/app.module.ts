@@ -3,15 +3,19 @@ import { AccountModule } from './account/account.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { AutopilotModule } from './autopilot/autopilot.module.js';
+import { CardanoModule } from './cardano/cardano.module.js';
 import { ChatDagModule } from './chat-dag/chat-dag.module.js';
+import { EvmModule } from './evm/evm.module.js';
 import { IWalletModule } from './iwallet/iwallet.module.js';
 import { LiveVoiceModule } from './live-voice/live-voice.module.js';
 import { MarketResearchModule } from './market-research/market-research.module.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { MemoryModule } from './memory/memory.module.js';
+import { NairaModule } from './naira/naira.module.js';
 import { NearIntentsModule } from './near-intents/near-intents.module.js';
 import { NftModule } from './nft/nft.module.js';
 import { OrchestratorModule } from './orchestrator/orchestrator.module.js';
+import { PayModule } from './pay/pay.module.js';
 import { PolicyModule } from './policy/policy.module.js';
 import { PlatformFeeModule } from './fees/platform-fee.module.js';
 import { PredictionModule } from './prediction/prediction.module.js';
@@ -29,11 +33,15 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     AccountModule,
     McpModule,
     MemoryModule,
+    NairaModule,
     NearIntentsModule,
     NftModule,
     AgentModule,
     AutopilotModule,
+    CardanoModule,
+    EvmModule,
     OrchestratorModule,
+    PayModule,
     LiveVoiceModule,
     MarketResearchModule,
     VaultWorkerModule,

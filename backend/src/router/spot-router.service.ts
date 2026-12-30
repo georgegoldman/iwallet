@@ -19,7 +19,10 @@ import { recordVaultTransaction } from '../db.js';
 import {
   appendSuiPlatformFeeSplit,
   buildPlatformFeeReceipt,
+  estimateAssetNotionalUsdSync,
+  isUsdStableAssetSymbol,
   recordPlatformFeeEvent,
+  resolveAssetNotionalUsd,
   type PlatformFeeReceipt,
 } from '../fees/platform-fee.js';
 import {
@@ -84,6 +87,15 @@ export interface BlendedSplitLeg {
   sdkPayload?: VenueSdkPayload;
 }
 
+export interface RouteGasOptimizationMeta {
+  hopCount: number;
+  estimatedGasMist: string;
+  estimatedGasSui: number;
+  gasEfficiencyPenaltyBps: number;
+  quoteLatencyMs: number;
+  quickLowFeeDirect: boolean;
+}
+
 export interface SpotRouteQuote {
   protocol: SpotProtocolId;
   backingAdapter?: VenueBackingAdapter | 'deepbook_v3_clob' | 'blended_atomic_ptb';
@@ -106,6 +118,7 @@ export interface SpotRouteQuote {
   executableOnActiveNetwork: boolean;
   blendedLegs?: BlendedSplitLeg[];
   blendedImprovementBps?: number;
+  gasOptimization?: RouteGasOptimizationMeta;
   raw?: unknown;
   /** Internal SDK route payload used for atomic Sui PTB assembly (non-enumerable/stripped in summaries). */
   sdkPayload?: VenueSdkPayload;
@@ -138,8 +151,105 @@ export interface BestSpotQuoteResult {
     improvementBps: number;
     candidateSummary?: string;
   };
+  gasOptimizationSummary?: {
+    selectedEstimatedGasSui: number;
+    selectedHopCount: number;
+    heaviestRouteGasSui: number;
+    estimatedGasSavingsPct: number;
+    quickLowFeeWinner: boolean;
+  };
   venueDiagnostics: VenueQuoteDiagnostic[];
   comparedAt: number;
+}
+
+const GAS_TIE_BREAK_BAND_BPS = 5;
+
+/**
+ * Estimates Sui PTB computation + storage gas (in MIST) for a candidate DEX route based on
+ * execution venue, hop count, and whether multi-venue split legs are composed atomically.
+ * Fewer direct hops on lean CLOB / concentrated pools use substantially less gas and settle faster.
+ */
+export function estimateSpotRouteGasOptimization(
+  route: Pick<
+    SpotRouteQuote,
+    'protocol' | 'executionStrategy' | 'routePath' | 'subProtocols' | 'feeBps' | 'blendedLegs'
+  >,
+  quoteLatencyMs = 0
+): RouteGasOptimizationMeta {
+  const hopCount = Math.max(
+    1,
+    route.executionStrategy === 'blended_split' && Array.isArray(route.blendedLegs)
+      ? route.blendedLegs.reduce((sum, leg) => sum + Math.max(1, leg.routePath?.length || 1), 0)
+      : Math.max(route.routePath?.length || 0, route.subProtocols?.length || 0, 1)
+  );
+  const baseGasMist =
+    route.protocol === 'deepbook_v3'
+      ? 2_100_000
+      : route.protocol === 'bluefin_spot'
+        ? 2_350_000
+        : route.executionStrategy === 'blended_split'
+          ? 3_600_000
+          : 2_650_000;
+  const perExtraHopMist = 1_350_000;
+  const estimatedGasMistNum = baseGasMist + Math.max(0, hopCount - 1) * perExtraHopMist;
+  const estimatedGasSui = Number((estimatedGasMistNum / 1e9).toFixed(6));
+
+  // Weighted efficiency penalty (in bps) combining extra hops, DEX fee bps, and slow quote latency
+  const hopPenaltyBps = Math.max(0, hopCount - 1) * 1.4;
+  const feePenaltyBps = Math.max(0, Number(route.feeBps || 0)) * 0.04;
+  const latencyPenaltyBps = Math.min(2.0, Math.max(0, quoteLatencyMs) / 1000);
+  const gasEfficiencyPenaltyBps = Number(
+    (hopPenaltyBps + feePenaltyBps + latencyPenaltyBps).toFixed(3)
+  );
+
+  const quickLowFeeDirect =
+    hopCount <= 1 &&
+    Number(route.feeBps || 0) <= 15 &&
+    route.executionStrategy === 'single_venue';
+
+  return {
+    hopCount,
+    estimatedGasMist: String(Math.round(estimatedGasMistNum)),
+    estimatedGasSui,
+    gasEfficiencyPenaltyBps,
+    quoteLatencyMs: Math.max(0, Math.round(quoteLatencyMs)),
+    quickLowFeeDirect,
+  };
+}
+
+/**
+ * Ranks candidate spot DEX routes by net execution quality:
+ * 1. Strictly higher output (>5 bps spread) always wins.
+ * 2. Within a tight <=5 bps output band, selects the quickest, lowest-gas, lowest-fee DEX route
+ *    so extra hops and computation gas never erode marginal quote differences.
+ */
+export function compareGasOptimizedSpotRoutes(a: SpotRouteQuote, b: SpotRouteQuote): number {
+  const aOut = BigInt(a.estimatedOutputBase || '0');
+  const bOut = BigInt(b.estimatedOutputBase || '0');
+  const maxOut = aOut > bOut ? aOut : bOut;
+  if (maxOut > 0n) {
+    const absDiff = aOut >= bOut ? aOut - bOut : bOut - aOut;
+    const spreadBps = Number((absDiff * 10_000n) / maxOut);
+    if (spreadBps > GAS_TIE_BREAK_BAND_BPS) {
+      return bOut > aOut ? 1 : -1;
+    }
+  }
+
+  // Within <=5 bps: optimize gas, hop count, fee bps, and quote speed
+  const aGas = a.gasOptimization ?? estimateSpotRouteGasOptimization(a, 0);
+  const bGas = b.gasOptimization ?? estimateSpotRouteGasOptimization(b, 0);
+  const aPenalty = aGas.gasEfficiencyPenaltyBps;
+  const bPenalty = bGas.gasEfficiencyPenaltyBps;
+  if (Math.abs(aPenalty - bPenalty) > 0.05) {
+    return aPenalty - bPenalty;
+  }
+  if (aGas.estimatedGasSui !== bGas.estimatedGasSui) {
+    return aGas.estimatedGasSui - bGas.estimatedGasSui;
+  }
+  if (bOut !== aOut) {
+    return bOut > aOut ? 1 : -1;
+  }
+  return Number(b.executableOnActiveNetwork) - Number(a.executableOnActiveNetwork);
 }
 
 export interface SpotSwapExecutionResult {
@@ -727,6 +837,7 @@ export class SpotProtocolRouterService {
         const route = await fn();
         const latencyMs = Date.now() - start;
         if (route && BigInt(route.estimatedOutputBase || '0') > 0n) {
+          route.gasOptimization = estimateSpotRouteGasOptimization(route, latencyMs);
           routes.push(route);
           diagnostics.push({
             protocol,
@@ -891,12 +1002,9 @@ export class SpotProtocolRouterService {
       );
     }
 
-    // Sort single-venue routes descending by estimatedOutputBase (tie-break: executableOnActiveNetwork first)
-    routes.sort((a, b) => {
-      const diff = BigInt(b.estimatedOutputBase) - BigInt(a.estimatedOutputBase);
-      if (diff !== 0n) return diff > 0n ? 1 : -1;
-      return Number(b.executableOnActiveNetwork) - Number(a.executableOnActiveNetwork);
-    });
+    // Rank single-venue routes with gas & low-fee DEX optimization:
+    // strictly higher output (>5 bps) wins; within <=5 bps, quickest low-gas/low-fee DEX route wins.
+    routes.sort(compareGasOptimizedSpotRoutes);
 
     let bestSingle = routes[0]!;
     let blendedEvaluation: BestSpotQuoteResult['blendedEvaluation'] = {
@@ -932,6 +1040,10 @@ export class SpotProtocolRouterService {
         candidateSummary: blendEval.candidateSummary,
       };
       if (blendEval.blendedRoute) {
+        blendEval.blendedRoute.gasOptimization = estimateSpotRouteGasOptimization(
+          blendEval.blendedRoute,
+          0
+        );
         routes.unshift(blendEval.blendedRoute);
       }
     }
@@ -949,6 +1061,17 @@ export class SpotProtocolRouterService {
       routes.find((r) => r.executableOnActiveNetwork) || null;
     const singleVenueCount = routes.filter((r) => r.protocol !== 'blended').length;
 
+    const selectedGasMeta =
+      bestRoute.gasOptimization ?? estimateSpotRouteGasOptimization(bestRoute, 0);
+    const heaviestGasSui = routes.reduce((max, r) => {
+      const g = (r.gasOptimization ?? estimateSpotRouteGasOptimization(r, 0)).estimatedGasSui;
+      return g > max ? g : max;
+    }, selectedGasMeta.estimatedGasSui);
+    const estimatedGasSavingsPct =
+      heaviestGasSui > 0 && heaviestGasSui > selectedGasMeta.estimatedGasSui
+        ? Math.round(((heaviestGasSui - selectedGasMeta.estimatedGasSui) / heaviestGasSui) * 100)
+        : 0;
+
     return {
       network: activeNetwork,
       quoteNetwork: bestRoute.quoteNetwork,
@@ -961,6 +1084,13 @@ export class SpotProtocolRouterService {
       allRoutes: routes,
       comparedVenues: singleVenueCount,
       blendedEvaluation,
+      gasOptimizationSummary: {
+        selectedEstimatedGasSui: selectedGasMeta.estimatedGasSui,
+        selectedHopCount: selectedGasMeta.hopCount,
+        heaviestRouteGasSui: heaviestGasSui,
+        estimatedGasSavingsPct,
+        quickLowFeeWinner: selectedGasMeta.quickLowFeeDirect,
+      },
       venueDiagnostics: diagnostics,
       comparedAt: Date.now(),
     };
@@ -980,17 +1110,30 @@ export class SpotProtocolRouterService {
     grossInputBase?: bigint;
     inputSymbol?: string;
     inputDecimals?: number;
+    notionalUsd?: number | null;
   }): Promise<{ tx: Transaction; outputCoin: TransactionObjectArgument; platformFee?: PlatformFeeReceipt }> {
     const appendVenue = this.deps.appendVenueSwapFn || appendAggregatorVenueSwapToTx;
 
     let feeResult: ReturnType<typeof appendSuiPlatformFeeSplit> | null = null;
     if (params.grossInputBase && params.grossInputBase > 0n) {
+      const resolvedInputSymbol = params.inputSymbol || params.route.fromAsset;
+      const resolvedInputDecimals = params.inputDecimals ?? 9;
+      const inputUiAmount = Number(params.grossInputBase) / 10 ** resolvedInputDecimals;
+      const resolvedNotionalUsd =
+        params.notionalUsd ??
+        (isUsdStableAssetSymbol(resolvedInputSymbol)
+          ? inputUiAmount
+          : isUsdStableAssetSymbol(params.route.toAsset) && params.route.estimatedOutput > 0
+            ? params.route.estimatedOutput
+            : estimateAssetNotionalUsdSync(resolvedInputSymbol, inputUiAmount));
+
       feeResult = appendSuiPlatformFeeSplit(params.tx, {
         coin: params.withdrawnCoin,
         grossRaw: params.grossInputBase,
+        notionalUsd: resolvedNotionalUsd,
         fallbackTreasuryAddress: gasStationAddress,
-        assetSymbol: params.inputSymbol || params.route.fromAsset,
-        decimals: params.inputDecimals ?? 9,
+        assetSymbol: resolvedInputSymbol,
+        decimals: resolvedInputDecimals,
         service: 'spot_swap',
         reference: `${params.route.fromAsset}_${params.route.toAsset}:${params.route.protocol}`,
       });
@@ -1167,6 +1310,17 @@ export class SpotProtocolRouterService {
         };
       }
 
+      const deepBookGross = Number(dbResult?.inputAmount ?? quoted.inputAmount);
+      const deepBookOut = Number(dbResult?.estimatedOutput ?? targetRoute.estimatedOutput);
+      const deepBookNotionalUsd = isUsdStableAssetSymbol(quoted.fromToken.symbol)
+        ? deepBookGross
+        : isUsdStableAssetSymbol(quoted.toToken.symbol) && deepBookOut > 0
+          ? deepBookOut
+          : await resolveAssetNotionalUsd({
+              symbol: quoted.fromToken.symbol,
+              amount: deepBookGross,
+            });
+
       const deepBookFee = recordPlatformFeeEvent(
         buildPlatformFeeReceipt({
           chain: 'sui',
@@ -1174,7 +1328,8 @@ export class SpotProtocolRouterService {
           service: 'spot_swap',
           asset: quoted.fromToken.symbol,
           decimals: quoted.fromToken.decimals,
-          grossAmount: Number(dbResult?.inputAmount ?? quoted.inputAmount),
+          grossAmount: deepBookGross,
+          notionalUsd: deepBookNotionalUsd,
           treasuryAddress: gasStationAddress,
           collectedOnChain: Boolean(dbResult?.platformFee?.collectedOnChain ?? true),
           txDigest: dbResult?.digest ? String(dbResult.digest) : null,
@@ -1325,6 +1480,15 @@ export class SpotProtocolRouterService {
       let zkAuthorizedGmail = agent.authorized_gmail || null;
       let recommendedBudgetMist: bigint | undefined;
 
+      const swapNotionalUsd = isUsdStableAssetSymbol(quoted.fromToken.symbol)
+        ? quoted.inputAmount
+        : isUsdStableAssetSymbol(quoted.toToken.symbol) && quoted.bestRoute.estimatedOutput > 0
+          ? quoted.bestRoute.estimatedOutput
+          : await resolveAssetNotionalUsd({
+              symbol: quoted.fromToken.symbol,
+              amount: quoted.inputAmount,
+            });
+
       for (const candidate of executableCandidates) {
         try {
           const tx = new Transaction();
@@ -1350,6 +1514,7 @@ export class SpotProtocolRouterService {
             grossInputBase: amountBaseUnits,
             inputSymbol: quoted.fromToken.symbol,
             inputDecimals: quoted.fromToken.decimals,
+            notionalUsd: swapNotionalUsd,
           });
           swapPlatformFee = swapped.platformFee;
 
@@ -1466,6 +1631,7 @@ export class SpotProtocolRouterService {
               asset: quoted.fromToken.symbol,
               decimals: quoted.fromToken.decimals,
               grossAmount: quoted.inputAmount,
+              notionalUsd: swapNotionalUsd,
               treasuryAddress: gasStationAddress,
               collectedOnChain: false,
               txDigest: digest,

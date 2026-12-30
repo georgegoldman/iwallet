@@ -15,6 +15,7 @@ import { getOrCreateTabSessionId } from './sessionStore';
 const LEGACY_GOOGLE_JWT_KEY = 'iwallet_google_id_token';
 const LEGACY_LOCAL_SESSION_KEY = 'iwallet_backend_session';
 const TAB_SESSION_META_KEY = 'iwallet:session_meta';
+const TAB_SIGNED_OUT_KEY = 'iwallet:signed_out';
 export const AUTH_EXPIRED_EVENT = 'iwallet-auth-expired';
 
 export interface StoredSessionUser {
@@ -55,8 +56,25 @@ export interface GoogleSessionExchangeResult {
 
 const inMemorySessionByOrigin = new Map<string, InMemorySessionEntry>();
 const inflightRehydrateByOrigin = new Map<string, Promise<string | null>>();
+let sessionRequests = new AbortController();
 let lastSyncedCookieJti: string | null = null;
 let lastAuthExpiredAt = 0;
+
+// A response can finish parsing even after abort(). Check its signal before
+// updating this tab or retrying an API call on behalf of the previous user.
+function resetSessionRequests() {
+  sessionRequests.abort();
+  sessionRequests = new AbortController();
+  inflightRehydrateByOrigin.clear();
+}
+
+function tabSignedOut(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(TAB_SIGNED_OUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function normalizeOriginKey(origin?: string): string {
   if (origin) return origin.replace(/\/$/, '');
@@ -200,6 +218,7 @@ function syncFirstPartyCookieInBackground(
   const authBase = getSameOriginAuthBaseUrl(normOrigin);
   void fetch(`${authBase}/auth/session?sync=1`, {
     method: 'GET',
+    signal: sessionRequests.signal,
     credentials: 'include',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -211,7 +230,17 @@ function syncFirstPartyCookieInBackground(
 
 export function storeSession(
   origin: string,
-  session: { token: string; jti?: string; expiresAt: string; user?: StoredSessionUser },
+  session: GoogleSessionExchangeResult,
+  opts?: { skipCookieSync?: boolean }
+) {
+  resetSessionRequests();
+  inMemorySessionByOrigin.clear();
+  saveSession(origin, session, opts);
+}
+
+function saveSession(
+  origin: string,
+  session: GoogleSessionExchangeResult,
   opts?: { skipCookieSync?: boolean }
 ) {
   const normOrigin = normalizeOriginKey(origin);
@@ -233,6 +262,7 @@ export function storeSession(
         ...(session.user ? { user: session.user } : {}),
       };
       window.sessionStorage.setItem(TAB_SESSION_META_KEY, JSON.stringify(safeMeta));
+      window.sessionStorage.removeItem(TAB_SIGNED_OUT_KEY);
     } catch {
       // ignore
     }
@@ -246,8 +276,8 @@ export function storeSession(
 }
 
 export function clearBackendSession() {
+  resetSessionRequests();
   inMemorySessionByOrigin.clear();
-  inflightRehydrateByOrigin.clear();
   lastSyncedCookieJti = null;
   if (typeof window === 'undefined') return;
   purgeLegacySharedTokenStorage();
@@ -260,8 +290,14 @@ export async function revokeBackendSessionOnServer(origin: string): Promise<void
   const existing = loadInMemorySession(normOrigin) || loadInMemorySession();
   clearBackendSession();
   try {
+    window.sessionStorage.setItem(TAB_SIGNED_OUT_KEY, '1');
+  } catch {
+    // Storage may be unavailable.
+  }
+  try {
     await fetch(`${authBase}/auth/logout`, {
       method: 'POST',
+      keepalive: true,
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
@@ -285,8 +321,10 @@ export async function exchangeGoogleIdTokenForSession(
 ): Promise<GoogleSessionExchangeResult> {
   const normOrigin = normalizeOriginKey(origin);
   const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  const { signal } = sessionRequests;
   const res = await fetch(`${authBase}/auth/google`, {
     method: 'POST',
+    signal,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
@@ -299,6 +337,7 @@ export async function exchangeGoogleIdTokenForSession(
     }),
   });
   const json = await res.json().catch(() => null);
+  signal.throwIfAborted();
   if (!res.ok || !json?.token) {
     const raw = typeof json?.error === 'string' ? json.error.trim() : '';
     const leaksInternals =
@@ -315,8 +354,105 @@ export async function exchangeGoogleIdTokenForSession(
   return json as GoogleSessionExchangeResult;
 }
 
+export async function requestAppleAuthorizeUrl(
+  origin: string,
+  params: { redirectUri: string; intent?: 'login' | 'signup' }
+): Promise<{ authorizeUrl: string; state: string }> {
+  const normOrigin = normalizeOriginKey(origin);
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  const res = await fetch(`${authBase}/auth/apple/start`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Session-Id': getOrCreateTabSessionId(),
+    },
+    body: JSON.stringify({
+      redirectUri: params.redirectUri,
+      intent: params.intent || 'login',
+    }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.authorizeUrl) {
+    throw new Error(
+      (typeof json?.error === 'string' && json.error.trim()) ||
+        'Sign in with Apple is currently unavailable.'
+    );
+  }
+  return { authorizeUrl: String(json.authorizeUrl), state: String(json.state || '') };
+}
+
+export interface EmailOtpStartResult {
+  challengeId: string;
+  email: string;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'brevo' | 'dev_console';
+  devCode?: string;
+}
+
+export async function startEmailOtpSignIn(
+  origin: string,
+  params: { email: string; intent?: 'login' | 'signup' }
+): Promise<EmailOtpStartResult> {
+  const normOrigin = normalizeOriginKey(origin);
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  const res = await fetch(`${authBase}/auth/email/start`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Session-Id': getOrCreateTabSessionId(),
+    },
+    body: JSON.stringify({
+      email: params.email.trim(),
+      intent: params.intent || 'login',
+    }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.challengeId) {
+    throw new Error(
+      (typeof json?.error === 'string' && json.error.trim()) ||
+        'Could not send verification code. Check your email address and try again.'
+    );
+  }
+  return json as EmailOtpStartResult;
+}
+
+export async function verifyEmailOtpSignIn(
+  origin: string,
+  params: { email: string; code: string; challengeId?: string }
+): Promise<GoogleSessionExchangeResult> {
+  const normOrigin = normalizeOriginKey(origin);
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  const { signal } = sessionRequests;
+  const res = await fetch(`${authBase}/auth/email/verify`, {
+    method: 'POST',
+    signal,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Session-Id': getOrCreateTabSessionId(),
+    },
+    body: JSON.stringify({
+      email: params.email.trim(),
+      code: params.code.trim(),
+      ...(params.challengeId ? { challengeId: params.challengeId } : {}),
+    }),
+  });
+  const json = await res.json().catch(() => null);
+  signal.throwIfAborted();
+  if (!res.ok || !json?.token) {
+    throw new Error(
+      (typeof json?.error === 'string' && json.error.trim()) ||
+        'Invalid or expired verification code. Please try again.'
+    );
+  }
+  storeSession(normOrigin, json, { skipCookieSync: true });
+  return json as GoogleSessionExchangeResult;
+}
+
 export function hasActiveGoogleAuthSession(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || tabSignedOut()) return false;
   if (loadInMemorySession() || readTabMetadata()) {
     return true;
   }
@@ -346,8 +482,10 @@ export async function ensureBackendSessionToken(
   origin: string,
   opts?: { forceRefresh?: boolean }
 ): Promise<string | null> {
+  if (tabSignedOut()) return null;
   const normOrigin = normalizeOriginKey(origin);
   const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  const { signal } = sessionRequests;
 
   if (opts?.forceRefresh) {
     inMemorySessionByOrigin.delete(normOrigin);
@@ -360,16 +498,19 @@ export async function ensureBackendSessionToken(
 
   let inflight = inflightRehydrateByOrigin.get(normOrigin);
   if (!inflight) {
+    const expectedUser = getStoredBackendSessionUser();
     inflight = (async () => {
       try {
         const res = await fetch(`${authBase}/auth/session`, {
           method: 'GET',
+          signal,
           credentials: 'include',
           headers: {
             'X-Session-Id': getOrCreateTabSessionId(),
           },
           cache: 'no-store',
         });
+        if (signal.aborted) return null;
         if (res.status === 401 || res.status === 403) {
           inMemorySessionByOrigin.delete(normOrigin);
           clearTabSessionMetadata();
@@ -378,19 +519,23 @@ export async function ensureBackendSessionToken(
         }
         if (!res.ok) return null;
         const data = await res.json().catch(() => null);
-        if (data?.token && data?.expiresAt) {
-          storeSession(normOrigin, data, { skipCookieSync: true });
-          return String(data.token);
+        if (signal.aborted) return null;
+        const session = data?.token ? data : data?.session;
+        if (!session?.token || !session.expiresAt) return null;
+        // Other tabs in this profile can change the shared cookie.
+        if (expectedUser && (expectedUser.kind !== session.user?.kind ||
+            (expectedUser.kind === 'agent'
+              ? expectedUser.agentId !== session.user?.agentId
+              : (expectedUser.gmail || '').toLowerCase() !== (session.user?.gmail || '').toLowerCase()))) {
+          emitAuthExpiredEvent(normOrigin);
+          return null;
         }
-        if (data?.session?.token && data?.session?.expiresAt) {
-          storeSession(normOrigin, data.session, { skipCookieSync: true });
-          return String(data.session.token);
-        }
-        return null;
+        saveSession(normOrigin, session, { skipCookieSync: true });
+        return String(session.token);
       } catch {
         return null;
       } finally {
-        inflightRehydrateByOrigin.delete(normOrigin);
+        if (!signal.aborted) inflightRehydrateByOrigin.delete(normOrigin);
       }
     })();
     inflightRehydrateByOrigin.set(normOrigin, inflight);
@@ -400,6 +545,7 @@ export async function ensureBackendSessionToken(
 }
 
 export async function backendFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const { signal } = sessionRequests;
   const baseForRelative =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
@@ -410,12 +556,13 @@ export async function backendFetch(input: string, init: RequestInit = {}): Promi
 
   if (!token) {
     token = await ensureBackendSessionToken(normOrigin);
+    signal.throwIfAborted();
   }
 
   const send = async (bearer: string | null) =>
     fetch(input, {
       ...init,
-      credentials: init.credentials ?? 'include',
+      credentials: bearer ? init.credentials ?? 'include' : 'omit',
       headers: {
         ...Object.fromEntries(new Headers(init.headers).entries()),
         'X-Session-Id': getActiveCompositeSessionHeader(),
@@ -425,13 +572,15 @@ export async function backendFetch(input: string, init: RequestInit = {}): Promi
 
   let res = await send(token);
   if (res.status === 401) {
+    signal.throwIfAborted();
     if (token) {
       const refreshed = await ensureBackendSessionToken(normOrigin, { forceRefresh: true });
+      signal.throwIfAborted();
       if (refreshed && refreshed !== token) {
         res = await send(refreshed);
       }
     }
-    if (res.status === 401) {
+    if (res.status === 401 && !signal.aborted && !tabSignedOut()) {
       inMemorySessionByOrigin.delete(normOrigin);
       clearTabSessionMetadata();
       emitAuthExpiredEvent(normOrigin);

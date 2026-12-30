@@ -1,20 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import DocLandingView from './doc/DocLandingView';
-import ThemeBootScreen from './components/ThemeBootScreen';
+import HomeLandingView from './components/HomeLandingView';
 import TransactStudioClientLoader from './components/TransactStudioClientLoader';
 import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
-  const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(
-    () => {
-      if (typeof window === 'undefined') return 'checking';
-      const hasHashToken = window.location.hash.includes('id_token=');
-      const stored = getStoredGoogleSession();
-      return stored || hasHashToken ? 'authenticated' : 'unauthenticated';
-    }
-  );
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
 
   useEffect(() => {
     const syncAuth = () => {
@@ -25,7 +17,7 @@ export default function RootPage() {
       if (typeof document !== 'undefined') {
         document.documentElement.dataset.hasSession = isAuthed ? '1' : '0';
       }
-      setAuthState(isAuthed ? 'authenticated' : 'unauthenticated');
+      setIsAuthenticated(isAuthed);
     };
 
     syncAuth();
@@ -38,15 +30,16 @@ export default function RootPage() {
     };
   }, []);
 
-  if (authState === 'checking') {
-    return <ThemeBootScreen variant="studio" />;
-  }
-
   // Authenticated users render the Studio directly at `/`
-  if (authState === 'authenticated') {
+  if (isAuthenticated) {
     return <TransactStudioClientLoader initialView="hub" />;
   }
 
-  // Unauthenticated home renders `/doc` landing view directly (never the Studio chat shimmer)
-  return <DocLandingView isHome />;
+  // Unauthenticated visitors render HomeLandingView immediately with zero chat shimmer flash
+  // (logged-in sessions are pre-paint hidden by `html[data-has-session="1"] .iws-home-gate`)
+  return (
+    <div className="iws-home-gate">
+      <HomeLandingView />
+    </div>
+  );
 }

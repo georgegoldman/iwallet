@@ -5,6 +5,7 @@ import {
   listOnChainPlatformUsers,
   mergePlatformCandidates,
   resolvePlatformRecipient,
+  scorePlatformSubnames,
   spellOutUsername,
   verifyPlatformCandidatesOnChain,
   type PlatformName,
@@ -15,7 +16,12 @@ import {
   sanitizeForSpeech,
   truncateHexAddressesInText,
 } from './agent/receipts.js';
-import { mergePreferencesJson, verifyUserSuinsOnChain } from './user_data.js';
+import {
+  matchAgentWakeCall,
+  mergePreferencesJson,
+  phoneticSkeleton,
+  verifyUserSuinsOnChain,
+} from './user_data.js';
 import { SUI_EXPLORER_BASE_URL } from './utils/constants.js';
 import { containsSensitiveSecretMaterial } from './memory/memory.scope.js';
 import { AgentService, extractConfirmationIntent } from './agent/agent.service.js';
@@ -915,5 +921,53 @@ describe('DeepBook ZK Intent Receipt Generation', () => {
       receipt!.transactions[0]?.suiscanUrl,
       `${SUI_EXPLORER_BASE_URL}/tx/LimitOrderDigestMock22222222222222222222222`
     );
+  });
+});
+
+describe('Numbered Handles & Wake-Call Mention Protection', () => {
+  it('keeps numeric suffixes distinct in phoneticSkeleton and scorePlatformSubnames', () => {
+    assert.equal(phoneticSkeleton('test'), 'test');
+    assert.equal(phoneticSkeleton('test2'), 'test2');
+    assert.equal(phoneticSkeleton('test22'), 'test22');
+    assert.notEqual(phoneticSkeleton('test'), phoneticSkeleton('test2'));
+
+    const entries: PlatformName[] = [
+      {
+        name: 'test.iwallet.sui',
+        label: 'test',
+        address: DAVID_VAULT,
+        aliases: ['test'],
+        source: 'iwallet_user_agents',
+        onChainVerified: true,
+      },
+      {
+        name: 'test2.iwallet.sui',
+        label: 'test2',
+        address: CALLER_VAULT,
+        aliases: ['test2'],
+        source: 'iwallet_user_agents',
+        onChainVerified: true,
+      },
+    ];
+    const ranked = scorePlatformSubnames('@test', entries);
+    assert.equal(ranked[0]?.label, 'test');
+    assert.equal(ranked[0]?.reason, 'exact');
+    assert.equal(ranked[0]?.score, 1);
+    const second = ranked.find((r) => r.label === 'test2');
+    assert.ok(!second || second.reason !== 'phonetic');
+  });
+
+  it('never rewrites @test recipient to caller agent name @test2 in matchAgentWakeCall', () => {
+    const res = matchAgentWakeCall('send 0.02 sui to @test', 'test2', 'T-E-S-T-2');
+    assert.equal(res.called, false);
+    assert.equal(res.message, 'send 0.02 sui to @test');
+
+    const resSamePron = matchAgentWakeCall('send 0.02 sui to @test', 'test2', 'test');
+    assert.equal(resSamePron.called, false);
+    assert.equal(resSamePron.message, 'send 0.02 sui to @test');
+
+    const resWake = matchAgentWakeCall('Hey Aliksir, send 0.02 sui to @test', 'Alixir', 'Alixir');
+    assert.equal(resWake.called, true);
+    assert.equal(resWake.message, 'Hey Alixir, send 0.02 sui to @test');
   });
 });

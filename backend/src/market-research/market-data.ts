@@ -703,7 +703,54 @@ export async function fetchBackgroundMacroQuotes(
       };
     }
 
-    // Fallback for silent reference benchmark pools when Pyth & CoinGecko are throttled
+    // Fallback for missing macro benchmarks via CoinPaprika (fast, keyless) + GeckoTerminal pools
+    const stillMissing = symbols.filter((sym) => !out[sym]);
+    if (stillMissing.length > 0) {
+      const paprikaIds: Record<MacroReferenceSymbol, string> = {
+        BTC: 'btc-bitcoin',
+        SUI: 'sui-sui',
+      };
+      await Promise.all(
+        stillMissing.map(async (sym) => {
+          try {
+            const headers: Record<string, string> = {
+              Accept: 'application/json',
+              'User-Agent': 'iwallet-market-research/1.0',
+            };
+            const cpKey = (process.env.COINPAPRIKA_API_KEY || '').trim();
+            if (cpKey) headers.Authorization = cpKey;
+            const res = await fetchFn(
+              `https://api.coinpaprika.com/v1/tickers/${paprikaIds[sym]}`,
+              { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }
+            );
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+              quotes?: { USD?: { price?: number; percent_change_24h?: number; volume_24h?: number; market_cap?: number } };
+            };
+            const usd = json?.quotes?.USD;
+            const px = Number(usd?.price);
+            if (!Number.isFinite(px) || px <= 0) return;
+            const chg = Number(usd?.percent_change_24h);
+            const vol = Number(usd?.volume_24h);
+            const mcap = Number(usd?.market_cap);
+            out[sym] = {
+              symbol: sym,
+              priceUsd: roundPrice(px),
+              change24hPct: Number.isFinite(chg) ? Number(chg.toFixed(2)) : null,
+              high24hUsd: null,
+              low24hUsd: null,
+              volume24hUsd: Number.isFinite(vol) && vol > 0 ? Math.round(vol) : null,
+              marketCapUsd: Number.isFinite(mcap) && mcap > 0 ? Math.round(mcap) : null,
+              source: 'coinpaprika',
+            };
+          } catch {
+            // fall through to GeckoTerminal pool fallback below
+          }
+        })
+      );
+    }
+
+    // Fallback for silent reference benchmark pools when Pyth, CoinGecko & CoinPaprika are throttled
     const missingWithPool = symbols.filter((sym) => !out[sym] && REFERENCE_CONFIG[sym].geckoPool);
     if (missingWithPool.length > 0) {
       const poolQuotes = await Promise.all(

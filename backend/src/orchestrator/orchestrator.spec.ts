@@ -1239,4 +1239,195 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
       'Token platform discovery must delegate to AgentService.runTurn instead of returning out_of_scope'
     );
   });
+
+  it('routes Stellar/XLM sends and cross-chain swaps through commit fast-lane with Risk Guard approval and preserves pendingStellarZkIntent / pendingNearIntentsSwap', async () => {
+    const { detectDirectSingleCommitFastLane, detectReadOnlyFastLane } = await import('./scheduler.js');
+    const { assertToolAllowed } = await import('../agents/taxonomy.js');
+
+    // Read-only fast-lane must NEVER intercept fund-moving Stellar/Solana/NEAR Intents commits
+    // (otherwise they bypass evaluateRiskGuard and fail Layer 3 choke point with OUT_OF_SCOPE)
+    assert.equal(detectReadOnlyFastLane('send 1 xlm to @test2'), null);
+    assert.equal(detectReadOnlyFastLane('send 1xlm to @test2'), null);
+    assert.equal(detectReadOnlyFastLane('send 1 sol to @test2'), null);
+    assert.equal(detectReadOnlyFastLane('swap 1 sui to xlm'), null);
+    assert.equal(detectReadOnlyFastLane('swap 5 xlm to usdc'), null);
+
+    // Read-only Stellar balance queries STILL hit the 0ms read-only fast-lane
+    const stellarBalLane = detectReadOnlyFastLane('check my stellar xlm balance');
+    assert.equal(stellarBalLane?.specialist, 'stellar');
+    assert.equal(stellarBalLane?.capability, 'stellar_get_zk_vault');
+
+    // Direct commit fast-lane routes XLM/SOL sends & NEAR Intents swaps to their isolated specialists (never Sui send_asset)
+    const xlmSendTask = detectDirectSingleCommitFastLane('send 1 xlm to @test2');
+    assert.equal(xlmSendTask?.specialist, 'stellar');
+    assert.equal(xlmSendTask?.capability, 'stellar_prepare_zk_transfer');
+    assert.equal(xlmSendTask?.kind, 'commit');
+
+    const compactXlmTask = detectDirectSingleCommitFastLane('send 1xlm to @test2');
+    assert.equal(compactXlmTask?.specialist, 'stellar');
+    assert.equal(compactXlmTask?.capability, 'stellar_prepare_zk_transfer');
+    assert.equal(compactXlmTask?.kind, 'commit');
+
+    const solSendTask = detectDirectSingleCommitFastLane('send 1 sol to @test2');
+    assert.equal(solSendTask?.specialist, 'solana');
+    assert.equal(solSendTask?.capability, 'solana_prepare_zk_transfer');
+    assert.equal(solSendTask?.kind, 'commit');
+
+    const xlmSwapTask = detectDirectSingleCommitFastLane('swap 5 xlm to usdc');
+    assert.equal(xlmSwapTask?.specialist, 'wallet');
+    assert.equal(xlmSwapTask?.capability, 'near_intents_prepare_swap');
+    assert.equal(xlmSwapTask?.kind, 'commit');
+
+    const crossSwapTask = detectDirectSingleCommitFastLane('swap 1 sui to xlm');
+    assert.equal(crossSwapTask?.specialist, 'wallet');
+    assert.equal(crossSwapTask?.capability, 'near_intents_prepare_swap');
+    assert.equal(crossSwapTask?.kind, 'commit');
+
+    // Standalone Sui send (even without "to", right after a prior Stellar cross-chain message)
+    // MUST route directly to wallet.send_asset (NOT near_intents_prepare_swap or stellar)!
+    const suiNoToAfterStellar = detectDirectSingleCommitFastLane('send 0.02 sui @test', [
+      {
+        role: 'assistant',
+        content:
+          'Could not complete automatic cross-chain transfer: Your device Stellar signing key is required to sign this 0-gas Stellar swap deposit.',
+      },
+    ]);
+    assert.equal(suiNoToAfterStellar?.specialist, 'wallet');
+    assert.equal(suiNoToAfterStellar?.capability, 'send_asset');
+    assert.equal(suiNoToAfterStellar?.inputs?.asset, 'SUI');
+    assert.equal(suiNoToAfterStellar?.inputs?.amount, 0.02);
+    assert.equal(suiNoToAfterStellar?.inputs?.recipientAddress, '@test');
+
+    // End-to-end OrchestratorService runs evaluateRiskGuard, passes riskGuardApproved=true
+    // (so Layer 3 choke point permits stellar_prepare_zk_transfer), and forwards pendingNearIntentsSwap!
+    const mockPendingSwap = {
+      swapId: 'swap-xlm-1',
+      originChain: 'sui',
+      originSymbol: 'USDC',
+      destinationChain: 'stellar',
+      destinationSymbol: 'XLM',
+      autoExecute: true,
+    };
+    let observedRiskGuardApproved = false;
+    const orchStellar = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: new OrchestratorPlanner({
+        completeFn: async () => {
+          throw new Error('Planner must not be called for pure stellar fast-lane send');
+        },
+      }),
+      specialists: makeFakeSpecialists({
+        stellar: async (ctx) => {
+          observedRiskGuardApproved = Boolean(ctx.riskGuardApproved);
+          // Verify Layer 3 choke point succeeds with the exact riskGuardApproved flag passed by scheduler!
+          assertToolAllowed('stellar', 'stellar_prepare_zk_transfer', {
+            riskGuardApproved: ctx.riskGuardApproved,
+          });
+          return {
+            taskId: ctx.task.id,
+            specialist: 'stellar',
+            capability: ctx.task.capability,
+            status: 'awaiting_device',
+            reply: 'Sending 1 XLM to @test2 now — bridging from your Sui USDC via NEAR Intents…',
+            steps: [],
+            receipts: [],
+            pendingNearIntentsSwap: mockPendingSwap,
+          };
+        },
+      }),
+    });
+
+    const out = await orchStellar.submit({
+      user: TEST_USER,
+      sessionId: 'sess-stellar-xlm',
+      request: 'I want to send 1 XLM to test2.',
+      sourceTool: 'execute_iwallet_action',
+      sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-stellar-xlm'),
+      history: [],
+    });
+
+    assert.equal(observedRiskGuardApproved, true, 'Risk Guard must approve stellar_prepare_zk_transfer before specialist runs');
+    assert.equal(out.usedFastLane, true);
+    assert.equal(out.status, 'awaiting_device');
+    assert.equal(out.responseStatus, 'pending_device_zk');
+    assert.deepEqual(out.pendingNearIntentsSwap, mockPendingSwap);
+
+    // Grounded cross-chain equivalent send populates fast-lane inputs & seeds Blackboard entities
+    const equivFast = detectDirectSingleCommitFastLane('send SUI equivalent to 1 XLM to @test');
+    assert.equal(equivFast?.specialist, 'wallet');
+    assert.equal(equivFast?.capability, 'near_intents_prepare_swap');
+    assert.equal(equivFast?.inputs?.originAsset, 'XLM');
+    assert.equal(equivFast?.inputs?.originChain, 'stellar');
+    assert.equal(equivFast?.inputs?.destinationAsset, 'SUI');
+    assert.equal(equivFast?.inputs?.destinationChain, 'sui');
+    assert.equal(equivFast?.inputs?.amount, 1);
+    assert.equal(equivFast?.inputs?.swapType, 'EXACT_INPUT');
+    assert.equal(equivFast?.inputs?.recipient, '@test');
+
+    const bb = new OrchestratorBlackboard(
+      'plan-cc',
+      OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-cc')
+    );
+    bb.seedEntitiesFromUtterance('send SUI equivalent to 1 XLM to @test');
+    assert.ok(bb.hasVerifiedRecipient('@test'));
+    assert.equal(
+      bb.getEntities('asset').some((e) => e.value === 'XLM'),
+      true
+    );
+    assert.equal(
+      bb.getEntities('asset').some((e) => e.value === 'SUI'),
+      true
+    );
+
+    // Wallet specialist invokes zero-LLM executeNearIntentsFast directly without invoking LLM runAgentTurn
+    let fastCalls = 0;
+    let fastArgs: any = null;
+    const dummyAgent: AgentServiceLike = {
+      async runAgentTurn() {
+        throw new Error('Must NOT fall back to LLM runAgentTurn for exact grounded cross-chain send');
+      },
+      async executeNearIntentsFast(_ctx, _input, intent) {
+        fastCalls += 1;
+        fastArgs = intent;
+        return {
+          reply: 'Bridging 1 XLM to SUI for @test…',
+          steps: [],
+          receipts: [],
+          policyId: '',
+          pendingNearIntentsSwap: {
+            swapId: 'swap-cc-1',
+            originChain: 'stellar',
+            originSymbol: 'XLM',
+            destinationChain: 'sui',
+            destinationSymbol: 'SUI',
+            autoExecute: true,
+          },
+        };
+      },
+    };
+    const ccOrch = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: new OrchestratorPlanner({
+        completeFn: async () => {
+          throw new Error('Planner must not be called for grounded cross-chain fast-lane send');
+        },
+      }),
+      specialists: new SpecialistRegistry(dummyAgent, undefined, { venues: [] }),
+    });
+    const ccOut = await ccOrch.submit({
+      user: TEST_USER,
+      sessionId: 'sess-cc-fast',
+      request: 'send SUI equivalent to 1 XLM to @test',
+      sourceTool: 'execute_iwallet_action',
+      sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-cc-fast'),
+      history: [],
+    });
+    assert.equal(fastCalls, 1);
+    assert.equal(fastArgs?.originAsset, 'XLM');
+    assert.equal(fastArgs?.destinationAsset, 'SUI');
+    assert.equal(fastArgs?.swapType, 'EXACT_INPUT');
+    assert.equal(fastArgs?.recipient, '@test');
+    assert.equal(ccOut.usedFastLane, true);
+    assert.equal(ccOut.status, 'awaiting_device');
+  });
 });

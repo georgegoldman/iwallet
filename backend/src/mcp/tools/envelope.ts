@@ -81,7 +81,7 @@ export function classifyMcpError(error: unknown): {
   if (/TOKEN_NOT_FOUND/i.test(message)) {
     return { code: 'TOKEN_NOT_FOUND', message, retryable: false };
   }
-  if (/was not found|not found/i.test(message)) {
+  if (/was not found|not[\s_]+found/i.test(message)) {
     return { code: 'NOT_FOUND', message, retryable: false };
   }
   if (/required|must be|invalid|zod/i.test(message)) {

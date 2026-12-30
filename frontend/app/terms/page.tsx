@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import IWalletLogo from '../components/IWalletLogo';
 import SiteFooter from '../components/SiteFooter';
-import { IWALLET_PLATFORM_FEE_PCT } from '../utils/constants';
+import { IWALLET_PLATFORM_FEE_PCT, IWALLET_PLATFORM_FEE_TIERS } from '../utils/constants';
 
 const EFFECTIVE_DATE = 'December 15, 2026';
 
@@ -26,6 +26,7 @@ interface TermsClause {
   title: string;
   icon: SectionIconId;
   paragraphs: React.ReactNode[];
+  customBlock?: React.ReactNode;
   bullets?: React.ReactNode[];
   closingParagraph?: React.ReactNode;
 }
@@ -177,16 +178,78 @@ const CLAUSES: TermsClause[] = [
     paragraphs: [
       <>
         To support relayer infrastructure, gas sponsorship pipelines, and real-time market
-        intelligence, an interim universal service fee of{' '}
+        intelligence, iWallet applies a progressive USD-notional volume-tiered service fee starting
+        at{' '}
         <strong style={{ color: 'var(--terms-text)', fontWeight: 600 }}>
-          {IWALLET_PLATFORM_FEE_PCT}%
+          {IWALLET_PLATFORM_FEE_PCT.toFixed(2)}%
         </strong>{' '}
-        (0.1 basis points, or 10 parts per million) applies to executed transactions routed through
-        iWallet services across supported chains.
+        (10 basis points) on small transactions and stepping down automatically to{' '}
+        <strong style={{ color: 'var(--terms-text)', fontWeight: 600 }}>0.01%</strong> (1 basis
+        point) on high-volume slices across supported chains.
       </>,
+      'Fees are calculated progressively across marginal USD slices (similar to tax brackets) so larger transactions never face a rate cliff and your effective fee percentage decreases smoothly as transaction size grows.',
     ],
+    customBlock: (
+      <div
+        style={{
+          overflowX: 'auto',
+          border: '1px solid var(--terms-border)',
+          borderRadius: 16,
+          background: 'var(--terms-surface)',
+          margin: '6px 0 8px',
+        }}
+      >
+        <table
+          style={{
+            width: '100%',
+            borderCollapse: 'collapse',
+            fontSize: 13.5,
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          <thead>
+            <tr
+              style={{
+                borderBottom: '1px solid var(--terms-border)',
+                color: 'var(--terms-text-muted)',
+                textAlign: 'left',
+              }}
+            >
+              <th style={{ padding: '11px 16px', fontWeight: 600, fontSize: 12 }}>Tier</th>
+              <th style={{ padding: '11px 16px', fontWeight: 600, fontSize: 12 }}>USD Notional Slice</th>
+              <th style={{ padding: '11px 16px', fontWeight: 600, fontSize: 12 }}>Marginal Rate</th>
+              <th style={{ padding: '11px 16px', fontWeight: 600, fontSize: 12 }}>Example Effective Fee</th>
+            </tr>
+          </thead>
+          <tbody>
+            {IWALLET_PLATFORM_FEE_TIERS.map((tier, idx) => (
+              <tr
+                key={tier.id}
+                style={{
+                  borderBottom:
+                    idx < IWALLET_PLATFORM_FEE_TIERS.length - 1
+                      ? '1px solid var(--terms-border-subtle)'
+                      : 'none',
+                  color: 'var(--terms-text-body)',
+                }}
+              >
+                <td style={{ padding: '11px 16px', fontWeight: 600, color: 'var(--terms-text)' }}>
+                  {tier.label}
+                </td>
+                <td style={{ padding: '11px 16px' }}>{tier.rangeLabel}</td>
+                <td style={{ padding: '11px 16px' }}>
+                  {tier.ratePct.toFixed(2)}% ({tier.rateBps} {tier.rateBps === 1 ? 'bp' : 'bps'})
+                </td>
+                <td style={{ padding: '11px 16px' }}>{tier.exampleSummary}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ),
     bullets: [
-      'Collected atomically within the same on-chain transaction wherever supported (swaps, transfers, bulk payouts, perpetuals, prediction market orders, and Solana PTBs).',
+      'Collected atomically within the same on-chain transaction wherever supported (swaps, transfers, bulk payouts, perpetuals, prediction market orders, Stellar vaults, and Solana PTBs).',
+      'When a live USD quote is temporarily unavailable for a long-tail asset, execution safely defaults to the Tier 1 base rate (0.10%).',
       'Dust transfers whose computed fee rounds below 1 indivisible base unit incur zero platform fee.',
       'Third-party decentralized exchange fees, market spread, perpetual funding rates, and underlying network gas costs apply independently of iWallet’s service fee.',
     ],
@@ -372,30 +435,32 @@ export default function TermsPage() {
         .iw-terms-root *::after {
           box-sizing: border-box;
         }
-        /* Responsive theme tokens synced automatically with html[data-theme="light" | "dark"] */
+        /* Apple HIG Semantic Theme Tokens synced with html[data-theme="light" | "dark"] */
         .iw-terms-root {
-          --terms-bg: #ffffff;
-          --terms-surface: #f7f6f2;
-          --terms-surface-hover: rgba(17, 24, 39, 0.04);
-          --terms-footer-bg: #f9fafb;
-          --terms-topbar-glass: rgba(255, 255, 255, 0.84);
-          --terms-border: #eceef2;
-          --terms-border-subtle: #f1f2f5;
-          --terms-text: #111827;
-          --terms-text-body: #4b5563;
-          --terms-text-muted: #6b7280;
-          --terms-text-subtle: #9ca3af;
-          --terms-accent: #fb3401;
-          --terms-accent-text: #d42b00;
-          --terms-accent-soft: rgba(251, 52, 1, 0.075);
-          --terms-ambient: radial-gradient(ellipse at center, rgba(251, 52, 1, 0.07) 0%, rgba(251, 52, 1, 0) 68%);
+          --terms-bg: var(--hig-bg, #ffffff);
+          --terms-surface: var(--hig-surface-secondary, #f5f5f7);
+          --terms-surface-hover: var(--hig-fill-tertiary, rgba(118, 118, 128, 0.08));
+          --terms-footer-bg: var(--hig-bg-grouped, #f5f5f7);
+          --terms-topbar-glass: var(--hig-glass-material, rgba(255, 255, 255, 0.78));
+          --terms-border: var(--hig-separator, rgba(60, 60, 67, 0.12));
+          --terms-border-subtle: var(--hig-separator, rgba(60, 60, 67, 0.12));
+          --terms-text: var(--hig-label, #1d1d1f);
+          --terms-text-body: var(--hig-label-secondary, #6e6e73);
+          --terms-text-muted: var(--hig-label-secondary, #6e6e73);
+          --terms-text-subtle: var(--hig-label-tertiary, #86868b);
+          --terms-accent: var(--hig-tint, #d42b00);
+          --terms-accent-text: var(--hig-tint, #d42b00);
+          --terms-accent-soft: var(--hig-tint-soft, rgba(212, 43, 0, 0.1));
+          --terms-ambient: radial-gradient(ellipse at center, rgba(251, 52, 1, 0.05) 0%, rgba(251, 52, 1, 0) 68%);
           --terms-grain-dot: rgba(17, 24, 39, 0.32);
-          --terms-grain-opacity: 0.024;
-          --terms-progress-track: rgba(17, 24, 39, 0.05);
+          --terms-grain-opacity: 0;
+          --terms-progress-track: var(--hig-fill-tertiary, rgba(118, 118, 128, 0.08));
 
           min-height: 100dvh;
           background: var(--terms-bg);
           color: var(--terms-text);
+          font-family: var(--iw-font-sans);
+          -webkit-font-smoothing: antialiased;
           position: relative;
           overflow-x: clip;
           display: flex;
@@ -403,24 +468,9 @@ export default function TermsPage() {
           transition: background-color 0.25s ease, color 0.25s ease;
         }
         html[data-theme="dark"] .iw-terms-root {
-          --terms-bg: #0a0a0a;
-          --terms-surface: rgba(255, 255, 255, 0.028);
-          --terms-surface-hover: rgba(255, 255, 255, 0.04);
-          --terms-footer-bg: #080808;
-          --terms-topbar-glass: rgba(10, 10, 10, 0.82);
-          --terms-border: rgba(255, 255, 255, 0.08);
-          --terms-border-subtle: rgba(255, 255, 255, 0.06);
-          --terms-text: #f5f5f5;
-          --terms-text-body: #a3a3a3;
-          --terms-text-muted: #7c7c7c;
-          --terms-text-subtle: #5a5a5a;
-          --terms-accent: #fb3401;
-          --terms-accent-text: #ff5c2b;
-          --terms-accent-soft: rgba(251, 52, 1, 0.09);
-          --terms-ambient: radial-gradient(ellipse at center, rgba(251, 52, 1, 0.11) 0%, rgba(251, 52, 1, 0) 68%);
-          --terms-grain-dot: rgba(255, 255, 255, 0.7);
-          --terms-grain-opacity: 0.04;
-          --terms-progress-track: rgba(255, 255, 255, 0.04);
+          --terms-surface: var(--hig-surface, #1c1c1e);
+          --terms-ambient: radial-gradient(ellipse at center, rgba(251, 52, 1, 0.08) 0%, rgba(251, 52, 1, 0) 68%);
+          --terms-grain-opacity: 0;
         }
         .iw-terms-grain {
           position: fixed;
@@ -472,8 +522,8 @@ export default function TermsPage() {
         }
         .iw-terms-topbar-wrap[data-scrolled="true"] {
           background: var(--terms-topbar-glass);
-          backdrop-filter: blur(14px);
-          -webkit-backdrop-filter: blur(14px);
+          backdrop-filter: saturate(180%) blur(20px);
+          -webkit-backdrop-filter: saturate(180%) blur(20px);
           border-bottom-color: var(--terms-border);
         }
         .iw-terms-topbar {
@@ -509,41 +559,40 @@ export default function TermsPage() {
           transform: translate3d(0, 0, 0);
         }
         .iw-terms-stat {
-          padding: 12px 14px;
-          border-radius: 4px;
+          padding: 14px 16px;
+          border-radius: 14px;
           background: var(--terms-surface);
           border: 1px solid var(--terms-border);
-          transition: border-color 0.18s ease, transform 0.18s ease;
+          transition: border-color 0.18s var(--hig-ease), transform 0.18s var(--hig-ease);
         }
         .iw-terms-stat:hover {
-          border-color: rgba(251, 52, 1, 0.34);
+          border-color: var(--hig-tint-border);
           transform: translateY(-1px);
         }
         .iw-terms-toc-btn {
           width: 100%;
+          min-height: 38px;
           display: flex;
           align-items: center;
           gap: 10px;
-          padding: 8px 10px;
-          border-radius: 4px;
+          padding: 8px 12px;
+          border-radius: 10px;
           border: none;
-          border-left: 1.5px solid transparent;
           background: transparent;
           color: var(--terms-text-muted);
-          font-size: 12.5px;
-          font-weight: 450;
+          font-size: 13px;
+          font-weight: 500;
           text-align: left;
           cursor: pointer;
-          transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+          transition: color 0.18s ease, background 0.18s ease;
         }
         .iw-terms-toc-btn:hover {
           color: var(--terms-text);
           background: var(--terms-surface-hover);
         }
         .iw-terms-toc-btn[data-active="true"] {
-          color: var(--terms-text);
+          color: var(--terms-accent-text);
           font-weight: 600;
-          border-left-color: var(--terms-accent);
           background: var(--terms-accent-soft);
         }
         @media (prefers-reduced-motion: reduce) {
@@ -706,10 +755,10 @@ export default function TermsPage() {
             <h1
               style={{
                 margin: 0,
-                fontFamily: "'Newsreader', Georgia, serif",
+                fontFamily: 'var(--iw-font-sans)',
                 fontSize: 'clamp(34px, 4.6vw, 48px)',
-                fontWeight: 400,
-                letterSpacing: '-0.025em',
+                fontWeight: 600,
+                letterSpacing: '-0.035em',
                 lineHeight: 1.08,
                 color: 'var(--terms-text)',
               }}
@@ -734,7 +783,7 @@ export default function TermsPage() {
             >
               {[
                 { k: 'CUSTODY', v: '100% Non-Custodial Passkey + ZK' },
-                { k: 'INTERIM FEE', v: `${IWALLET_PLATFORM_FEE_PCT}% Universal (0.1 bps)` },
+                { k: 'SERVICE FEE', v: `Up to ${IWALLET_PLATFORM_FEE_PCT.toFixed(2)}% (Tiered → 0.01%)` },
                 { k: 'PRIVACY', v: 'Zero Data Sale · Opt-Out Anytime' },
               ].map((stat) => (
                 <div key={stat.k} className="iw-terms-stat">
@@ -821,6 +870,8 @@ export default function TermsPage() {
                     {p}
                   </p>
                 ))}
+
+                {clause.customBlock}
 
                 {clause.bullets && clause.bullets.length > 0 && (
                   <ul

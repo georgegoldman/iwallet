@@ -50,6 +50,65 @@ export class NearIntentsController {
     }
   }
 
+  @Public()
+  @Get('unified-tokens')
+  async getUnifiedTokens(@Query('chain') chain?: string, @Query('q') q?: string) {
+    try {
+      const tokens = await this.nearIntents.getUnifiedTokens({ chain, query: q });
+      return { ok: true, count: tokens.length, tokens };
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('unified-quote')
+  async requestUnifiedQuote(
+    @Req() req: Request,
+    @Body()
+    body: {
+      originAsset: string;
+      originChain?: string;
+      destinationAsset: string;
+      destinationChain?: string;
+      amount: string | number;
+      swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+      slippageBps?: number;
+      dry?: boolean;
+      recipient?: string;
+      refundTo?: string;
+      stellarOwnerAddress?: string;
+      solanaOwnerAddress?: string;
+    }
+  ) {
+    const user = requireUser();
+    const principal = getAuthPrincipalKey(user);
+    rateLimit(req, principal, body?.dry === false ? 12 : 40);
+    if (!body?.originAsset || !body?.destinationAsset || body?.amount === undefined) {
+      throw new BadRequestException('originAsset, destinationAsset, and amount are required.');
+    }
+    try {
+      return await this.nearIntents.quoteOrPrepareUnifiedSwap({
+        originAsset: body.originAsset,
+        originChain: body.originChain,
+        destinationAsset: body.destinationAsset,
+        destinationChain: body.destinationChain,
+        amount: body.amount,
+        swapType: body.swapType,
+        slippageBps: body.slippageBps,
+        dry: body.dry !== false,
+        recipient: body.recipient,
+        refundTo: body.refundTo,
+        principalKey: principal,
+        user,
+        suiVaultId: user.agentId || null,
+        stellarOwnerAddress: body.stellarOwnerAddress || null,
+        solanaOwnerAddress: body.solanaOwnerAddress || null,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   @Post('quote')
   async requestQuote(
     @Req() req: Request,
@@ -60,6 +119,7 @@ export class NearIntentsController {
       destinationAsset: string;
       destinationChain?: string;
       amount: string | number;
+      swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
       slippageBps?: number;
       dry?: boolean;
       recipient?: string;
@@ -81,6 +141,7 @@ export class NearIntentsController {
         destinationAsset: body.destinationAsset,
         destinationChain: body.destinationChain,
         amount: body.amount,
+        swapType: body.swapType,
         slippageBps: body.slippageBps,
         dry: body.dry !== false,
         recipient: body.recipient,

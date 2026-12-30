@@ -27,6 +27,8 @@ export const REGISTERED_AGENT_IDS = [
   'policy',
   'solana',
   'stellar',
+  'onramp',
+  'offramp',
 ] as const;
 
 export type AgentId = (typeof REGISTERED_AGENT_IDS)[number];

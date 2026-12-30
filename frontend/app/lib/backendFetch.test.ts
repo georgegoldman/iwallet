@@ -6,6 +6,9 @@ import {
   clearBackendSession,
   ensureBackendSessionToken,
   exchangeGoogleIdTokenForSession,
+  getStoredBackendSessionUser,
+  hasActiveGoogleAuthSession,
+  revokeBackendSessionOnServer,
   storeSession,
 } from './backendFetch';
 
@@ -195,4 +198,50 @@ test('backendFetch emits AUTH_EXPIRED_EVENT once when session cannot be rehydrat
   const res = await backendFetch('https://api.up.railway.app/api/chat', { method: 'POST' });
   assert.equal(res.status, 401);
   assert.ok(dispatchedEvents.some((e) => e.type === AUTH_EXPIRED_EVENT));
+});
+
+test('in-flight /auth/session finishing after logout cannot restore the session in the signed-out tab', async () => {
+  let resolveSession!: (res: Response) => void;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/auth/session')) {
+      return new Promise<Response>((resolve) => {
+        resolveSession = resolve;
+      });
+    }
+    return new Response(JSON.stringify({ ok: true, revoked: true }), { status: 200 });
+  }) as typeof fetch;
+
+  const pending = ensureBackendSessionToken('https://api.up.railway.app');
+  await revokeBackendSessionOnServer('https://api.up.railway.app');
+
+  resolveSession(
+    new Response(
+      JSON.stringify({
+        ok: true,
+        token: 'stale_after_logout',
+        jti: 'jti_stale',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        user: { address: '0x1', gmail: 'alice@example.com', kind: 'user', method: 'google' },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  );
+
+  const token = await pending;
+  assert.equal(token, null);
+  assert.equal(getStoredBackendSessionUser(), null);
+  assert.equal(hasActiveGoogleAuthSession(), false);
+  assert.equal(sessionStorageMock.getItem('iwallet:signed_out'), '1');
+
+  // A subsequent explicit login clears the signed-out marker.
+  storeSession('https://api.up.railway.app', {
+    token: 'fresh_login_tok',
+    jti: 'jti_fresh',
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    user: { address: '0x2', gmail: 'bob@example.com', kind: 'user', method: 'google' },
+  }, { skipCookieSync: true });
+  assert.equal(sessionStorageMock.getItem('iwallet:signed_out'), null);
+  assert.equal(hasActiveGoogleAuthSession(), true);
+  assert.equal(getStoredBackendSessionUser()?.gmail, 'bob@example.com');
 });

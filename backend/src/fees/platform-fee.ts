@@ -3,6 +3,7 @@ import { normalizeSuiAddress } from '@mysten/sui/utils';
 import type { Transaction, TransactionObjectArgument } from '@mysten/sui/transactions';
 import { PublicKey, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
 import {
+  getCardanoFeeTreasuryAddress,
   getEvmFeeTreasuryAddress,
   getPlatformFeeConfig,
   getSolanaCluster,
@@ -14,7 +15,7 @@ import {
   type SuiNetworkId,
 } from '../utils/constants.js';
 
-export type PlatformFeeChain = 'sui' | 'solana' | 'stellar' | 'polygon' | 'hyperliquid';
+export type PlatformFeeChain = 'sui' | 'solana' | 'stellar' | 'polygon' | 'cardano' | 'hyperliquid';
 
 export type PlatformFeeServiceKind =
   | 'spot_swap'
@@ -26,10 +27,34 @@ export type PlatformFeeServiceKind =
   | 'solana_vault'
   | 'stellar_vault'
   | 'nft_trade'
+  | 'naira_onramp'
+  | 'naira_offramp'
   | 'other';
+
+export interface PlatformFeeTierResolutionParams {
+  notionalUsd?: number | null;
+  service?: PlatformFeeServiceKind;
+  feePctOverride?: number;
+}
+
+export interface ResolvedTieredPlatformFee {
+  enabled: boolean;
+  tierId: string;
+  notionalUsd: number | null;
+  feeUsd: number | null;
+  effectiveRatePct: number;
+  effectiveRateBps: number;
+  effectiveRatePpm: bigint;
+  cappedAtUsd: number | null;
+}
+
+export type PlatformFeeComputeOptions = number | PlatformFeeTierResolutionParams;
 
 export interface PlatformFeeCalculationBigInt {
   enabled: boolean;
+  tierId: string;
+  notionalUsd: number | null;
+  cappedAtUsd: number | null;
   ratePct: number;
   rateBps: number;
   ratePpm: bigint;
@@ -40,6 +65,9 @@ export interface PlatformFeeCalculationBigInt {
 
 export interface PlatformFeeCalculationFloat {
   enabled: boolean;
+  tierId: string;
+  notionalUsd: number | null;
+  cappedAtUsd: number | null;
   ratePct: number;
   rateBps: number;
   ratePpm: number;
@@ -50,6 +78,9 @@ export interface PlatformFeeCalculationFloat {
 
 export interface PlatformFeeReceipt {
   enabled: boolean;
+  tierId: string;
+  notionalUsd: number | null;
+  cappedAtUsd?: number | null;
   ratePct: number;
   rateBps: number;
   ratePpm: number;
@@ -74,6 +105,118 @@ export interface PlatformFeeReceipt {
 const FEE_LEDGER_FILE = '/tmp/iwallet-platform-fees.json';
 const MAX_STORED_FEE_EVENTS = 500;
 const PPM_DENOMINATOR = 1_000_000n;
+
+const USD_STABLE_SYMBOLS = new Set([
+  'USD',
+  'USDC',
+  'USDT',
+  'BUCK',
+  'AUSD',
+  'FDUSD',
+  'USDY',
+  'PYUSD',
+  'DAI',
+  'USDE',
+  'USDS',
+]);
+
+const COINGECKO_SYMBOL_IDS: Record<string, string> = {
+  SUI: 'sui',
+  SOL: 'solana',
+  XLM: 'stellar',
+  ADA: 'cardano',
+  DEEP: 'deepbook',
+  WAL: 'walrus-2',
+  CETUS: 'cetus-protocol',
+  BLUE: 'bluefin',
+  NAVX: 'navi-protocol',
+  SCA: 'scallop-2',
+  NS: 'suins-token',
+  SEND: 'suilend',
+  AFSUI: 'aftermath-staked-sui',
+  HASUI: 'haedal-staked-sui',
+  VSUI: 'volo-staked-sui',
+  ETH: 'ethereum',
+  WETH: 'ethereum',
+  BTC: 'bitcoin',
+  WBTC: 'bitcoin',
+  JUP: 'jupiter-exchange-solana',
+  BONK: 'bonk',
+  WIF: 'dogwifcoin',
+};
+
+const NOTIONAL_PRICE_CACHE_TTL_MS = 60_000;
+const notionalPriceCache = new Map<string, { priceUsd: number; fetchedAtMs: number }>();
+
+export function isUsdStableAssetSymbol(symbol?: string | null): boolean {
+  const clean = String(symbol || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return USD_STABLE_SYMBOLS.has(clean);
+}
+
+/**
+ * Zero-latency synchronous notional USD estimator for stablecoins or already-known USD prices.
+ * Returns `null` when a live USD quote isn't available synchronously (safe Tier-1 fallback).
+ */
+export function estimateAssetNotionalUsdSync(
+  symbol: string,
+  amount: number,
+  priceUsdHint?: number | null
+): number | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (priceUsdHint !== undefined && priceUsdHint !== null && Number.isFinite(priceUsdHint) && priceUsdHint > 0) {
+    return Number((amount * priceUsdHint).toFixed(6));
+  }
+  const clean = String(symbol || '').trim().toUpperCase();
+  if (isUsdStableAssetSymbol(clean)) {
+    return Number(amount.toFixed(6));
+  }
+  const cached = notionalPriceCache.get(clean);
+  if (cached && Date.now() - cached.fetchedAtMs < NOTIONAL_PRICE_CACHE_TTL_MS) {
+    return Number((amount * cached.priceUsd).toFixed(6));
+  }
+  return null;
+}
+
+/**
+ * Best-effort, fast-timeout cached USD notional lookup for non-stablecoin assets.
+ * Never throws and skips external network fetches under `NODE_TEST_CONTEXT` so unit tests
+ * stay deterministic and fast; falls back to `null` (Tier 1 base rate) if unavailable.
+ */
+export async function resolveAssetNotionalUsd(params: {
+  symbol: string;
+  amount: number;
+  priceUsdHint?: number | null;
+  timeoutMs?: number;
+}): Promise<number | null> {
+  const syncEstimate = estimateAssetNotionalUsdSync(
+    params.symbol,
+    params.amount,
+    params.priceUsdHint
+  );
+  if (syncEstimate !== null) return syncEstimate;
+  if (!Number.isFinite(params.amount) || params.amount <= 0) return null;
+  if (process.env.NODE_TEST_CONTEXT) return null;
+
+  const clean = String(params.symbol || '').trim().toUpperCase();
+  const cgId = COINGECKO_SYMBOL_IDS[clean];
+  if (!cgId) return null;
+
+  const timeoutMs = Math.max(400, Math.min(2_500, params.timeoutMs ?? 1_200));
+  try {
+    const res = await fetch(
+      `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgId)}&vs_currencies=usd`,
+      { signal: AbortSignal.timeout(timeoutMs) }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as Record<string, { usd?: number }>;
+    const px = Number(json?.[cgId]?.usd ?? NaN);
+    if (!Number.isFinite(px) || px <= 0) return null;
+    notionalPriceCache.set(clean, { priceUsd: px, fetchedAtMs: Date.now() });
+    return Number((params.amount * px).toFixed(6));
+  } catch {
+    return null;
+  }
+}
 
 interface StoredFeeLedger {
   events: PlatformFeeReceipt[];
@@ -103,44 +246,201 @@ function writeLedger(ledger: StoredFeeLedger): void {
   }
 }
 
+function normalizeComputeOptions(
+  optsOrOverride?: PlatformFeeComputeOptions
+): PlatformFeeTierResolutionParams {
+  if (typeof optsOrOverride === 'number') {
+    return { feePctOverride: optsOrOverride };
+  }
+  return optsOrOverride ?? {};
+}
+
 /**
- * Exact integer BigInt platform fee calculation using parts-per-million (`10 / 1_000_000` for 0.001%).
- * Never overcharges on dust: if `grossRaw * ratePpm < 1_000_000n`, `feeRaw` rounds down to `0n`.
+ * Pure USD-notional progressive tier resolver (no cliff exploit).
+ *
+ * 1. Computes progressive `feeUsd` by summing each bracket slice `sliceUsd * tier.ratePct / 100`.
+ * 2. Applies optional `IWALLET_PLATFORM_FEE_MAX_USD` hard cap when configured.
+ * 3. Derives effective rate `effectiveRatePct = (feeUsd / notionalUsd) * 100` and exact BigInt PPM.
+ * 4. Safely falls back to Tier 1 base rate (0.10% / 1,000 ppm) whenever `notionalUsd` is missing or <= 0.
+ */
+export function resolveTieredPlatformFee(
+  params?: PlatformFeeTierResolutionParams
+): ResolvedTieredPlatformFee {
+  const cfg = getPlatformFeeConfig();
+  const safeNotional =
+    params?.notionalUsd !== undefined &&
+    params?.notionalUsd !== null &&
+    Number.isFinite(params.notionalUsd) &&
+    params.notionalUsd > 0
+      ? params.notionalUsd
+      : null;
+
+  // 1. Explicit caller percentage override takes precedence (backward-compatible)
+  if (params?.feePctOverride !== undefined && Number.isFinite(params.feePctOverride)) {
+    const pct = Number(Math.max(0, Math.min(5, params.feePctOverride)).toFixed(6));
+    const ppm = BigInt(Math.round(pct * 10_000));
+    const bps = Number((pct * 100).toFixed(4));
+    const feeUsd = safeNotional !== null ? Number(((safeNotional * pct) / 100).toFixed(8)) : null;
+    return {
+      enabled: ppm > 0n,
+      tierId: 'custom',
+      notionalUsd: safeNotional,
+      feeUsd,
+      effectiveRatePct: pct,
+      effectiveRateBps: bps,
+      effectiveRatePpm: ppm,
+      cappedAtUsd: null,
+    };
+  }
+
+  // 2. Globally disabled
+  if (!cfg.enabled) {
+    return {
+      enabled: false,
+      tierId: 'disabled',
+      notionalUsd: safeNotional,
+      feeUsd: safeNotional !== null ? 0 : null,
+      effectiveRatePct: 0,
+      effectiveRateBps: 0,
+      effectiveRatePpm: 0n,
+      cappedAtUsd: null,
+    };
+  }
+
+  // 3. Optional per-service flat rate override (e.g. {"transfer": 0})
+  if (
+    params?.service &&
+    Object.prototype.hasOwnProperty.call(cfg.serviceOverrides, params.service)
+  ) {
+    const overridePct = cfg.serviceOverrides[params.service]!;
+    if (overridePct <= 0) {
+      return {
+        enabled: false,
+        tierId: 'service_override',
+        notionalUsd: safeNotional,
+        feeUsd: safeNotional !== null ? 0 : null,
+        effectiveRatePct: 0,
+        effectiveRateBps: 0,
+        effectiveRatePpm: 0n,
+        cappedAtUsd: null,
+      };
+    }
+
+    let feeUsd = safeNotional !== null ? (safeNotional * overridePct) / 100 : null;
+    let cappedAtUsd: number | null = null;
+    let effectiveRatePct = overridePct;
+    if (feeUsd !== null && cfg.maxFeeUsd !== null && feeUsd > cfg.maxFeeUsd) {
+      feeUsd = cfg.maxFeeUsd;
+      cappedAtUsd = cfg.maxFeeUsd;
+      effectiveRatePct = (feeUsd / safeNotional!) * 100;
+    }
+    const roundedPct = Number(effectiveRatePct.toFixed(6));
+    const effectiveRatePpm = BigInt(Math.round(effectiveRatePct * 10_000));
+    const effectiveRateBps = Number((effectiveRatePct * 100).toFixed(4));
+    return {
+      enabled: effectiveRatePpm > 0n || (feeUsd !== null && feeUsd > 0),
+      tierId: 'service_override',
+      notionalUsd: safeNotional,
+      feeUsd: feeUsd !== null ? Number(feeUsd.toFixed(8)) : null,
+      effectiveRatePct: roundedPct,
+      effectiveRateBps,
+      effectiveRatePpm,
+      cappedAtUsd,
+    };
+  }
+
+  const tiers = cfg.tiers;
+  const fallbackTier = tiers[0];
+
+  // 4. Fallback when USD notional is unavailable or <= 0: use Tier 1 base rate
+  if (safeNotional === null || tiers.length === 0) {
+    const pct = fallbackTier ? fallbackTier.ratePct : cfg.ratePct;
+    const ppm = fallbackTier ? fallbackTier.ratePpm : cfg.ratePpm;
+    const bps = fallbackTier ? fallbackTier.rateBps : cfg.rateBps;
+    return {
+      enabled: ppm > 0n,
+      tierId: fallbackTier?.id || 'retail',
+      notionalUsd: null,
+      feeUsd: null,
+      effectiveRatePct: pct,
+      effectiveRateBps: bps,
+      effectiveRatePpm: ppm,
+      cappedAtUsd: null,
+    };
+  }
+
+  // 5. Progressive marginal summation across contiguous USD brackets
+  let rawFeeUsd = 0;
+  let activeTierId = fallbackTier!.id;
+  for (const tier of tiers) {
+    if (safeNotional <= tier.minUsd) break;
+    activeTierId = tier.id;
+    const upper = tier.maxUsd === null ? safeNotional : Math.min(safeNotional, tier.maxUsd);
+    const sliceUsd = Math.max(0, upper - tier.minUsd);
+    rawFeeUsd += (sliceUsd * tier.ratePct) / 100;
+  }
+
+  let cappedAtUsd: number | null = null;
+  if (cfg.maxFeeUsd !== null && rawFeeUsd > cfg.maxFeeUsd) {
+    rawFeeUsd = cfg.maxFeeUsd;
+    cappedAtUsd = cfg.maxFeeUsd;
+  }
+
+  const rawEffectivePct = (rawFeeUsd / safeNotional) * 100;
+  const effectiveRatePct = Number(rawEffectivePct.toFixed(6));
+  const effectiveRatePpm = BigInt(Math.round(effectiveRatePct * 10_000));
+  const effectiveRateBps = Number((effectiveRatePct * 100).toFixed(4));
+
+  return {
+    enabled: rawFeeUsd > 0 && (effectiveRatePpm > 0n || cappedAtUsd !== null),
+    tierId: activeTierId,
+    notionalUsd: safeNotional,
+    feeUsd: Number(rawFeeUsd.toFixed(8)),
+    effectiveRatePct,
+    effectiveRateBps,
+    effectiveRatePpm,
+    cappedAtUsd,
+  };
+}
+
+/**
+ * Exact integer BigInt platform fee calculation using parts-per-million
+ * (`1_000 / 1_000_000` for Tier 1 0.10%, stepping down smoothly by USD notional).
+ * Never overcharges on dust: if `grossRaw * effectiveRatePpm < 1_000_000n`, `feeRaw` rounds down to `0n`.
  */
 export function computePlatformFeeBigInt(
   grossRaw: bigint,
-  feePctOverride?: number
+  optsOrOverride?: PlatformFeeComputeOptions
 ): PlatformFeeCalculationBigInt {
-  const cfg = getPlatformFeeConfig();
-  const ratePct =
-    feePctOverride !== undefined && Number.isFinite(feePctOverride)
-      ? Math.max(0, Math.min(5, feePctOverride))
-      : cfg.ratePct;
-  const ratePpm = BigInt(Math.round(ratePct * 10_000));
-  const rateBps = Number((ratePct * 100).toFixed(4));
-  const enabled = (feePctOverride !== undefined ? ratePpm > 0n : cfg.enabled) && ratePpm > 0n;
+  const resolved = resolveTieredPlatformFee(normalizeComputeOptions(optsOrOverride));
 
-  if (!enabled || grossRaw <= 0n) {
+  if (!resolved.enabled || resolved.effectiveRatePpm <= 0n || grossRaw <= 0n) {
     return {
-      enabled,
-      ratePct,
-      rateBps,
-      ratePpm,
+      enabled: resolved.enabled,
+      tierId: resolved.tierId,
+      notionalUsd: resolved.notionalUsd,
+      cappedAtUsd: resolved.cappedAtUsd,
+      ratePct: resolved.effectiveRatePct,
+      rateBps: resolved.effectiveRateBps,
+      ratePpm: resolved.effectiveRatePpm,
       grossRaw: grossRaw > 0n ? grossRaw : 0n,
       feeRaw: 0n,
       netRaw: grossRaw > 0n ? grossRaw : 0n,
     };
   }
 
-  let feeRaw = (grossRaw * ratePpm) / PPM_DENOMINATOR;
+  let feeRaw = (grossRaw * resolved.effectiveRatePpm) / PPM_DENOMINATOR;
   if (feeRaw >= grossRaw) {
     feeRaw = grossRaw > 1n ? grossRaw - 1n : 0n;
   }
   return {
     enabled: true,
-    ratePct,
-    rateBps,
-    ratePpm,
+    tierId: resolved.tierId,
+    notionalUsd: resolved.notionalUsd,
+    cappedAtUsd: resolved.cappedAtUsd,
+    ratePct: resolved.effectiveRatePct,
+    rateBps: resolved.effectiveRateBps,
+    ratePpm: resolved.effectiveRatePpm,
     grossRaw,
     feeRaw,
     netRaw: grossRaw - feeRaw,
@@ -148,29 +448,76 @@ export function computePlatformFeeBigInt(
 }
 
 /**
- * Floating-point platform fee calculator for USD-denominated or UI/quote paths (perps, Polymarket, quotes).
+ * Exact BigInt inverse of `computePlatformFeeBigInt`:
+ * Given a required `targetNetRaw` (e.g. Linq's exact `0.520000 USDC` = `520_000n` deposit),
+ * computes the smallest `grossRaw` such that after `appendSuiPlatformFeeSplit` deducts
+ * `feeRaw = (grossRaw * ratePpm) / 1_000_000n`, the recipient receives `netRaw === targetNetRaw`
+ * (or at most `+1n` if an exact integer point doesn't exist, NEVER underpaying by even 1 base unit).
+ */
+export function computeGrossRawForExactNet(
+  targetNetRaw: bigint,
+  optsOrOverride?: PlatformFeeComputeOptions
+): PlatformFeeCalculationBigInt {
+  if (targetNetRaw <= 0n) {
+    return computePlatformFeeBigInt(0n, optsOrOverride);
+  }
+  const probe = computePlatformFeeBigInt(targetNetRaw, optsOrOverride);
+  if (!probe.enabled || probe.ratePpm <= 0n || probe.ratePpm >= PPM_DENOMINATOR) {
+    return probe;
+  }
+
+  const denom = PPM_DENOMINATOR - probe.ratePpm;
+  let candidate = (targetNetRaw * PPM_DENOMINATOR + (denom - 1n)) / denom;
+
+  // Walk downward if over-shooting, or upward if under-shooting, guaranteeing netRaw >= targetNetRaw
+  for (let i = 0; i < 6; i++) {
+    const check = computePlatformFeeBigInt(candidate, optsOrOverride);
+    if (check.netRaw === targetNetRaw) {
+      // Ensure minimal grossRaw yielding exact targetNetRaw
+      if (candidate > 1n) {
+        const prev = computePlatformFeeBigInt(candidate - 1n, optsOrOverride);
+        if (prev.netRaw === targetNetRaw) {
+          candidate -= 1n;
+          continue;
+        }
+      }
+      return check;
+    }
+    if (check.netRaw > targetNetRaw) {
+      const prev = computePlatformFeeBigInt(candidate - 1n, optsOrOverride);
+      if (prev.netRaw >= targetNetRaw) {
+        candidate -= 1n;
+      } else {
+        return check;
+      }
+    } else {
+      candidate += 1n;
+    }
+  }
+  return computePlatformFeeBigInt(candidate, optsOrOverride);
+}
+
+/**
+ * Floating-point progressive platform fee calculator for USD-denominated or UI/quote paths
+ * (perps, Polymarket, quotes, Stellar/SPL receipts).
  */
 export function computePlatformFeeFloat(
   grossAmount: number,
   decimals = 6,
-  feePctOverride?: number
+  optsOrOverride?: PlatformFeeComputeOptions
 ): PlatformFeeCalculationFloat {
-  const cfg = getPlatformFeeConfig();
-  const ratePct =
-    feePctOverride !== undefined && Number.isFinite(feePctOverride)
-      ? Math.max(0, Math.min(5, feePctOverride))
-      : cfg.ratePct;
-  const ratePpm = Math.round(ratePct * 10_000);
-  const rateBps = Number((ratePct * 100).toFixed(4));
-  const enabled = (feePctOverride !== undefined ? ratePpm > 0 : cfg.enabled) && ratePpm > 0;
+  const resolved = resolveTieredPlatformFee(normalizeComputeOptions(optsOrOverride));
   const safeGross = Number.isFinite(grossAmount) && grossAmount > 0 ? grossAmount : 0;
 
-  if (!enabled || safeGross <= 0) {
+  if (!resolved.enabled || safeGross <= 0) {
     return {
-      enabled,
-      ratePct,
-      rateBps,
-      ratePpm,
+      enabled: resolved.enabled,
+      tierId: resolved.tierId,
+      notionalUsd: resolved.notionalUsd,
+      cappedAtUsd: resolved.cappedAtUsd,
+      ratePct: resolved.effectiveRatePct,
+      rateBps: resolved.effectiveRateBps,
+      ratePpm: Number(resolved.effectiveRatePpm),
       grossAmount: safeGross,
       feeAmount: 0,
       netAmount: safeGross,
@@ -178,14 +525,17 @@ export function computePlatformFeeFloat(
   }
 
   const precision = Math.min(12, Math.max(2, decimals + 2));
-  const rawFee = (safeGross * ratePct) / 100;
+  const rawFee = (safeGross * resolved.effectiveRatePct) / 100;
   const feeAmount = Number(rawFee.toFixed(precision));
   const netAmount = Number(Math.max(0, safeGross - feeAmount).toFixed(precision));
   return {
     enabled: true,
-    ratePct,
-    rateBps,
-    ratePpm,
+    tierId: resolved.tierId,
+    notionalUsd: resolved.notionalUsd,
+    cappedAtUsd: resolved.cappedAtUsd,
+    ratePct: resolved.effectiveRatePct,
+    rateBps: resolved.effectiveRateBps,
+    ratePpm: Number(resolved.effectiveRatePpm),
     grossAmount: safeGross,
     feeAmount,
     netAmount,
@@ -203,12 +553,13 @@ function safeNormalizeSuiAddr(addr?: string | null): string | null {
 }
 
 /**
- * Atomically splits `0.001%` (configured via `IWALLET_PLATFORM_FEE_PCT`) from a Sui `Coin<T>`
- * inside an active Programmable Transaction Block and transfers it to the configured Sui Fee Treasury.
+ * Atomically splits the effective volume-tiered platform fee (0.10% base -> 0.01% whale)
+ * from a Sui `Coin<T>` inside an active Programmable Transaction Block and transfers it
+ * to the configured Sui Fee Treasury.
  *
  * Safely no-ops (returns `collectedOnChain: false`) if:
- * - platform fee is disabled,
- * - `feeRaw === 0n` (dust amount below 100,000 base units),
+ * - platform fee is disabled (or service override is 0%),
+ * - `feeRaw === 0n` (dust amount whose fee rounds below 1 base unit),
  * - no valid Sui treasury address is available,
  * - the recipient equals the fee treasury (never self-charges), or
  * - `tx` is a minimal unit-test mock without `splitCoins`.
@@ -218,6 +569,8 @@ export function appendSuiPlatformFeeSplit(
   params: {
     coin: TransactionObjectArgument;
     grossRaw: bigint;
+    notionalUsd?: number | null;
+    feePctOverride?: number;
     treasuryAddress?: string | null;
     fallbackTreasuryAddress?: string | null;
     skipIfRecipientMatches?: string | null;
@@ -234,7 +587,11 @@ export function appendSuiPlatformFeeSplit(
   collectedOnChain: boolean;
 } {
   const network = params.network ?? getSuiNetwork();
-  const calc = computePlatformFeeBigInt(params.grossRaw);
+  const calc = computePlatformFeeBigInt(params.grossRaw, {
+    notionalUsd: params.notionalUsd,
+    service: params.service,
+    feePctOverride: params.feePctOverride,
+  });
   const resolvedTreasury =
     safeNormalizeSuiAddr(params.treasuryAddress) ||
     safeNormalizeSuiAddr(getSuiFeeTreasuryAddress(network, params.fallbackTreasuryAddress));
@@ -262,6 +619,9 @@ export function appendSuiPlatformFeeSplit(
 
   const receipt: PlatformFeeReceipt = {
     enabled: calc.enabled,
+    tierId: calc.tierId,
+    notionalUsd: calc.notionalUsd,
+    ...(calc.cappedAtUsd !== null ? { cappedAtUsd: calc.cappedAtUsd } : {}),
     ratePct: calc.ratePct,
     rateBps: calc.rateBps,
     ratePpm: Number(calc.ratePpm),
@@ -291,12 +651,15 @@ export function appendSuiPlatformFeeSplit(
 }
 
 /**
- * Builds an atomic Solana `SystemProgram.transfer` instruction routing `0.001%` of `grossLamports`
- * to the configured Solana Fee Treasury (per-cluster `IWALLET_FEE_TREASURY_ADDRESS_SOLANA_<ENV>`).
+ * Builds an atomic Solana `SystemProgram.transfer` instruction routing the effective
+ * volume-tiered platform fee (0.10% base -> 0.01% whale) of `grossLamports` to the configured
+ * Solana Fee Treasury (per-cluster `IWALLET_FEE_TREASURY_ADDRESS_SOLANA_<ENV>`).
  */
 export function buildSolanaPlatformFeeTransferIx(params: {
   fromPubkey: PublicKey;
   grossLamports: bigint;
+  notionalUsd?: number | null;
+  feePctOverride?: number;
   treasuryPubkey?: PublicKey | string | null;
   fallbackTreasuryPubkey?: PublicKey | string | null;
   skipIfRecipientMatches?: PublicKey | string | null;
@@ -310,7 +673,11 @@ export function buildSolanaPlatformFeeTransferIx(params: {
   netLamports: bigint;
 } {
   const cluster = params.cluster ?? getSolanaCluster();
-  const calc = computePlatformFeeBigInt(params.grossLamports);
+  const calc = computePlatformFeeBigInt(params.grossLamports, {
+    notionalUsd: params.notionalUsd,
+    service: params.service,
+    feePctOverride: params.feePctOverride,
+  });
 
   let treasury: PublicKey | null = null;
   if (params.treasuryPubkey instanceof PublicKey) {
@@ -356,6 +723,9 @@ export function buildSolanaPlatformFeeTransferIx(params: {
 
   const receipt: PlatformFeeReceipt = {
     enabled: calc.enabled,
+    tierId: calc.tierId,
+    notionalUsd: calc.notionalUsd,
+    ...(calc.cappedAtUsd !== null ? { cappedAtUsd: calc.cappedAtUsd } : {}),
     ratePct: calc.ratePct,
     rateBps: calc.rateBps,
     ratePpm: Number(calc.ratePpm),
@@ -386,7 +756,7 @@ export function buildSolanaPlatformFeeTransferIx(params: {
 
 /**
  * Builds a structured fee receipt for quoted/off-chain-settled or USD-notional operations
- * (Perps positions, Polymarket cross-chain orders, SPL token swaps, etc.).
+ * (Perps positions, Polymarket cross-chain orders, SPL token swaps, Stellar vaults, etc.).
  */
 export function buildPlatformFeeReceipt(params: {
   chain: PlatformFeeChain;
@@ -395,14 +765,26 @@ export function buildPlatformFeeReceipt(params: {
   asset: string;
   decimals?: number;
   grossAmount: number;
+  notionalUsd?: number | null;
+  feePctOverride?: number;
   treasuryAddress?: string | null;
   collectedOnChain?: boolean;
   txDigest?: string | null;
   reference?: string | null;
 }): PlatformFeeReceipt {
   const decimals = params.decimals ?? 6;
-  const calc = computePlatformFeeFloat(params.grossAmount, decimals);
+  const calc = computePlatformFeeFloat(params.grossAmount, decimals, {
+    notionalUsd: params.notionalUsd,
+    service: params.service,
+    feePctOverride: params.feePctOverride,
+  });
   const scale = 10 ** Math.min(9, decimals);
+  const grossRawBig = BigInt(Math.max(0, Math.round(calc.grossAmount * scale)));
+  const bigCalc = computePlatformFeeBigInt(grossRawBig, {
+    notionalUsd: params.notionalUsd,
+    service: params.service,
+    feePctOverride: params.feePctOverride,
+  });
   const resolvedTreasury =
     params.treasuryAddress ??
     (params.chain === 'sui'
@@ -411,10 +793,15 @@ export function buildPlatformFeeReceipt(params: {
         ? getSolanaFeeTreasuryPublicKey()?.toBase58() ?? null
         : params.chain === 'stellar'
           ? getStellarFeeTreasuryAddress()
-          : getEvmFeeTreasuryAddress());
+          : params.chain === 'cardano'
+            ? getCardanoFeeTreasuryAddress()
+            : getEvmFeeTreasuryAddress());
 
   return {
     enabled: calc.enabled,
+    tierId: calc.tierId,
+    notionalUsd: calc.notionalUsd,
+    ...(calc.cappedAtUsd !== null ? { cappedAtUsd: calc.cappedAtUsd } : {}),
     ratePct: calc.ratePct,
     rateBps: calc.rateBps,
     ratePpm: calc.ratePpm,
@@ -426,9 +813,9 @@ export function buildPlatformFeeReceipt(params: {
     grossAmount: calc.grossAmount,
     feeAmount: calc.feeAmount,
     netAmount: calc.netAmount,
-    grossRaw: String(Math.round(calc.grossAmount * scale)),
-    feeRaw: String(Math.round(calc.feeAmount * scale)),
-    netRaw: String(Math.round(calc.netAmount * scale)),
+    grossRaw: bigCalc.grossRaw.toString(),
+    feeRaw: bigCalc.feeRaw.toString(),
+    netRaw: bigCalc.netRaw.toString(),
     treasuryAddress: resolvedTreasury,
     collectedOnChain: Boolean(params.collectedOnChain),
     txDigest: params.txDigest ?? null,
@@ -464,7 +851,10 @@ export function getPlatformFeeLedgerSummary(opts?: {
   const cfg = getPlatformFeeConfig();
   const ledger = readLedger();
 
-  const totalsByChainAsset: Record<string, { chain: string; asset: string; txCount: number; totalFeeAmount: number; totalGrossVolume: number }> = {};
+  const totalsByChainAsset: Record<
+    string,
+    { chain: string; asset: string; txCount: number; totalFeeAmount: number; totalGrossVolume: number }
+  > = {};
   const totalsByService: Record<string, { service: string; txCount: number }> = {};
 
   for (const ev of ledger.events) {
@@ -492,14 +882,29 @@ export function getPlatformFeeLedgerSummary(opts?: {
     totalsByService[ev.service]!.txCount += 1;
   }
 
+  const serializedTiers = cfg.tiers.map((t) => ({
+    id: t.id,
+    minUsd: t.minUsd,
+    maxUsd: t.maxUsd,
+    ratePct: t.ratePct,
+    rateBps: t.rateBps,
+    ratePpm: Number(t.ratePpm),
+  }));
+  const topRate = serializedTiers[0]?.ratePct ?? cfg.ratePct;
+  const bottomRate = serializedTiers[serializedTiers.length - 1]?.ratePct ?? cfg.ratePct;
+
   return {
     ok: true,
     schedule: {
       enabled: cfg.enabled,
+      mode: 'progressive' as const,
       ratePct: cfg.ratePct,
       rateBps: cfg.rateBps,
       ratePpm: Number(cfg.ratePpm),
-      label: `${cfg.ratePct}% interim universal service fee (all chains)`,
+      maxFeeUsd: cfg.maxFeeUsd,
+      serviceOverrides: cfg.serviceOverrides,
+      tiers: serializedTiers,
+      label: `Progressive ${topRate}% → ${bottomRate}% volume-tiered fee (all chains)`,
     },
     treasuries: {
       sui: {
@@ -513,7 +918,12 @@ export function getPlatformFeeLedgerSummary(opts?: {
         'mainnet-beta':
           getSolanaFeeTreasuryPublicKey('mainnet-beta', opts?.solanaFallbackTreasury)?.toBase58() ?? null,
       },
+      stellar: {
+        testnet: getStellarFeeTreasuryAddress('testnet'),
+        mainnet: getStellarFeeTreasuryAddress('mainnet'),
+      },
       evm: getEvmFeeTreasuryAddress(),
+      cardano: getCardanoFeeTreasuryAddress(),
     },
     stats: {
       recordedTransactions: ledger.events.length,

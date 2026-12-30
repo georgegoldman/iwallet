@@ -22,9 +22,27 @@ import {
   type SolanaClusterId,
   type StellarNetworkId,
 } from '../utils/constants.js';
+import {
+  isValidEvmAddress,
+  normalizeEvmChainId,
+  toChecksumEvmAddress,
+} from '../evm/evm-chains.js';
+import {
+  isValidCardanoMainnetAddress,
+  normalizeCardanoMainnetAddress,
+} from '../cardano/cardano-primitives.js';
 
-export type CrossChainId = 'sui' | 'stellar' | 'solana';
-export type SecondaryChainId = 'stellar' | 'solana';
+export type CrossChainId =
+  | 'sui'
+  | 'stellar'
+  | 'solana'
+  | 'polygon'
+  | 'base'
+  | 'bnb'
+  | 'arbitrum'
+  | 'evm'
+  | 'cardano';
+export type SecondaryChainId = 'stellar' | 'solana' | 'evm' | 'cardano';
 
 export interface CrossChainBindingRow {
   id: string;
@@ -189,6 +207,9 @@ export function normalizeSecondaryNetwork(
 ): string {
   if (chain === 'stellar') {
     return normalizeStellarNetwork(rawNetwork || undefined, getStellarNetwork());
+  }
+  if (chain === 'evm' || chain === 'cardano') {
+    return 'mainnet';
   }
   return normalizeSolanaCluster(rawNetwork || undefined, getSolanaCluster());
 }
@@ -451,12 +472,23 @@ export async function bindSolanaVaultForAuthenticatedUser(params: {
   user: UpsertCrossChainBindingInput['user'];
 }): Promise<CrossChainBindingRow | null> {
   const cluster = normalizeSolanaCluster(params.cluster || undefined, getSolanaCluster());
-  const programId = getSolanaVaultProgramId(cluster);
-  if (!programId || !isValidSolanaBase58Address(params.ownerAddress)) {
+  if (!isValidSolanaBase58Address(params.ownerAddress)) {
     return null;
   }
-  const { deriveSolanaVaultPdas } = await import('../solana/solana-vault.service.js');
   const ownerPk = new PublicKey(params.ownerAddress.trim());
+  const programId = getSolanaVaultProgramId(cluster);
+  if (!programId) {
+    // $0-Deployment Solana Mainnet mode: bind the user's non-custodial base58 account directly
+    return upsertCrossChainVaultBinding({
+      chain: 'solana',
+      network: cluster,
+      ownerAddress: ownerPk.toBase58(),
+      vaultAddress: ownerPk.toBase58(),
+      vaultPda: null,
+      user: params.user,
+    });
+  }
+  const { deriveSolanaVaultPdas } = await import('../solana/solana-vault.service.js');
   const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, ownerPk);
   return upsertCrossChainVaultBinding({
     chain: 'solana',
@@ -464,6 +496,54 @@ export async function bindSolanaVaultForAuthenticatedUser(params: {
     ownerAddress: ownerPk.toBase58(),
     vaultAddress: treasuryPda.toBase58(),
     vaultPda: vaultPda.toBase58(),
+    user: params.user,
+  });
+}
+
+/**
+ * Binds ONE $0-deployment checksummed 20-byte EVM address (`0x...`) to `@username` across
+ * Polygon, Base, BNB Smart Chain, and Arbitrum One simultaneously.
+ */
+export async function bindEvmAccountForAuthenticatedUser(params: {
+  evmAddress: string;
+  smartAccountAddress?: string | null;
+  user: UpsertCrossChainBindingInput['user'];
+}): Promise<CrossChainBindingRow | null> {
+  if (!isValidEvmAddress(params.evmAddress)) {
+    return null;
+  }
+  const checksumOwner = toChecksumEvmAddress(params.evmAddress);
+  const checksumVault =
+    params.smartAccountAddress && isValidEvmAddress(params.smartAccountAddress)
+      ? toChecksumEvmAddress(params.smartAccountAddress)
+      : checksumOwner;
+  return upsertCrossChainVaultBinding({
+    chain: 'evm',
+    network: 'mainnet',
+    ownerAddress: checksumOwner,
+    vaultAddress: checksumVault,
+    vaultPda: checksumVault !== checksumOwner ? checksumVault : null,
+    user: params.user,
+  });
+}
+
+/**
+ * Binds ONE $0-deployment Cardano Mainnet payment address (`addr1...`) to `@username`.
+ */
+export async function bindCardanoAccountForAuthenticatedUser(params: {
+  cardanoAddress: string;
+  user: UpsertCrossChainBindingInput['user'];
+}): Promise<CrossChainBindingRow | null> {
+  const norm = normalizeCardanoMainnetAddress(params.cardanoAddress);
+  if (!norm) {
+    return null;
+  }
+  return upsertCrossChainVaultBinding({
+    chain: 'cardano',
+    network: 'mainnet',
+    ownerAddress: norm.address,
+    vaultAddress: norm.address,
+    vaultPda: null,
     user: params.user,
   });
 }
@@ -843,8 +923,26 @@ export async function resolveCrossChainRecipient(params: {
     };
   }
 
-  const network = normalizeSecondaryNetwork(chain, params.network);
-  const chainLabel = chain === 'stellar' ? 'Stellar' : 'Solana';
+  const evmKind = chain === 'evm' ? 'evm' : normalizeEvmChainId(chain);
+  const storageChain: SecondaryChainId =
+    evmKind !== null ? 'evm' : (chain as 'stellar' | 'solana' | 'cardano');
+  const network = normalizeSecondaryNetwork(storageChain, params.network);
+  const chainLabel =
+    chain === 'stellar'
+      ? 'Stellar'
+      : chain === 'solana'
+        ? 'Solana'
+        : chain === 'cardano'
+          ? 'Cardano'
+          : chain === 'polygon'
+            ? 'Polygon'
+            : chain === 'base'
+              ? 'Base'
+              : chain === 'bnb'
+                ? 'BNB Chain'
+                : chain === 'arbitrum'
+                  ? 'Arbitrum'
+                  : 'EVM';
 
   if (!raw) {
     return {
@@ -856,7 +954,112 @@ export async function resolveCrossChainRecipient(params: {
   }
 
   // 1. Direct native address fast-path
-  if (chain === 'stellar') {
+  if (storageChain === 'evm') {
+    if (isValidEvmAddress(raw)) {
+      const canonical = toChecksumEvmAddress(raw);
+      const short = shortCrossChainAddress(canonical);
+      return {
+        status: 'raw_address',
+        chain,
+        network,
+        isPlatformUser: false,
+        targetAddress: canonical,
+        shortAddress: short,
+        displayLabel: short,
+      };
+    }
+    if (/^0x[0-9a-fA-F]{41,}$/.test(raw)) {
+      return {
+        status: 'invalid',
+        chain,
+        network,
+        message: `That is a 32-byte Sui address, not a 20-byte ${chainLabel} EVM address. Enter a @username (e.g. @david) or a 0x… (40-hex) EVM address.`,
+      };
+    }
+    if (isValidStellarAccountId(raw) || isValidStellarContractId(raw)) {
+      return {
+        status: 'invalid',
+        chain,
+        network,
+        message: `That is a Stellar address, not a ${chainLabel} EVM address.`,
+      };
+    }
+    if (isValidSolanaBase58Address(raw)) {
+      return {
+        status: 'invalid',
+        chain,
+        network,
+        message: `That looks like a Solana address, not a ${chainLabel} EVM address.`,
+      };
+    }
+    if (isValidCardanoMainnetAddress(raw)) {
+      return {
+        status: 'invalid',
+        chain,
+        network,
+        message: `That is a Cardano address, not a ${chainLabel} EVM address.`,
+      };
+    }
+  } else if (chain === 'cardano') {
+    const cardanoNorm = normalizeCardanoMainnetAddress(raw);
+    if (cardanoNorm) {
+      const short = shortCrossChainAddress(cardanoNorm.address);
+      return {
+        status: 'raw_address',
+        chain: 'cardano',
+        network,
+        isPlatformUser: false,
+        targetAddress: cardanoNorm.address,
+        shortAddress: short,
+        displayLabel: short,
+      };
+    }
+    if (raw.toLowerCase().startsWith('addr_test1')) {
+      return {
+        status: 'invalid',
+        chain: 'cardano',
+        network,
+        message:
+          'That is a Cardano Testnet (addr_test1…) address. Enter a Cardano Mainnet (addr1…) address or @username.',
+      };
+    }
+    if (raw.toLowerCase().startsWith('stake1')) {
+      return {
+        status: 'invalid',
+        chain: 'cardano',
+        network,
+        message:
+          'That is a Cardano stake/reward address (stake1…), not a payment address. Enter an addr1… payment address or @username.',
+      };
+    }
+    if (/^0x[0-9a-fA-F]{16,}$/.test(raw)) {
+      return {
+        status: 'invalid',
+        chain: 'cardano',
+        network,
+        message:
+          'That is a 0x Sui/EVM address, not a Cardano address. Enter a @username (e.g. @david) or a Cardano addr1… address.',
+      };
+    }
+    if (isValidStellarAccountId(raw) || isValidStellarContractId(raw)) {
+      return {
+        status: 'invalid',
+        chain: 'cardano',
+        network,
+        message:
+          'That is a Stellar address, not a Cardano address. Enter a @username or a Cardano addr1… address.',
+      };
+    }
+    if (isValidSolanaBase58Address(raw)) {
+      return {
+        status: 'invalid',
+        chain: 'cardano',
+        network,
+        message:
+          'That looks like a Solana address, not a Cardano address. Enter a @username or a Cardano addr1… address.',
+      };
+    }
+  } else if (chain === 'stellar') {
     if (isValidStellarAccountId(raw) || isValidStellarContractId(raw)) {
       const short = shortCrossChainAddress(raw);
       return {
@@ -956,6 +1159,19 @@ export async function resolveCrossChainRecipient(params: {
             displayLabel: `${matchedAlias} (${short})`,
           };
         }
+        if (storageChain === 'evm' && isValidEvmAddress(candidate)) {
+          const canonical = toChecksumEvmAddress(candidate);
+          const short = shortCrossChainAddress(canonical);
+          return {
+            status: 'raw_address',
+            chain,
+            network,
+            isPlatformUser: false,
+            targetAddress: canonical,
+            shortAddress: short,
+            displayLabel: `${matchedAlias} (${short})`,
+          };
+        }
         if (chain === 'solana' && isValidSolanaBase58Address(candidate)) {
           const canonical = new PublicKey(candidate).toBase58();
           const short = shortCrossChainAddress(canonical);
@@ -968,6 +1184,21 @@ export async function resolveCrossChainRecipient(params: {
             shortAddress: short,
             displayLabel: `${matchedAlias} (${short})`,
           };
+        }
+        if (chain === 'cardano') {
+          const cardanoNorm = normalizeCardanoMainnetAddress(candidate);
+          if (cardanoNorm) {
+            const short = shortCrossChainAddress(cardanoNorm.address);
+            return {
+              status: 'raw_address',
+              chain: 'cardano',
+              network,
+              isPlatformUser: false,
+              targetAddress: cardanoNorm.address,
+              shortAddress: short,
+              displayLabel: `${matchedAlias} (${short})`,
+            };
+          }
         }
       }
     }
@@ -1023,7 +1254,7 @@ export async function resolveCrossChainRecipient(params: {
 
   const binding = params.deps?.findBindingFn
     ? await params.deps.findBindingFn({
-        chain,
+        chain: storageChain,
         network,
         handle: label,
         domain,
@@ -1032,7 +1263,7 @@ export async function resolveCrossChainRecipient(params: {
         suiAddress: identityMeta?.suiAddress,
       })
     : await defaultFindBindingForRecipient({
-        chain,
+        chain: storageChain,
         network,
         handle: label,
         domain,
@@ -1044,32 +1275,36 @@ export async function resolveCrossChainRecipient(params: {
   if (!binding || !binding.vault_address) {
     return {
       status: 'chain_vault_not_activated',
-      chain,
+      chain: storageChain,
       network,
       label,
       handle: `@${label}`,
       domain,
       matchedAlias,
-      message: `@${label} (${domain}) hasn't linked a ${chainLabel} ${network} vault yet. Ask them to sign into iWallet once so their ${chainLabel} receiving vault binds to @${label}.`,
+      message: `@${label} (${domain}) hasn't linked a ${chainLabel} ${network} account yet. Ask them to sign into iWallet once to enable $0-deploy ${chainLabel} receiving for @${label}.`,
     };
   }
 
   const targetAddress = binding.vault_address.trim();
   const validTarget =
-    chain === 'stellar'
-      ? isValidStellarContractId(targetAddress) || isValidStellarAccountId(targetAddress)
-      : isValidSolanaBase58Address(targetAddress);
+    storageChain === 'evm'
+      ? isValidEvmAddress(targetAddress)
+      : storageChain === 'cardano'
+        ? isValidCardanoMainnetAddress(targetAddress)
+        : storageChain === 'stellar'
+          ? isValidStellarContractId(targetAddress) || isValidStellarAccountId(targetAddress)
+          : isValidSolanaBase58Address(targetAddress);
 
   if (!validTarget) {
     return {
       status: 'chain_vault_not_activated',
-      chain,
+      chain: storageChain,
       network,
       label,
       handle: `@${label}`,
       domain,
       matchedAlias,
-      message: `@${label} (${domain}) does not have a valid ${chainLabel} ${network} vault address bound yet.`,
+      message: `@${label} (${domain}) does not have a valid ${chainLabel} ${network} address bound yet.`,
     };
   }
 
@@ -1077,7 +1312,7 @@ export async function resolveCrossChainRecipient(params: {
   if (params.deps?.checkVaultDeployedFn) {
     vaultDeployed = await params.deps
       .checkVaultDeployedFn({
-        chain,
+        chain: storageChain,
         network,
         ownerAddress: binding.owner_address,
         vaultAddress: targetAddress,

@@ -3,6 +3,11 @@ import {
   rollbackSharedMemory,
   type ImmutableSharedMemoryState,
 } from '../agent/shared-memory.js';
+import { groundCrossChainIntent } from '../agent/cross-chain-intent.js';
+import {
+  summarizeTransactionFlow,
+  type TransactionFlowBlueprint,
+} from './transaction-flow.js';
 import type { AgentId } from '../mcp/tools/types.js';
 import type { RouteDecision } from '../agents/wallet/route-planner.js';
 import type { AgentDelta } from './agent-delta.js';
@@ -36,6 +41,7 @@ export class OrchestratorBlackboard {
   private readonly routeDecisions: RouteDecision[] = [];
   private readonly userDecisions: Array<{ decision: UserDecisionKind; detail?: string; at: number }> = [];
   private serverAuthorizedExternal = false;
+  private transactionFlow: TransactionFlowBlueprint | null = null;
 
   constructor(
     planId: string,
@@ -57,6 +63,14 @@ export class OrchestratorBlackboard {
 
   setServerAuthorizedExternal(authorized: boolean): void {
     this.serverAuthorizedExternal = authorized;
+  }
+
+  setTransactionFlow(flow: TransactionFlowBlueprint | null): void {
+    this.transactionFlow = flow;
+  }
+
+  getTransactionFlow(): TransactionFlowBlueprint | null {
+    return this.transactionFlow;
   }
 
   /**
@@ -108,6 +122,65 @@ export class OrchestratorBlackboard {
         source: 'user_utterance',
         isExternal: false,
       });
+    }
+    // Stellar G... / C... StrKey addresses explicitly mentioned
+    const stellarMatches = text.match(/(?<![A-Za-z0-9_:/.-])[GC][A-Z2-7]{55}(?![A-Za-z0-9_])/g) || [];
+    for (const addr of stellarMatches) {
+      this.recordEntity({
+        key: `recipient:${addr.toLowerCase()}`,
+        kind: 'recipient',
+        label: addr,
+        value: addr,
+        verified: true,
+        source: 'user_utterance',
+        isExternal: true,
+      });
+    }
+    // Grounded cross-chain transfer/swap entities (origin/destination assets, amount, recipient)
+    const crossChain = groundCrossChainIntent(text);
+    if (crossChain) {
+      if (crossChain.originAsset) {
+        this.recordEntity({
+          key: `asset:origin:${crossChain.originAsset.toLowerCase()}`,
+          kind: 'asset',
+          label: `${crossChain.originAsset} (${crossChain.originChain || 'origin'})`,
+          value: crossChain.originAsset,
+          verified: true,
+          source: 'user_utterance',
+        });
+      }
+      if (crossChain.destinationAsset) {
+        this.recordEntity({
+          key: `asset:dest:${crossChain.destinationAsset.toLowerCase()}`,
+          kind: 'asset',
+          label: `${crossChain.destinationAsset} (${crossChain.destinationChain || 'dest'})`,
+          value: crossChain.destinationAsset,
+          verified: true,
+          source: 'user_utterance',
+        });
+      }
+      if (typeof crossChain.amount === 'number' && crossChain.amount > 0) {
+        this.recordEntity({
+          key: 'amount:cross_chain',
+          kind: 'amount',
+          label: String(crossChain.amount),
+          value: String(crossChain.amount),
+          verified: true,
+          source: 'user_utterance',
+        });
+      }
+      if (crossChain.recipient) {
+        const lowerRecip = crossChain.recipient.toLowerCase();
+        this.recordEntity({
+          key: `recipient:${lowerRecip}`,
+          kind: 'recipient',
+          label: crossChain.recipient,
+          value: crossChain.recipient,
+          verified: true,
+          source: 'user_utterance',
+          isExternal: !crossChain.recipient.startsWith('@') && !lowerRecip.endsWith('.iwallet.sui'),
+        });
+      }
     }
   }
 
@@ -284,6 +357,9 @@ export class OrchestratorBlackboard {
       entities,
       dependencyOutputs: depOutputs,
       sharedMemory: this.sharedMemory,
+      ...(this.transactionFlow
+        ? { transactionFlow: summarizeTransactionFlow(this.transactionFlow) }
+        : {}),
       serverAuthorizedExternal: this.serverAuthorizedExternal,
     };
   }

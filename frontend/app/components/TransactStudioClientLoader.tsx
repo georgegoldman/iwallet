@@ -4,7 +4,7 @@ import React from 'react';
 import dynamic from 'next/dynamic';
 import ThemeBootScreen from './ThemeBootScreen';
 
-export type StudioInitialView = 'hub' | 'voice' | 'chat' | 'settings';
+export type StudioInitialView = 'hub' | 'voice' | 'chat' | 'settings' | 'transactions';
 
 const DynamicTransactStudio = dynamic(() => import('./TransactStudio'), {
   ssr: false,
@@ -23,8 +23,8 @@ export default function TransactStudioClientLoader({
   initialView?: StudioInitialView;
   initialConversationId?: string | null;
 }) {
-  if (initialView === 'settings') {
-    return <DynamicSettingsStudio initialView="settings" />;
+  if (initialView === 'settings' || initialView === 'transactions') {
+    return <DynamicSettingsStudio initialView={initialView} />;
   }
   return (
     <DynamicTransactStudio

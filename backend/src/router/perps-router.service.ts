@@ -256,6 +256,7 @@ export class PerpsRouterService {
       asset: 'USDC',
       decimals: 6,
       grossAmount: risk.notionalUsd,
+      notionalUsd: risk.notionalUsd,
       collectedOnChain: false,
       reference: `${protocol}:${params.side}:${params.market}:${params.leverage}x`,
     });

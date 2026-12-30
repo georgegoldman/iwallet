@@ -5,6 +5,8 @@ import {
   isValidDiscordWebhook,
   isValidTelegramConfig,
   maskDiscordWebhook,
+  pruneExpiredWatcherNotifications,
+  WATCHER_NOTIFICATION_TTL_MS,
   type SharedChannelDeliveryStatus,
 } from '../shared/alert-delivery.engine.js';
 import { CoinGeckoAnalystService } from '../solana/coingecko-analyst.service.js';
@@ -265,11 +267,19 @@ export class StellarAlertBriefService implements OnModuleInit, OnModuleDestroy {
     }, 5 * 60_000);
   }
 
+  private pruneExpiredFeed(nowMs: number = Date.now()): void {
+    this.feed = pruneExpiredWatcherNotifications(this.feed, nowMs);
+    for (const [sym, ts] of this.lastSpikeAlertBySymbol.entries()) {
+      if (nowMs - ts >= WATCHER_NOTIFICATION_TTL_MS) this.lastSpikeAlertBySymbol.delete(sym);
+    }
+  }
+
   private async tickBackgroundMonitors(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     try {
       const now = Date.now();
+      this.pruneExpiredFeed(now);
       if (
         this.config.spikeMonitorEnabled &&
         now - this.lastSpikeCheckAtMs >= Math.max(5, this.config.spikeCheckIntervalMinutes) * 60_000
@@ -316,7 +326,8 @@ export class StellarAlertBriefService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  getFeed(): StellarAlertFeedEntry[] {
+  getFeed(nowMs: number = Date.now()): StellarAlertFeedEntry[] {
+    this.pruneExpiredFeed(nowMs);
     return [...this.feed];
   }
 
@@ -452,8 +463,11 @@ export class StellarAlertBriefService implements OnModuleInit, OnModuleDestroy {
   }
 
   private pushFeedEntry(entry: StellarAlertFeedEntry): void {
-    this.feed.unshift(entry);
-    if (this.feed.length > 40) this.feed.length = 40;
+    this.pruneExpiredFeed();
+    this.feed = pruneExpiredWatcherNotifications([
+      entry,
+      ...this.feed.filter((f) => f.id !== entry.id),
+    ]).slice(0, 40);
     this.gateway?.broadcastSystemAlert({
       id: entry.id,
       chain: 'stellar',

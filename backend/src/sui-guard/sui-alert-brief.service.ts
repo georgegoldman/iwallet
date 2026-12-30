@@ -5,6 +5,8 @@ import {
   isValidDiscordWebhook,
   isValidTelegramConfig,
   maskDiscordWebhook,
+  pruneExpiredWatcherNotifications,
+  WATCHER_NOTIFICATION_TTL_MS,
   type SharedChannelDeliveryStatus,
 } from '../shared/alert-delivery.engine.js';
 import { getSuiAlertDeliveryDefaults } from '../utils/constants.js';
@@ -238,11 +240,22 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private pruneExpiredFeed(nowMs: number = Date.now()): void {
+    this.feed = pruneExpiredWatcherNotifications(this.feed, nowMs);
+    for (const [sym, ts] of this.lastSpikeAlertBySymbol.entries()) {
+      if (nowMs - ts >= WATCHER_NOTIFICATION_TTL_MS) this.lastSpikeAlertBySymbol.delete(sym);
+    }
+    for (const [k, ts] of this.seenHeadlineAlertKeys.entries()) {
+      if (nowMs - ts >= WATCHER_NOTIFICATION_TTL_MS) this.seenHeadlineAlertKeys.delete(k);
+    }
+  }
+
   private async tickScheduler(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     try {
       const now = Date.now();
+      this.pruneExpiredFeed(now);
       if (
         this.config.dailyBriefEnabled &&
         now - this.lastDailyBriefAtMs >= this.config.dailyBriefIntervalMinutes * 60_000
@@ -289,7 +302,8 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  getFeed(): SuiAlertFeedEntry[] {
+  getFeed(nowMs: number = Date.now()): SuiAlertFeedEntry[] {
+    this.pruneExpiredFeed(nowMs);
     return [...this.feed];
   }
 
@@ -424,7 +438,11 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
     });
 
     const full: SuiAlertFeedEntry = { ...entry, deliveries };
-    this.feed = [full, ...this.feed.filter((f) => f.id !== full.id)].slice(0, 40);
+    this.pruneExpiredFeed();
+    this.feed = pruneExpiredWatcherNotifications([
+      full,
+      ...this.feed.filter((f) => f.id !== full.id),
+    ]).slice(0, 40);
     return full;
   }
 

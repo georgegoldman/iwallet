@@ -4,6 +4,8 @@ import type { AuthUser } from './user-context.js';
 export const ACTIVE_SESSIONS_FALLBACK_DB_KEY = 'auth_active_sessions';
 const HEARTBEAT_THROTTLE_MS = 45_000;
 const MAX_FALLBACK_SESSIONS = 400;
+const MAX_MEMORY_SESSIONS = 4_000;
+const FALLBACK_FLUSH_DEBOUNCE_MS = 150;
 
 export interface TrackedSessionRecord {
   jti: string;
@@ -64,6 +66,8 @@ export class SessionRegistry {
   private tableStatus: 'unknown' | 'available' | 'fallback' = 'unknown';
   private fallbackHydrated = false;
   private fallbackQueue: Promise<void> = Promise.resolve();
+  private fallbackPendingMutations: Array<(map: Map<string, TrackedSessionRecord>) => void> = [];
+  private fallbackFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly ephemeralTestMode: boolean;
 
   constructor(opts: { ephemeralTestMode?: boolean } = {}) {
@@ -196,13 +200,23 @@ export class SessionRegistry {
   }
 
   private pruneMemory(): void {
-    if (this.sessions.size <= 1000) return;
+    if (this.sessions.size <= MAX_MEMORY_SESSIONS) return;
     const nowMs = Date.now();
     for (const [k, v] of this.sessions) {
       const expMs = new Date(v.expires_at).getTime();
       if (v.revoked_at || (Number.isFinite(expMs) && expMs <= nowMs)) {
         this.sessions.delete(k);
         this.lastHeartbeatPersistMs.delete(k);
+      }
+    }
+    if (this.sessions.size > MAX_MEMORY_SESSIONS) {
+      const excess = this.sessions.size - MAX_MEMORY_SESSIONS;
+      let removed = 0;
+      for (const k of this.sessions.keys()) {
+        this.sessions.delete(k);
+        this.lastHeartbeatPersistMs.delete(k);
+        removed += 1;
+        if (removed >= excess) break;
       }
     }
   }
@@ -265,70 +279,84 @@ export class SessionRegistry {
   }
 
   private enqueueFallbackMutation(mutate: (map: Map<string, TrackedSessionRecord>) => void): Promise<void> {
-    const next = this.fallbackQueue.then(async () => {
-      try {
-        const map = new Map<string, TrackedSessionRecord>();
-        const lookup = await sb
-          .from('protocol_objects')
-          .select('object_id')
-          .eq('key', ACTIVE_SESSIONS_FALLBACK_DB_KEY)
-          .maybeSingle();
+    this.fallbackPendingMutations.push(mutate);
+    if (this.fallbackFlushTimer) return this.fallbackQueue;
 
-        const raw = typeof lookup.data?.object_id === 'string' ? lookup.data.object_id : '';
-        if (raw) {
+    return new Promise<void>((resolve) => {
+      this.fallbackFlushTimer = setTimeout(() => {
+        this.fallbackFlushTimer = null;
+        const batch = this.fallbackPendingMutations.splice(0);
+        if (batch.length === 0) {
+          resolve();
+          return;
+        }
+        const next = this.fallbackQueue.then(async () => {
           try {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) {
-              for (const item of parsed) {
-                if (item && typeof item === 'object' && typeof item.jti === 'string' && item.jti) {
-                  map.set(item.jti, item as TrackedSessionRecord);
+            const map = new Map<string, TrackedSessionRecord>();
+            const lookup = await sb
+              .from('protocol_objects')
+              .select('object_id')
+              .eq('key', ACTIVE_SESSIONS_FALLBACK_DB_KEY)
+              .maybeSingle();
+
+            const raw = typeof lookup.data?.object_id === 'string' ? lookup.data.object_id : '';
+            if (raw) {
+              try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {
+                  for (const item of parsed) {
+                    if (item && typeof item === 'object' && typeof item.jti === 'string' && item.jti) {
+                      map.set(item.jti, item as TrackedSessionRecord);
+                    }
+                  }
                 }
+              } catch {
+                // ignore corrupted fallback json
               }
             }
-          } catch {
-            // ignore corrupted fallback json
-          }
-        }
 
-        if (!this.fallbackHydrated) {
-          this.fallbackHydrated = true;
-          for (const [k, v] of this.sessions) {
-            if (!map.has(k)) map.set(k, v);
-          }
-        }
-
-        mutate(map);
-
-        // Keep only non-expired sessions (and recently revoked sessions for 10 min)
-        const nowMs = Date.now();
-        const pruned = Array.from(map.values())
-          .filter((item) => {
-            const expMs = new Date(item.expires_at).getTime();
-            if (Number.isFinite(expMs) && expMs <= nowMs) return false;
-            if (item.revoked_at) {
-              const revMs = new Date(item.revoked_at).getTime();
-              if (Number.isFinite(revMs) && nowMs - revMs > 10 * 60 * 1000) return false;
+            if (!this.fallbackHydrated) {
+              this.fallbackHydrated = true;
+              for (const [k, v] of this.sessions) {
+                if (!map.has(k)) map.set(k, v);
+              }
             }
-            return true;
-          })
-          .sort((a, b) => new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime())
-          .slice(0, MAX_FALLBACK_SESSIONS);
 
-        await sb.from('protocol_objects').upsert(
-          {
-            key: ACTIVE_SESSIONS_FALLBACK_DB_KEY,
-            object_id: JSON.stringify(pruned),
-            description: 'Active non-sensitive user session registry fallback until user_sessions table is migrated',
-            updated_at: nowIso(),
-          },
-          { onConflict: 'key' }
-        );
-      } catch {
-        // non-blocking telemetry — never break user auth flow
-      }
+            for (const fn of batch) fn(map);
+
+            // Keep only non-expired sessions (and recently revoked sessions for 10 min)
+            const nowMs = Date.now();
+            const pruned = Array.from(map.values())
+              .filter((item) => {
+                const expMs = new Date(item.expires_at).getTime();
+                if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+                if (item.revoked_at) {
+                  const revMs = new Date(item.revoked_at).getTime();
+                  if (Number.isFinite(revMs) && nowMs - revMs > 10 * 60 * 1000) return false;
+                }
+                return true;
+              })
+              .sort((a, b) => new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime())
+              .slice(0, MAX_FALLBACK_SESSIONS);
+
+            await sb.from('protocol_objects').upsert(
+              {
+                key: ACTIVE_SESSIONS_FALLBACK_DB_KEY,
+                object_id: JSON.stringify(pruned),
+                description: 'Active non-sensitive user session registry fallback until user_sessions table is migrated',
+                updated_at: nowIso(),
+              },
+              { onConflict: 'key' }
+            );
+          } catch {
+            // non-blocking telemetry — never break user auth flow
+          }
+        });
+
+        this.fallbackQueue = next.catch(() => {});
+        void next.finally(resolve);
+      }, FALLBACK_FLUSH_DEBOUNCE_MS);
+      this.fallbackFlushTimer.unref?.();
     });
-
-    this.fallbackQueue = next.catch(() => {});
-    return next;
   }
 }

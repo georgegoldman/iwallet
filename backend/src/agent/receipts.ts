@@ -95,6 +95,177 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   const now = new Date().toISOString();
   const args = step.args || {};
 
+  if (step.tool === 'naira_onramp_create' && parsed.ok === true && parsed.accountNumber) {
+    const amtNgn = Number(parsed.amountNgn || 0);
+    const amtCrypto = Number(parsed.amountCrypto || 0);
+    const sym = String(parsed.receiveSymbol || 'USDC');
+    const chain = String(parsed.destinationChain || 'sui').toUpperCase();
+    const bankName = String(parsed.bankName || 'Partner Bank');
+    const acctNo = String(parsed.accountNumber || '');
+    const acctName = String(parsed.accountName || 'Linq Onramp Payment');
+    const expIso = String(parsed.expiresAt || '');
+    const expLabel =
+      expIso && Number.isFinite(Date.parse(expIso))
+        ? new Date(expIso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        : 'Limited window';
+    const progFee = parsed.platformFee as
+      | { ratePct?: number; tierId?: string; feeNgn?: number }
+      | null
+      | undefined;
+    const bankRailFeeNgn = Number(parsed.bankRailFeeNgn || 0);
+
+    return {
+      type: 'RECEIVE',
+      title: `₦ Naira Bank Transfer — ₦${amtNgn.toLocaleString('en-NG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`,
+      subtitle: `${bankName} · ${acctNo} → ${amtCrypto} ${sym} (${chain})`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Transfer exactly ₦${amtNgn.toLocaleString('en-NG', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} to ${bankName} (${acctNo}, ${acctName}).`,
+        `Delivers ${amtCrypto} ${sym} directly into your ${chain} vault once bank transfer confirms.`,
+      ],
+      metrics: [
+        {
+          label: 'Transfer Exact Amount',
+          value: `₦${amtNgn.toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`,
+        },
+        { label: 'Bank Name', value: bankName },
+        { label: 'Virtual Account (NUBAN)', value: acctNo },
+        { label: 'Account Name', value: acctName },
+        { label: 'Delivers', value: `${amtCrypto} ${sym} (${chain})` },
+        { label: 'Expires', value: expLabel },
+        ...(parsed.rateNgn
+          ? [{ label: 'Rate', value: `₦${Number(parsed.rateNgn).toLocaleString('en-NG')}` }]
+          : []),
+        ...(bankRailFeeNgn > 0
+          ? [
+              {
+                label: 'Bank Rail Fee',
+                value: `₦${bankRailFeeNgn.toLocaleString('en-NG', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`,
+              },
+            ]
+          : []),
+        ...(progFee && Number(progFee.feeNgn || 0) > 0
+          ? [
+              {
+                label: `iWallet Fee (${progFee.ratePct}% · ${progFee.tierId || 'retail'})`,
+                value: `₦${Number(progFee.feeNgn).toLocaleString('en-NG', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`,
+              },
+            ]
+          : []),
+      ],
+      transactions: [],
+      objects: parsed.orderId
+        ? [{ label: 'Linq Order ID', id: String(parsed.orderId) }]
+        : [],
+    };
+  }
+
+  if (step.tool === 'naira_offramp_create' && parsed.ok === true && parsed.walletAddress) {
+    const amtNgn = Number(parsed.amountNGN || 0);
+    const amtCrypto = Number(parsed.amountStableCoin || 0);
+    const sym = String(parsed.symbol || (parsed.coin === 'xlm' ? 'XLM' : 'USDC'));
+    const chain = String(parsed.chain || 'sui').toUpperCase();
+    const bankName = String(parsed.bankName || 'Nigerian Bank');
+    const bankAcct = String(parsed.bankAccount || '');
+    const acctName = String(parsed.accountName || '');
+    const depositAddr = String(parsed.walletAddress || '');
+    const progFee = parsed.platformFee as
+      | { ratePct?: number; tierId?: string; feeNgn?: number }
+      | null
+      | undefined;
+
+    const autoFundingMode = String(parsed.autoFundingMode || '');
+    const fundingLabel =
+      autoFundingMode === 'near_intents_aggregate'
+        ? 'Auto-Aggregating Sui + Stellar (NEAR Intents)'
+        : autoFundingMode === 'sui_zk_proof'
+          ? 'Auto-Pulled from Sui Vault (0 Gas ZK)'
+          : autoFundingMode === 'stellar_zk_proof'
+            ? 'Auto-Pulled from Stellar Vault (0 Gas ZK)'
+            : autoFundingMode === 'passkey_direct_send'
+              ? 'Passkey Vault Release Ready'
+              : autoFundingMode === 'sent_on_chain'
+                ? 'Sent On-Chain from Vault'
+                : `${chain} Vault`;
+
+    const summaryStep1 =
+      autoFundingMode === 'near_intents_aggregate'
+        ? `Aggregating your Sui & Stellar balances via NEAR Intents to deliver ${amtCrypto} ${sym} automatically.`
+        : autoFundingMode === 'sui_zk_proof' ||
+            autoFundingMode === 'stellar_zk_proof' ||
+            autoFundingMode === 'sent_on_chain'
+          ? `Automatically pulling ${amtCrypto} ${sym} from your ${chain} vault to Linq — no manual transfer required.`
+          : autoFundingMode === 'passkey_direct_send'
+            ? `Tap "Authorize with Passkey" on screen to release ${amtCrypto} ${sym} from your ${chain} vault.`
+            : `Funding ${amtCrypto} ${sym} on ${chain} to ${depositAddr}.`;
+
+    return {
+      type: 'TRANSFER',
+      title: `₦ Naira Bank Cash Out — ₦${amtNgn.toLocaleString('en-NG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`,
+      subtitle: `${amtCrypto} ${sym} (${chain}) → ${bankName} · ${bankAcct}`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        summaryStep1,
+        `Linq pays ₦${amtNgn.toLocaleString('en-NG', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} directly to ${bankName} (${bankAcct}${acctName ? `, ${acctName}` : ''}).`,
+      ],
+      metrics: [
+        {
+          label: 'Bank Payout Amount',
+          value: `₦${amtNgn.toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`,
+        },
+        { label: 'Bank Name', value: bankName },
+        { label: 'NUBAN Account', value: bankAcct },
+        ...(acctName ? [{ label: 'Account Name', value: acctName }] : []),
+        { label: 'Vault Funding', value: `${amtCrypto} ${sym} · ${fundingLabel}` },
+        { label: 'Linq Deposit Address', value: depositAddr },
+        ...(parsed.rate
+          ? [{ label: 'Locked Rate', value: `₦${Number(parsed.rate).toLocaleString('en-NG')}/${sym}` }]
+          : []),
+        ...(progFee && Number(progFee.feeNgn || 0) > 0
+          ? [
+              {
+                label: `iWallet Fee (${progFee.ratePct}% · ${progFee.tierId || 'retail'})`,
+                value: `₦${Number(progFee.feeNgn).toLocaleString('en-NG', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`,
+              },
+            ]
+          : []),
+      ],
+      transactions: [],
+      objects: parsed.orderId
+        ? [{ label: 'Linq Offramp Order ID', id: String(parsed.orderId) }]
+        : [],
+    };
+  }
+
   if (
     step.tool === 'solana_coingecko_price_guard' &&
     typeof parsed.signature === 'string' &&

@@ -632,4 +632,81 @@ describe('LocalChatDagEngine (local device chat_dag_* + chat_ingest_queue + chat
       ['main_1', 'main_2']
     );
   });
+
+  it('replaces longer in-progress live checklist text with shorter finalized confirmation + receipts and blocks stale remote rollbacks', async () => {
+    const engine = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const roomKey = 'gmail:live@example.com';
+    const ts = 1_798_200_000_000;
+
+    const longInProgressText = [
+      'Sending 1 XLM to @test2…',
+      '✓ Funded 0.396501 USDC on SUI via ZK proof',
+      '✓ Bridged 2.15 XLM to STELLAR via NEAR Intents',
+      '✓ Activated your Stellar ZK Vault (0 Gas)',
+      '✓ Funded your Stellar ZK Vault with 1 XLM (0 Gas)',
+      '• Generating BN254 Groth16 ZK proof & sending 1 XLM to @test2 (CBZ3CE…YPDMAL) (0 Gas)…',
+    ].join('\n');
+
+    const shorterFinalText =
+      'Sent 1 XLM to @test2 (CBZ3CE…YPDMAL) via your Stellar ZK Vault (0 gas).';
+
+    // 1. Live progress update writes long multi-line checklist
+    await engine.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [
+        { id: 'u1', createdAtMs: ts, role: 'user', text: 'send 1 xlm to @test2' },
+        { id: 'a1', createdAtMs: ts + 1000, role: 'agent', text: longInProgressText },
+      ],
+    });
+
+    // 2. Final completion writes SHORTER confirmation text + receipts on the SAME nodeId
+    await engine.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [
+        { id: 'u1', createdAtMs: ts, role: 'user', text: 'send 1 xlm to @test2' },
+        {
+          id: 'a1',
+          createdAtMs: ts + 1000,
+          role: 'agent',
+          text: shorterFinalText,
+          receipts: [{ type: 'TRANSFER', title: 'Auto-Bridged & Sent 1 XLM', status: 'CONFIRMED' }],
+        },
+      ],
+    });
+
+    const afterComplete = await engine.reconstructRoomMessages(roomKey);
+    const agentMsg = afterComplete.find((m) => m.id === 'a1');
+    assert.equal(agentMsg?.text, shorterFinalText);
+    assert.equal(agentMsg?.receipts?.length, 1);
+
+    // 3. Stale remote segment with the longer in-progress text MUST NOT overwrite the finalized bubble
+    await engine.ingestPortableSegments({
+      roomKey,
+      source: 'memwal_restore',
+      segments: [
+        {
+          segmentId: 'seg_stale_progress',
+          roomKey,
+          nodes: [
+            {
+              nodeId: 'a1',
+              role: 'agent',
+              nodeKind: 'agent_reply',
+              parentIds: ['u1'],
+              lamportClock: 2,
+              createdAtMs: ts + 1000,
+              contentText: longInProgressText,
+              payload: {},
+            },
+          ],
+          edges: [],
+        },
+      ],
+    });
+
+    const afterStalePull = await engine.reconstructRoomMessages(roomKey);
+    assert.equal(afterStalePull.find((m) => m.id === 'a1')?.text, shorterFinalText);
+  });
 });

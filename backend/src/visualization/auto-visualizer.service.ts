@@ -890,19 +890,119 @@ function synthesizeFromFundingRates(parsed: Record<string, any>): EChartsVisuali
     : Array.isArray(parsed.data?.rates)
       ? parsed.data.rates
       : [];
-  if (rates.length < 2) return null;
+  if (rates.length === 0) return null;
 
-  return buildEChartsVisualizationSpec({
-    chartType: 'bar',
-    variant: 'horizontal',
+  const top = rates.slice(0, 10);
+  const formatVenueLabel = (r: Record<string, any>): string => {
+    const rawVenue = String(r.protocolLabel || r.venue || r.protocol || 'Venue')
+      .replace(/_/g, ' ')
+      .replace(/\bperps\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const sym = String(r.symbol || '').trim();
+    return `${rawVenue}${sym ? ` ${sym}` : ''}`.trim().slice(0, 28);
+  };
+
+  const resolveAnnualizedPct = (r: Record<string, any>): number => {
+    const explicitAnn = Number(r.annualizedFundingPct ?? r.aprPct);
+    if (Number.isFinite(explicitAnn) && explicitAnn !== 0) {
+      return Number(explicitAnn.toFixed(2));
+    }
+    const r8h = Number(r.fundingRate8hPct ?? r.fundingRatePct);
+    if (Number.isFinite(r8h) && r8h !== 0) {
+      return Number((r8h * 3 * 365).toFixed(2));
+    }
+    const r1h = Number(r.fundingRate1hPct);
+    if (Number.isFinite(r1h) && r1h !== 0) {
+      return Number((r1h * 24 * 365).toFixed(2));
+    }
+    const bps = Number(r.rateBps);
+    if (Number.isFinite(bps) && bps !== 0) {
+      return Number(((bps / 100) * 3 * 365).toFixed(2));
+    }
+    return 0;
+  };
+
+  const resolve8hBps = (r: Record<string, any>): number => {
+    const r8h = Number(r.fundingRate8hPct ?? r.fundingRatePct);
+    if (Number.isFinite(r8h) && r8h !== 0) {
+      return Number((r8h * 100).toFixed(2));
+    }
+    const explicitAnn = Number(r.annualizedFundingPct ?? r.aprPct);
+    if (Number.isFinite(explicitAnn) && explicitAnn !== 0) {
+      return Number(((explicitAnn / (3 * 365)) * 100).toFixed(2));
+    }
+    const bps = Number(r.rateBps);
+    return Number.isFinite(bps) ? Number(bps.toFixed(2)) : 0;
+  };
+
+  const chains = new Set(top.map((r) => String(r.chain || '').toLowerCase()).filter(Boolean));
+  const sourceLabel =
+    chains.size > 1
+      ? 'Multi-Chain Perps Router'
+      : chains.has('solana')
+        ? 'Solana Perps Router'
+        : 'Sui Perps Router';
+
+  const annualizedItems = top.map((r) => ({
+    name: formatVenueLabel(r),
+    value: resolveAnnualizedPct(r),
+  }));
+
+  const bps8hItems = top.map((r) => ({
+    name: formatVenueLabel(r),
+    value: resolve8hBps(r),
+  }));
+
+  const oiItems = top
+    .map((r) => ({
+      name: formatVenueLabel(r),
+      value: Number((Number(r.openInterestUsd || 0) / 1_000_000).toFixed(2)),
+    }))
+    .filter((item) => item.value > 0);
+
+  const views: Array<{ id: string; label: string; input: RenderDataVisualizationInput }> = [
+    {
+      id: 'perps-funding:apr',
+      label: 'ANNUALIZED APR',
+      input: {
+        chartType: 'bar',
+        variant: 'horizontal',
+        unit: '%',
+        items: annualizedItems,
+      },
+    },
+    {
+      id: 'perps-funding:8h-bps',
+      label: '8H RATE (BPS)',
+      input: {
+        chartType: 'bar',
+        variant: 'horizontal',
+        unit: 'bps',
+        items: bps8hItems,
+      },
+    },
+  ];
+
+  if (oiItems.length > 0) {
+    views.push({
+      id: 'perps-funding:oi',
+      label: 'OPEN INTEREST',
+      input: {
+        chartType: 'bar',
+        variant: 'horizontal',
+        unit: '$M',
+        items: oiItems,
+      },
+    });
+  }
+
+  return buildMultiPerspectiveCard({
     title: 'Perpetuals Funding Rate Comparison',
-    subtitle: `Annualized / 8h Funding Across ${rates.length} Venues`,
+    subtitle: `Annualized APR & 8h Funding Across ${top.length} ${top.length === 1 ? 'Venue' : 'Venues'}`,
     unit: '%',
-    source: 'Sui Perps Router',
-    items: rates.slice(0, 10).map((r) => ({
-      name: `${r.venue || r.protocol || 'Venue'} ${r.symbol || ''}`.trim().slice(0, 24),
-      value: Number(Number(r.fundingRatePct ?? r.aprPct ?? r.rateBps ?? 0).toFixed(4)),
-    })),
+    source: sourceLabel,
+    views,
   });
 }
 

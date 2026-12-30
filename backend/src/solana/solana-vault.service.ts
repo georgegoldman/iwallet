@@ -43,9 +43,17 @@ import {
 } from '../utils/constants.js';
 import {
   buildPlatformFeeReceipt,
+  buildSolanaPlatformFeeTransferIx,
   computePlatformFeeBigInt,
   recordPlatformFeeEvent,
+  resolveAssetNotionalUsd,
+  type PlatformFeeReceipt,
 } from '../fees/platform-fee.js';
+import type { AuthUser } from '../auth/user-context.js';
+import { resolveCrossChainRecipient } from '../cross-chain/cross-chain-directory.js';
+
+export const SQUADS_V4_MAINNET_PROGRAM_ID = 'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf';
+export const SOLANA_MAINNET_USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
 
 const VAULT_MAGIC = Buffer.from('IWSOLV01', 'ascii');
 const SPL_POLICY_MAGIC = Buffer.from('IWSPLP01', 'ascii');
@@ -299,6 +307,32 @@ export function buildCreateAssociatedTokenAccountIdempotentIx(params: {
       { pubkey: tokenProgramId, isSigner: false, isWritable: false },
     ],
     data: Buffer.from([1]), // AssociatedTokenAccountInstruction::CreateIdempotent
+  });
+}
+
+export function buildSplTransferCheckedIx(params: {
+  source: PublicKey;
+  mint: PublicKey;
+  destination: PublicKey;
+  owner: PublicKey;
+  amount: bigint;
+  decimals: number;
+  tokenProgramId?: PublicKey;
+}): TransactionInstruction {
+  const tokenProgramId = params.tokenProgramId ?? SPL_TOKEN_PROGRAM_ID;
+  const data = Buffer.alloc(1 + 8 + 1);
+  data.writeUInt8(12, 0); // SPL TokenInstruction::TransferChecked
+  data.writeBigUInt64LE(params.amount, 1);
+  data.writeUInt8(params.decimals & 0xff, 9);
+  return new TransactionInstruction({
+    programId: tokenProgramId,
+    keys: [
+      { pubkey: params.source, isSigner: false, isWritable: true },
+      { pubkey: params.mint, isSigner: false, isWritable: false },
+      { pubkey: params.destination, isSigner: false, isWritable: true },
+      { pubkey: params.owner, isSigner: true, isWritable: false },
+    ],
+    data,
   });
 }
 
@@ -1070,7 +1104,8 @@ export class SolanaVaultService {
 
   async getVaultByOwner(
     ownerAddress: string,
-    clusterOverride?: string
+    clusterOverride?: string,
+    opts?: { requireFreshChain?: boolean }
   ): Promise<SolanaVaultByOwnerResult> {
     const cluster = this.getCluster(clusterOverride);
     const programId = this.getProgramId(cluster);
@@ -1176,6 +1211,11 @@ export class SolanaVaultService {
       console.warn(
         `[SolanaVaultService] Transient Solana RPC outage on getVaultByOwner(${owner.toBase58()} / ${vaultPda.toBase58()}): ${errMsg}`
       );
+      if (opts?.requireFreshChain) {
+        throw new Error(
+          `LIVE_CHAIN_BALANCE_UNAVAILABLE: Could not read live on-chain Solana balance (${errMsg}). Please retry in a moment.`
+        );
+      }
       const cached = this.getFreshCachedVaultSnapshot(cacheKey);
       if (cached) {
         return {
@@ -1536,7 +1576,14 @@ export class SolanaVaultService {
     const recipient = new PublicKey(params.recipientAddress);
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
     const amountLamports = BigInt(Math.max(1, Math.round(params.amountSol * LAMPORTS_PER_SOL)));
-    const feeCalc = computePlatformFeeBigInt(amountLamports);
+    const solNotionalUsd = await resolveAssetNotionalUsd({
+      symbol: 'SOL',
+      amount: Number(amountLamports) / LAMPORTS_PER_SOL,
+    });
+    const feeCalc = computePlatformFeeBigInt(amountLamports, {
+      notionalUsd: solNotionalUsd,
+      service: 'solana_vault',
+    });
     const feeTreasury = getSolanaFeeTreasuryPublicKey(cluster, relayer?.publicKey ?? null);
     const collectFeeOnChain = Boolean(
       feeCalc.enabled &&
@@ -1587,6 +1634,7 @@ export class SolanaVaultService {
       asset: 'SOL',
       decimals: 9,
       grossAmount: Number(amountLamports) / LAMPORTS_PER_SOL,
+      notionalUsd: solNotionalUsd,
       treasuryAddress: feeTreasury ? feeTreasury.toBase58() : null,
       collectedOnChain: collectFeeOnChain,
       reference: recipient.toBase58(),
@@ -1922,6 +1970,11 @@ export class SolanaVaultService {
         'hex'
       );
 
+    const solWithdrawAmount = Number(params.amountLamports) / LAMPORTS_PER_SOL;
+    const solWithdrawNotionalUsd = await resolveAssetNotionalUsd({
+      symbol: 'SOL',
+      amount: solWithdrawAmount,
+    });
     const solWithdrawFee = recordPlatformFeeEvent(
       buildPlatformFeeReceipt({
         chain: 'solana',
@@ -1929,7 +1982,8 @@ export class SolanaVaultService {
         service: 'solana_vault',
         asset: 'SOL',
         decimals: 9,
-        grossAmount: Number(params.amountLamports) / LAMPORTS_PER_SOL,
+        grossAmount: solWithdrawAmount,
+        notionalUsd: solWithdrawNotionalUsd,
         treasuryAddress: getSolanaFeeTreasuryPublicKey(cluster, relayer.publicKey)?.toBase58() ?? null,
         collectedOnChain: false,
         txDigest: signature,
@@ -2061,6 +2115,10 @@ export class SolanaVaultService {
       ).toString('hex');
     const scale = 10 ** Math.max(0, Math.min(12, decimals));
 
+    const splGrossAmount = Number(params.amountBaseUnits) / scale;
+    const clusterUsdcMint = getSolanaUsdcMint(cluster);
+    const splNotionalUsd =
+      clusterUsdcMint && mint.toBase58() === clusterUsdcMint ? splGrossAmount : null;
     const splWithdrawFee = recordPlatformFeeEvent(
       buildPlatformFeeReceipt({
         chain: 'solana',
@@ -2068,7 +2126,8 @@ export class SolanaVaultService {
         service: 'solana_vault',
         asset: mint.toBase58(),
         decimals,
-        grossAmount: Number(params.amountBaseUnits) / scale,
+        grossAmount: splGrossAmount,
+        notionalUsd: splNotionalUsd,
         treasuryAddress: getSolanaFeeTreasuryPublicKey(cluster, relayer.publicKey)?.toBase58() ?? null,
         collectedOnChain: false,
         txDigest: signature,
@@ -2096,6 +2155,550 @@ export class SolanaVaultService {
       relayerFeePayer: relayer.publicKey.toBase58(),
       cluster,
       platformFee: splWithdrawFee,
+    };
+  }
+
+  // ===========================================================================
+  // $0-Deployment Solana Mainnet Rail (Zero Custom Programs Deployed)
+  // Uses native Solana accounts + SPL Token + pre-deployed Squads v4 Mainnet.
+  // ===========================================================================
+
+  private resolveZeroDeploySplMint(
+    asset: 'USDC' | 'USDT',
+    cluster: SolanaClusterId
+  ): { mint: PublicKey; decimals: number; symbol: 'USDC' | 'USDT' } {
+    if (asset === 'USDT') {
+      return {
+        mint: new PublicKey(SOLANA_MAINNET_USDT_MINT),
+        decimals: 6,
+        symbol: 'USDT',
+      };
+    }
+    const usdcMintStr =
+      getSolanaUsdcMint(cluster) ||
+      (cluster === 'mainnet-beta' ? SOLANA_MAINNET_USDC_MINT : SOLANA_DEVNET_USDC_MINT);
+    return {
+      mint: new PublicKey(usdcMintStr),
+      decimals: 6,
+      symbol: 'USDC',
+    };
+  }
+
+  /**
+   * Returns $0-deployment Solana Mainnet status & optional live SOL / USDC / USDT
+   * portfolio snapshot without requiring any custom Anchor/Pinocchio program deployment.
+   */
+  async getZeroDeployStatus(params?: { ownerAddress?: string | null; cluster?: string }) {
+    const cluster = normalizeSolanaCluster(params?.cluster, 'mainnet-beta');
+    const usdcMint =
+      getSolanaUsdcMint(cluster) ||
+      (cluster === 'mainnet-beta' ? SOLANA_MAINNET_USDC_MINT : SOLANA_DEVNET_USDC_MINT);
+    const usdtMint = SOLANA_MAINNET_USDT_MINT;
+    const customProgramId = this.getProgramId(cluster)?.toBase58() ?? null;
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
+
+    const baseStatus = {
+      ok: true as const,
+      rail: 'solana' as const,
+      deploymentMode: 'zero_deploy_mainnet' as const,
+      deploymentCostUsd: 0 as const,
+      cluster,
+      rpcUrl: this.getRpcUrl(cluster),
+      customProgramRequired: false,
+      customProgramId,
+      preDeployedInfrastructure: {
+        squadsV4ProgramId: SQUADS_V4_MAINNET_PROGRAM_ID,
+        splTokenProgramId: SPL_TOKEN_PROGRAM_ID.toBase58(),
+        splToken2022ProgramId: SPL_TOKEN_2022_PROGRAM_ID.toBase58(),
+        associatedTokenProgramId: ASSOCIATED_TOKEN_PROGRAM_ID.toBase58(),
+      },
+      supportedTokens: [
+        { symbol: 'SOL', name: 'Solana', decimals: 9, isNative: true, mint: null },
+        { symbol: 'USDC', name: 'USD Coin', decimals: 6, isNative: false, mint: usdcMint },
+        { symbol: 'USDT', name: 'Tether USD', decimals: 6, isNative: false, mint: usdtMint },
+      ],
+      explorerBaseUrl: `https://explorer.solana.com${clusterParam ? '' : ''}`,
+      clusterQuery: clusterParam,
+    };
+
+    const rawOwner = String(params?.ownerAddress || '').trim();
+    if (!rawOwner) {
+      return { ...baseStatus, portfolio: null };
+    }
+
+    let ownerPk: PublicKey;
+    try {
+      ownerPk = new PublicKey(rawOwner);
+    } catch {
+      throw new Error('ownerAddress must be a valid base58 Solana public key');
+    }
+
+    try {
+      const [solRaw, usdcRaw, usdtRaw] = await Promise.all([
+        this.fetchZeroDeployBalanceRaw({ ownerAddress: ownerPk.toBase58(), asset: 'SOL', cluster }),
+        this.fetchZeroDeployBalanceRaw({ ownerAddress: ownerPk.toBase58(), asset: 'USDC', cluster }),
+        this.fetchZeroDeployBalanceRaw({ ownerAddress: ownerPk.toBase58(), asset: 'USDT', cluster }),
+      ]);
+
+      return {
+        ...baseStatus,
+        portfolio: {
+          ownerAddress: ownerPk.toBase58(),
+          rpcHealthy: solRaw !== null,
+          balances: [
+            {
+              symbol: 'SOL',
+              decimals: 9,
+              isNative: true,
+              mint: null,
+              rawBalance: (solRaw ?? 0n).toString(),
+              balance: Number((Number(solRaw ?? 0n) / LAMPORTS_PER_SOL).toFixed(6)),
+            },
+            {
+              symbol: 'USDC',
+              decimals: 6,
+              isNative: false,
+              mint: usdcMint,
+              rawBalance: (usdcRaw ?? 0n).toString(),
+              balance: Number((Number(usdcRaw ?? 0n) / 1e6).toFixed(6)),
+            },
+            {
+              symbol: 'USDT',
+              decimals: 6,
+              isNative: false,
+              mint: usdtMint,
+              rawBalance: (usdtRaw ?? 0n).toString(),
+              balance: Number((Number(usdtRaw ?? 0n) / 1e6).toFixed(6)),
+            },
+          ],
+        },
+      };
+    } catch (err) {
+      return {
+        ...baseStatus,
+        portfolio: {
+          ownerAddress: ownerPk.toBase58(),
+          rpcHealthy: false,
+          balances: [],
+          error: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
+  }
+
+  /**
+   * Fetches raw base-unit balance (lamports for SOL, 6-dec base units for USDC/USDT)
+   * directly for a $0-deploy Solana Mainnet account.
+   */
+  async fetchZeroDeployBalanceRaw(params: {
+    ownerAddress: string;
+    asset: 'SOL' | 'USDC' | 'USDT';
+    cluster?: string;
+  }): Promise<bigint | null> {
+    const cluster = normalizeSolanaCluster(params.cluster, 'mainnet-beta');
+    let ownerPk: PublicKey;
+    try {
+      ownerPk = new PublicKey(String(params.ownerAddress || '').trim());
+    } catch {
+      return null;
+    }
+
+    try {
+      if (params.asset === 'SOL') {
+        const { value: lamports } = await this.runWithRpcFailover(
+          'zeroDeployGetBalance',
+          (conn) => conn.getBalance(ownerPk, 'confirmed'),
+          { cluster, maxRetriesPerEndpoint: 1 }
+        );
+        return BigInt(lamports);
+      }
+
+      const { mint } = this.resolveZeroDeploySplMint(params.asset, cluster);
+      const ata = deriveAssociatedTokenAddress(ownerPk, mint, SPL_TOKEN_PROGRAM_ID);
+      const { value: tokenBal } = await this.runWithRpcFailover(
+        'zeroDeployGetTokenAccountBalance',
+        async (conn) => {
+          try {
+            const res = await conn.getTokenAccountBalance(ata, 'confirmed');
+            return BigInt(res.value.amount || '0');
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/could not find account|Invalid param/i.test(msg)) {
+              return 0n;
+            }
+            throw err;
+          }
+        },
+        { cluster, maxRetriesPerEndpoint: 1 }
+      );
+      return tokenBal;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Detects incoming direct SOL, USDC, or USDT settlement on Solana Mainnet for
+   * `/pay/@username` auto-closing invoices.
+   */
+  async detectIncomingZeroDeployDeposit(params: {
+    recipientAddress: string;
+    asset: 'SOL' | 'USDC' | 'USDT';
+    expectedAmount: number;
+    baselineBalanceRaw: string | null;
+    createdAfterMs?: number;
+    cluster?: string;
+  }): Promise<{ txHash: string | null; paidAmount: number } | null> {
+    const cluster = normalizeSolanaCluster(params.cluster, 'mainnet-beta');
+    let recipientPk: PublicKey;
+    try {
+      recipientPk = new PublicKey(String(params.recipientAddress || '').trim());
+    } catch {
+      return null;
+    }
+
+    const decimals = params.asset === 'SOL' ? 9 : 6;
+    const scale = 10 ** decimals;
+    const expectedRaw = BigInt(Math.round(params.expectedAmount * scale));
+    const minAcceptableRaw = (expectedRaw * 995n) / 1000n;
+    const createdAfterSec = params.createdAfterMs ? Math.floor((params.createdAfterMs - 5_000) / 1000) : 0;
+
+    // 1. Check recent signatures on the recipient account (or its ATA for SPL tokens) for exact signature
+    try {
+      const targetMint =
+        params.asset === 'SOL' ? null : this.resolveZeroDeploySplMint(params.asset, cluster).mint;
+      const watchPk = targetMint
+        ? deriveAssociatedTokenAddress(recipientPk, targetMint, SPL_TOKEN_PROGRAM_ID)
+        : recipientPk;
+
+      const { value: sigs, connection } = await this.runWithRpcFailover(
+        'zeroDeployGetSignatures',
+        (conn) => conn.getSignaturesForAddress(watchPk, { limit: 10 }, 'confirmed'),
+        { cluster, maxRetriesPerEndpoint: 1 }
+      );
+
+      for (const sigInfo of sigs) {
+        if (sigInfo.err) continue;
+        if (createdAfterSec > 0 && sigInfo.blockTime && sigInfo.blockTime < createdAfterSec) continue;
+        const parsed = await connection
+          .getParsedTransaction(sigInfo.signature, {
+            commitment: 'confirmed',
+            maxSupportedTransactionVersion: 0,
+          })
+          .catch(() => null);
+        if (!parsed?.meta || parsed.meta.err) continue;
+
+        if (params.asset === 'SOL') {
+          const keys = parsed.transaction.message.accountKeys;
+          const idx = keys.findIndex((k) => k.pubkey.toBase58() === recipientPk.toBase58());
+          if (idx >= 0) {
+            const pre = BigInt(parsed.meta.preBalances?.[idx] ?? 0);
+            const post = BigInt(parsed.meta.postBalances?.[idx] ?? 0);
+            const delta = post - pre;
+            if (delta >= minAcceptableRaw && delta > 0n) {
+              return {
+                txHash: sigInfo.signature,
+                paidAmount: Number((Number(delta) / scale).toFixed(6)),
+              };
+            }
+          }
+        } else if (targetMint) {
+          const mintStr = targetMint.toBase58();
+          const ownerStr = recipientPk.toBase58();
+          const preEntry = (parsed.meta.preTokenBalances || []).find(
+            (b) => b.mint === mintStr && b.owner === ownerStr
+          );
+          const postEntry = (parsed.meta.postTokenBalances || []).find(
+            (b) => b.mint === mintStr && b.owner === ownerStr
+          );
+          const preRaw = BigInt(preEntry?.uiTokenAmount?.amount || '0');
+          const postRaw = BigInt(postEntry?.uiTokenAmount?.amount || '0');
+          const delta = postRaw - preRaw;
+          if (delta >= minAcceptableRaw && delta > 0n) {
+            return {
+              txHash: sigInfo.signature,
+              paidAmount: Number((Number(delta) / scale).toFixed(6)),
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to balance-delta fallback
+    }
+
+    // 2. Balance-delta fallback against invoice creation baseline
+    if (params.baselineBalanceRaw !== null) {
+      const currentRaw = await this.fetchZeroDeployBalanceRaw({
+        ownerAddress: recipientPk.toBase58(),
+        asset: params.asset,
+        cluster,
+      });
+      if (currentRaw !== null) {
+        const delta = currentRaw - BigInt(params.baselineBalanceRaw);
+        if (delta >= minAcceptableRaw && delta > 0n) {
+          return {
+            txHash: null,
+            paidAmount: Number((Number(delta) / scale).toFixed(6)),
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Builds an unsigned $0-deployment Solana Mainnet native SOL or SPL (USDC/USDT)
+   * transfer transaction with atomic progressive volume-tiered platform fee routing
+   * and `@username` recipient resolution. Signed strictly non-custodially on client.
+   */
+  async prepareZeroDeployTransfer(params: {
+    fromAddress: string;
+    recipient: string;
+    amount: number;
+    asset?: 'SOL' | 'USDC' | 'USDT';
+    cluster?: string;
+    user?: AuthUser | null;
+    blockhashOverride?: { blockhash: string; lastValidBlockHeight: number };
+  }) {
+    const cluster = normalizeSolanaCluster(params.cluster, 'mainnet-beta');
+    let fromPubkey: PublicKey;
+    try {
+      fromPubkey = new PublicKey(String(params.fromAddress || '').trim());
+    } catch {
+      throw new Error('fromAddress must be a valid base58 Solana public key');
+    }
+
+    const amount = Number(params.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Transfer amount must be a positive number');
+    }
+
+    const asset = String(params.asset || 'SOL').trim().toUpperCase() as 'SOL' | 'USDC' | 'USDT';
+    if (asset !== 'SOL' && asset !== 'USDC' && asset !== 'USDT') {
+      throw new Error(`Unsupported Solana asset "${asset}". Supported: SOL, USDC, USDT.`);
+    }
+
+    const resolved = await resolveCrossChainRecipient({
+      rawRecipient: params.recipient,
+      chain: 'solana',
+      network: cluster,
+      user: params.user ?? null,
+    });
+    if (resolved.status !== 'resolved' && resolved.status !== 'raw_address') {
+      throw new Error(resolved.message);
+    }
+
+    const recipientPubkey = new PublicKey(resolved.targetAddress);
+    const recipientHandle = resolved.status === 'resolved' ? resolved.handle : null;
+
+    const latestBlockhash = params.blockhashOverride
+      ? params.blockhashOverride
+      : (
+          await this.runWithRpcFailover(
+            'zeroDeployGetLatestBlockhash',
+            (conn) => conn.getLatestBlockhash('confirmed'),
+            { cluster }
+          )
+        ).value;
+
+    const tx = new Transaction();
+    tx.recentBlockhash = latestBlockhash.blockhash;
+    tx.feePayer = fromPubkey;
+
+    let decimals: number;
+    let mintAddress: string | null = null;
+    let grossRaw: bigint;
+    let netRaw: bigint;
+    let platformFee: PlatformFeeReceipt;
+
+    if (asset === 'SOL') {
+      decimals = 9;
+      grossRaw = BigInt(Math.round(amount * LAMPORTS_PER_SOL));
+      const notionalUsd = await resolveAssetNotionalUsd({ symbol: 'SOL', amount });
+      const feeRes = buildSolanaPlatformFeeTransferIx({
+        fromPubkey,
+        grossLamports: grossRaw,
+        notionalUsd,
+        skipIfRecipientMatches: recipientPubkey,
+        cluster,
+        service: 'transfer',
+        reference: recipientPubkey.toBase58(),
+      });
+      netRaw = feeRes.netLamports;
+      platformFee = feeRes.receipt;
+
+      tx.add(
+        SystemProgram.transfer({
+          fromPubkey,
+          toPubkey: recipientPubkey,
+          lamports: Number(netRaw),
+        })
+      );
+      if (feeRes.instruction) {
+        tx.add(feeRes.instruction);
+      }
+    } else {
+      const spl = this.resolveZeroDeploySplMint(asset, cluster);
+      decimals = spl.decimals;
+      mintAddress = spl.mint.toBase58();
+      grossRaw = BigInt(Math.round(amount * 10 ** decimals));
+      const notionalUsd = amount; // USDC/USDT USD-pegged stablecoins
+
+      const feeCalc = computePlatformFeeBigInt(grossRaw, {
+        notionalUsd,
+        service: 'transfer',
+      });
+      const treasuryPubkey = getSolanaFeeTreasuryPublicKey(cluster);
+      const isSelfTransfer = Boolean(
+        treasuryPubkey &&
+          (treasuryPubkey.equals(recipientPubkey) || treasuryPubkey.equals(fromPubkey))
+      );
+      const collectFeeOnChain = Boolean(
+        feeCalc.enabled && feeCalc.feeRaw > 0n && treasuryPubkey && !isSelfTransfer
+      );
+      const effectiveFeeRaw = collectFeeOnChain ? feeCalc.feeRaw : 0n;
+      netRaw = grossRaw - effectiveFeeRaw;
+
+      const sourceAta = deriveAssociatedTokenAddress(fromPubkey, spl.mint, SPL_TOKEN_PROGRAM_ID);
+      const destAta = deriveAssociatedTokenAddress(recipientPubkey, spl.mint, SPL_TOKEN_PROGRAM_ID);
+
+      tx.add(
+        buildCreateAssociatedTokenAccountIdempotentIx({
+          payer: fromPubkey,
+          associatedToken: destAta,
+          owner: recipientPubkey,
+          mint: spl.mint,
+          tokenProgramId: SPL_TOKEN_PROGRAM_ID,
+        }),
+        buildSplTransferCheckedIx({
+          source: sourceAta,
+          mint: spl.mint,
+          destination: destAta,
+          owner: fromPubkey,
+          amount: netRaw,
+          decimals,
+          tokenProgramId: SPL_TOKEN_PROGRAM_ID,
+        })
+      );
+
+      if (collectFeeOnChain && treasuryPubkey) {
+        const treasuryAta = deriveAssociatedTokenAddress(
+          treasuryPubkey,
+          spl.mint,
+          SPL_TOKEN_PROGRAM_ID
+        );
+        tx.add(
+          buildCreateAssociatedTokenAccountIdempotentIx({
+            payer: fromPubkey,
+            associatedToken: treasuryAta,
+            owner: treasuryPubkey,
+            mint: spl.mint,
+            tokenProgramId: SPL_TOKEN_PROGRAM_ID,
+          }),
+          buildSplTransferCheckedIx({
+            source: sourceAta,
+            mint: spl.mint,
+            destination: treasuryAta,
+            owner: fromPubkey,
+            amount: effectiveFeeRaw,
+            decimals,
+            tokenProgramId: SPL_TOKEN_PROGRAM_ID,
+          })
+        );
+      }
+
+      platformFee = buildPlatformFeeReceipt({
+        chain: 'solana',
+        environment: cluster,
+        service: 'transfer',
+        asset,
+        decimals,
+        grossAmount: amount,
+        notionalUsd,
+        treasuryAddress: treasuryPubkey?.toBase58() ?? null,
+        collectedOnChain: collectFeeOnChain,
+        reference: recipientPubkey.toBase58(),
+      });
+    }
+
+    const unsignedTxBase64 = tx
+      .serialize({ requireAllSignatures: false, verifySignatures: false })
+      .toString('base64');
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
+    const scale = 10 ** decimals;
+
+    return {
+      ok: true as const,
+      deploymentMode: 'zero_deploy_mainnet' as const,
+      deploymentCostUsd: 0 as const,
+      cluster,
+      fromAddress: fromPubkey.toBase58(),
+      recipientAddress: recipientPubkey.toBase58(),
+      recipientDisplay: resolved.displayLabel,
+      recipientHandle,
+      asset,
+      decimals,
+      mint: mintAddress,
+      grossAmount: Number((Number(grossRaw) / scale).toFixed(6)),
+      netAmount: Number((Number(netRaw) / scale).toFixed(6)),
+      grossRaw: grossRaw.toString(),
+      netRaw: netRaw.toString(),
+      platformFee,
+      blockhash: latestBlockhash.blockhash,
+      lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+      unsignedTxBase64,
+      explorerBaseUrl: `https://explorer.solana.com`,
+      clusterQuery: clusterParam,
+    };
+  }
+
+  /**
+   * Broadcasts a client-signed $0-deployment Solana Mainnet transaction.
+   */
+  async broadcastZeroDeployTransaction(params: {
+    signedTxBase64: string;
+    cluster?: string;
+    platformFee?: PlatformFeeReceipt | null;
+  }) {
+    const cluster = normalizeSolanaCluster(params.cluster, 'mainnet-beta');
+    const rawB64 = String(params.signedTxBase64 || '').trim();
+    if (!rawB64) {
+      throw new Error('signedTxBase64 is required');
+    }
+    const rawBytes = Buffer.from(rawB64, 'base64');
+    if (rawBytes.length < 64) {
+      throw new Error('signedTxBase64 is not a valid serialized Solana transaction');
+    }
+
+    const { value: signature, connection } = await this.runWithRpcFailover(
+      'zeroDeploySendRawTransaction',
+      (conn) =>
+        conn.sendRawTransaction(rawBytes, {
+          skipPreflight: false,
+          preflightCommitment: 'confirmed',
+        }),
+      { cluster }
+    );
+
+    try {
+      await connection.confirmTransaction(signature, 'confirmed');
+    } catch {
+      // Non-fatal: tx already accepted by RPC with valid signature
+    }
+
+    if (params.platformFee) {
+      recordPlatformFeeEvent({ ...params.platformFee, txDigest: signature });
+    }
+
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
+    return {
+      ok: true as const,
+      deploymentMode: 'zero_deploy_mainnet' as const,
+      cluster,
+      signature,
+      explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterParam}`,
+      solscanUrl: `https://solscan.io/tx/${signature}${clusterParam}`,
     };
   }
 }

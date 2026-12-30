@@ -10,7 +10,10 @@ import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
 import MemWalBackupPanel from './MemWalBackupPanel';
 import { VaultSendAssetsCard } from './VaultSendAssetsCard';
+import NairaOfframpCard, { type QuickVaultSendPayload } from './NairaOfframpCard';
+import HistoryRowsPanel from './HistoryRowsPanel';
 import { collapseTurnEchoes } from '../lib/chatEchoCollapse';
+import { normalizeSpokenAgentWakeCall as normalizeSpokenAgentWakeCallUtil } from '../lib/wakeWordMatcher';
 import {
   applyFinalInputTranscript,
   applyFinalOutputTranscript,
@@ -28,6 +31,16 @@ import WatchersSettingsTab from './WatchersSettingsTab';
 import MarketNewsMarquee from './MarketNewsMarquee';
 import type { LiveWireWatcherFocus } from './LiveWireWatcherView';
 import OnboardingFlowModal, { type OnboardingStep } from './OnboardingFlowModal';
+import ZeroDeployMultiChainCard from './ZeroDeployMultiChainCard';
+import { TokenLogo } from './TokenLogo';
+import {
+  fetchMyZeroDeployEvmAccount,
+  fetchMyZeroDeploySolanaAccount,
+} from '../lib/evmZeroDeployClient';
+import {
+  fetchMyZeroDeployCardanoAccount,
+  type CardanoBalanceItemClient,
+} from '../lib/cardanoZeroDeployClient';
 import PortfolioOverviewModal, {
   formatUsdBalance,
   useLiveTokenUsdPrices,
@@ -35,16 +48,35 @@ import PortfolioOverviewModal, {
 } from './PortfolioOverviewModal';
 import NearIntentsSwapModal from './NearIntentsSwapModal';
 import {
+  buildNearIntentsBridgeProgressLine,
+  clearPersistedPostBridgeDelivery,
   executeNearIntentsFundingPlan,
+  executePostBridgeSolanaSend,
+  executePostBridgeSuiSend,
+  executeSameChainStellarSdexSwap,
+  executeStellarSdexXlmToUsdcSelfConvert,
+  executeStellarVaultAutoSetupAndZkSend,
+  executeSuiDexSpotSwapOnDevice,
   fetchNearIntentsStatus,
+  formatNearIntentsEtaLabel,
+  loadPersistedPostBridgeDelivery,
+  pollNearIntentsSettlement,
+  savePersistedPostBridgeDelivery,
   type NearIntentsFundingPlanClient,
+  type NearIntentsPostBridgeSolanaSendClient,
+  type NearIntentsPostBridgeStellarSendClient,
+  type NearIntentsPostBridgeSuiSendClient,
+  type NearIntentsPreBridgeSuiSwapClient,
   type NearIntentsStatusClient,
+  type StellarAutoSetupPlanClient,
+  type StellarSdexSwapPlanClient,
+  type StellarSdexXlmToUsdcPlanClient,
+  type UnifiedSwapRouteKindClient,
 } from '../lib/nearIntentsClient';
 import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
-import ChainNetworkSwitcherCard, {
-  CompactChainNetworkPill,
+import {
   formatSolanaClusterLabel,
   formatStellarNetworkLabel,
   formatSuiNetworkLabel,
@@ -76,7 +108,9 @@ import {
 import {
   DURABLE_RECONCILE_VERSION,
   getLocalChatDagEngine,
+  isInProgressChecklistText,
   resolveLocalRoomKey,
+  shouldUpgradeDagNodeText,
 } from '../lib/localChatDagStore';
 import ConversationSidebar from './ConversationSidebar';
 import {
@@ -270,8 +304,15 @@ import NftKioskStudioPanel from './NftKioskStudioPanel';
 import SolanaRailPanel from './SolanaRailPanel';
 import SolanaPriceGuardCard from './SolanaPriceGuardCard';
 import { useSolanaVaultRail } from '../lib/useSolanaVaultRail';
-import { useStellarVaultRail } from '../lib/useStellarVaultRail';
-import { proveStellarWithdrawOnDevice } from '../lib/stellarZkClient';
+import { useStellarVaultRail, type StellarVaultStateClient } from '../lib/useStellarVaultRail';
+import {
+  exportEncryptedStellarBackup,
+  findDeviceStellarOwnerByAddress,
+  getOrCreateDeviceStellarOwnerAsync,
+  importEncryptedStellarBackup,
+  proveStellarWithdrawOnDevice,
+  type EncryptedStellarBackupFile,
+} from '../lib/stellarZkClient';
 import {
   NEXT_PUBLIC_STELLAR_NETWORK,
   NEXT_PUBLIC_SUI_NETWORK,
@@ -531,6 +572,8 @@ interface ChatMessage {
   animateReveal?: boolean;
   fromLiveTool?: boolean;
   pendingZkIntentId?: string;
+  hasPendingAction?: boolean;
+  liveExecutionOwned?: boolean;
 }
 
 function createChatMsgId(): string {
@@ -615,12 +658,12 @@ const ReceiptCard = React.memo(function ReceiptCard({
         maxWidth: 600,
         boxSizing: 'border-box',
         marginTop: 6,
-        background: 'rgba(14, 14, 14, 0.96)',
-        border: '1px solid rgba(255, 255, 255, 0.18)',
+        background: 'var(--hig-surface)',
+        border: '1px solid var(--hig-separator)',
         borderRadius: 20,
         padding: '15px 17px',
         textAlign: 'left',
-        boxShadow: '0 18px 42px rgba(0, 0, 0, 0.6)',
+        boxShadow: 'var(--hig-shadow-md)',
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
@@ -1857,7 +1900,9 @@ const ComposerBar = React.memo(function ComposerBar({
           border: `1px solid ${composerFocused ? theme.composerFocusBorder : theme.tgGlassBorder}`,
           borderRadius: isMobile ? 18 : 20,
           padding: isMobile ? '8px 11px 6px' : '8px 13px 6px',
-          boxShadow: theme.tgGlassShadow,
+          boxShadow: composerFocused
+            ? `${theme.tgGlassShadow}, 0 0 0 3px ${theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)'}`
+            : theme.tgGlassShadow,
           display: 'flex',
           flexDirection: 'column',
           gap: 3,
@@ -1975,6 +2020,7 @@ const ComposerBar = React.memo(function ComposerBar({
             wordBreak: 'break-word',
             maxHeight: isMobile ? 160 : 210,
             outline: 'none',
+            boxShadow: 'none',
             cursor: 'text',
             opacity: 1,
             display: 'block',
@@ -2376,7 +2422,7 @@ export default function TransactStudio({
   initialView = 'hub',
   initialConversationId = null,
 }: {
-  initialView?: 'hub' | 'voice' | 'chat' | 'settings';
+  initialView?: 'hub' | 'voice' | 'chat' | 'settings' | 'transactions';
   /** Conversation id taken from the `/chat/[conversationId]` route; null for `/` (new chat room). */
   initialConversationId?: string | null;
 }) {
@@ -2414,7 +2460,19 @@ export default function TransactStudio({
     }
     return 'profile';
   });
-  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'solana' | 'stellar'>('sui');
+  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'solana' | 'stellar' | 'evm' | 'cardano'>('sui');
+  const [boundEvmAddress, setBoundEvmAddress] = useState<string | null>(null);
+  const [boundSolanaMainnetAddress, setBoundSolanaMainnetAddress] = useState<string | null>(null);
+  const [boundCardanoAddress, setBoundCardanoAddress] = useState<string | null>(null);
+  const [zeroDeploySolanaBalances, setZeroDeploySolanaBalances] = useState<
+    Array<{ symbol: string; decimals: number; isNative: boolean; mint: string | null; balance: number }>
+  >([]);
+  const [zeroDeployEvmChains, setZeroDeployEvmChains] = useState<
+    Array<{ chain: string; name: string; balances: Array<{ symbol: string; name: string; balance: number }> }>
+  >([]);
+  const [zeroDeployCardanoBalances, setZeroDeployCardanoBalances] = useState<
+    CardanoBalanceItemClient[]
+  >([]);
   const [selectedSolTokenMint, setSelectedSolTokenMint] = useState<string>(
     'So11111111111111111111111111111111111111112'
   );
@@ -2489,15 +2547,12 @@ export default function TransactStudio({
   const voiceSaveSeqRef = useRef<number>(0);
   const chainNetworksDbHydratedRef = useRef<boolean>(false);
   const [chainNetworks, setChainNetworks] = useState<ChainNetworksState>(() => ({
-    sui: initialSettingsSnap?.chainNetworks?.sui || NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
+    sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
     solana: initialSettingsSnap?.chainNetworks?.solana || 'devnet',
-    stellar: initialSettingsSnap?.chainNetworks?.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
+    stellar: NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
   }));
   const chainNetworksRef = useRef<ChainNetworksState>(chainNetworks);
   chainNetworksRef.current = chainNetworks;
-  const [savingChainNetwork, setSavingChainNetwork] = useState<
-    'sui' | 'solana' | 'stellar' | null
-  >(null);
   const [chainNetworkStatus, setChainNetworkStatus] = useState<string | null>(null);
   const [chainDeployments, setChainDeployments] = useState<ChainDeploymentsMetadata | null>(null);
   const [suiServerDefaultNetwork, setSuiServerDefaultNetwork] = useState<SuiNetworkId>(
@@ -2617,15 +2672,23 @@ export default function TransactStudio({
     symbol: string;
     decimals: number;
     recipientAddress: string;
+    recipientHandle?: string | null;
     shortRecipient: string;
     amountUi: number;
     amountBaseUnits: string;
     network: 'testnet' | 'mainnet';
     vaultVersion?: 'v1' | 'v2';
     explorerVaultUrl?: string | null;
+    autoSetupPlan?: StellarAutoSetupPlanClient | null;
+    autoExecute?: boolean;
+    isExternalRecipient?: boolean;
+    chatMessageId?: string | null;
+    conversationId?: string | null;
   } | null>(null);
   const [stellarZkIntentBusy, setStellarZkIntentBusy] = useState(false);
+  const [stellarZkIntentStage, setStellarZkIntentStage] = useState<string | null>(null);
   const [stellarZkIntentError, setStellarZkIntentError] = useState<string | null>(null);
+  const autoRanStellarZkKeyRef = useRef<string | null>(null);
   const [pendingSolanaZkIntent, setPendingSolanaZkIntent] = useState<{
     intentId: string;
     ownerAddress: string;
@@ -2649,6 +2712,7 @@ export default function TransactStudio({
   const [solanaZkIntentError, setSolanaZkIntentError] = useState<string | null>(null);
   const [pendingNearIntentsSwap, setPendingNearIntentsSwap] = useState<{
     swapId?: string | null;
+    swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
     originChain: string;
     originSymbol: string;
     originDecimals: number;
@@ -2665,16 +2729,39 @@ export default function TransactStudio({
     depositAddress?: string | null;
     depositMemo?: string | null;
     recipientAddress: string;
+    recipientHandle?: string | null;
     recipientDisplay: string;
     warnings?: string[];
     fundingPlan?: NearIntentsFundingPlanClient | null;
     explorerIntentsUrl?: string | null;
+    routeKind?: UnifiedSwapRouteKindClient;
+    routeSummary?: string;
+    stellarSdexPlan?: StellarSdexSwapPlanClient | null;
+    preBridgeSuiSwap?: NearIntentsPreBridgeSuiSwapClient | null;
+    postBridgeStellarSend?: NearIntentsPostBridgeStellarSendClient | null;
+    postBridgeSuiSend?: NearIntentsPostBridgeSuiSendClient | null;
+    postBridgeSolanaSend?: NearIntentsPostBridgeSolanaSendClient | null;
+    postBridgeStellarSdexConvert?: StellarSdexXlmToUsdcPlanClient | null;
+    autoExecute?: boolean;
+    isExternalRecipient?: boolean;
+    requiresPasskeyApproval?: boolean;
+    passkeyReason?: string | null;
+    resumedOriginTxHash?: string | null;
+    resumedOriginExplorerUrl?: string | null;
+    resumedFundedVia?: 'zk_proof' | 'passkey' | null;
+    resumedStartedAtMs?: number | null;
+    resumeNonce?: number;
+    chatMessageId?: string | null;
+    conversationId?: string | null;
   } | null>(null);
   const [nearIntentsSwapBusy, setNearIntentsSwapBusy] = useState(false);
   const [nearIntentsSwapStage, setNearIntentsSwapStage] = useState<string | null>(null);
   const [nearIntentsSwapError, setNearIntentsSwapError] = useState<string | null>(null);
   const [nearIntentsLiveStatus, setNearIntentsLiveStatus] =
     useState<NearIntentsStatusClient | null>(null);
+  const [watchingPostBridgeOriginTx, setWatchingPostBridgeOriginTx] = useState<string | null>(null);
+  const autoRanNearIntentsKeyRef = useRef<string | null>(null);
+  const resumedPostBridgeKeyRef = useRef<string | null>(null);
   const [nearIntentsModalOpen, setNearIntentsModalOpen] = useState(false);
   const [trustedRecipients, setTrustedRecipients] = useState<TrustedRecipientSummary[]>([]);
   const [platformGasStationAddr, setPlatformGasStationAddr] = useState<string | null>(null);
@@ -2767,6 +2854,12 @@ export default function TransactStudio({
   });
   const [syncingToMachineVault, setSyncingToMachineVault] = useState<boolean>(false);
   const [machineSyncMsg, setMachineSyncMsg] = useState<string | null>(null);
+  const [stellarBackupPassphrase, setStellarBackupPassphrase] = useState<string>('');
+  const [stellarBackupBusy, setStellarBackupBusy] = useState<boolean>(false);
+  const [stellarBackupStatus, setStellarBackupStatus] = useState<string | null>(null);
+  const [stellarBackupError, setStellarBackupError] = useState<string | null>(null);
+  const [deviceVaultPreview, setDeviceVaultPreview] = useState<StellarVaultStateClient | null>(null);
+  const [confirmSwitchStellarLocalKey, setConfirmSwitchStellarLocalKey] = useState<boolean>(false);
   const [backupPassphrase, setBackupPassphrase] = useState<string>('');
   const [showImportPassword, setShowImportPassword] = useState<boolean>(false);
   const [backupStatusMsg, setBackupStatusMsg] = useState<string | null>(null);
@@ -2798,8 +2891,12 @@ export default function TransactStudio({
   const [reauthReason, setReauthReason] = useState<string | null>(null);
 
   const [showMainStudio] = useState(true);
-  const [studioView, setStudioView] = useState<'hub' | 'voice' | 'chat' | 'settings'>(initialView);
+  const [studioView, setStudioView] = useState<
+    'hub' | 'voice' | 'chat' | 'settings' | 'transactions'
+  >(initialView);
   const isSettingsView = studioView === 'settings';
+  const isTransactionsView = studioView === 'transactions';
+  const isDedicatedPage = isSettingsView || isTransactionsView;
   const [sidebarPanelMode, setSidebarPanelMode] = useState<'chats' | 'settings'>(
     initialView === 'settings' ? 'settings' : 'chats'
   );
@@ -2843,7 +2940,10 @@ export default function TransactStudio({
     return isBlank ? '/' : conversationPath(id);
   };
 
-  const navigateView = (target: 'hub' | 'voice' | 'chat' | 'settings', tabOverride?: SettingsTabId) => {
+  const navigateView = (
+    target: 'hub' | 'voice' | 'chat' | 'settings' | 'transactions',
+    tabOverride?: SettingsTabId
+  ) => {
     const resolvedTab = tabOverride || settingsTab;
     if (tabOverride) {
       setSettingsTab(tabOverride);
@@ -2854,9 +2954,11 @@ export default function TransactStudio({
         ? currentConversationPath()
         : target === 'voice'
           ? '/voice'
-          : target === 'settings'
-            ? `/settings?tab=${encodeURIComponent(resolvedTab)}`
-            : '/';
+          : target === 'transactions'
+            ? '/transactions'
+            : target === 'settings'
+              ? `/settings?tab=${encodeURIComponent(resolvedTab)}`
+              : '/';
     if (typeof window !== 'undefined') {
       const currentFull = `${window.location.pathname}${window.location.search}`;
       if (currentFull !== route) {
@@ -2892,6 +2994,10 @@ export default function TransactStudio({
         }
         setStudioView('settings');
         setSidebarPanelMode('settings');
+      } else if (path === '/transactions') {
+        setStudioView('transactions');
+        setSidebarPanelMode('chats');
+        setHistoryPanelOpen(true);
       } else if (path === '/chat') {
         setStudioView('chat');
         setSidebarPanelMode('chats');
@@ -2914,6 +3020,24 @@ export default function TransactStudio({
     setMobileSettingsShowList(!directToDetail);
     navigateView('settings', tab);
   };
+
+  const handleQuickOfframpVaultSend = useCallback(
+    (payload: QuickVaultSendPayload) => {
+      setOnboardingFlowOpen(false);
+      setSidebarPanelMode('chats');
+      navigateView('chat');
+      const coinLabel = payload.coin === 'xlm' ? 'XLM' : 'USDC';
+      const prompt =
+        payload.chain === 'sui'
+          ? `Prepare a Passkey direct send of ${payload.amount} ${coinLabel} to ${payload.destinationAddress}`
+          : `Send ${payload.amount} ${coinLabel} on Stellar to ${payload.destinationAddress}`;
+      window.setTimeout(() => {
+        void sendPromptRef.current(prompt);
+      }, 120);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
   const [activeDrawer, setActiveDrawer] = useState<
     'none' | 'seal' | 'launch' | 'market' | 'wallet' | 'logs'
   >(() =>
@@ -3627,8 +3751,38 @@ export default function TransactStudio({
         const { autoOpenModal: _ephemeral, ...rest } = s;
         return rest;
       });
+      let hydratedText = m.text;
+      if (
+        m.role === 'agent' &&
+        txOnlyReceipts &&
+        txOnlyReceipts.length > 0 &&
+        isInProgressChecklistText(hydratedText)
+      ) {
+        const confirmedRec = txOnlyReceipts.find((r) => r?.status === 'CONFIRMED');
+        if (confirmedRec?.title) {
+          const txs = Array.isArray(confirmedRec.transactions) ? confirmedRec.transactions : [];
+          const finalTx = txs[txs.length - 1];
+          const finalTxUrl = finalTx?.suiscanUrl ? String(finalTx.suiscanUrl).trim() : '';
+          const linkLabel = finalTxUrl.includes('stellar.expert')
+            ? 'Stellar Expert'
+            : finalTxUrl.includes('suiscan.xyz')
+              ? 'Suiscan'
+              : 'Explorer';
+          const linkSuffix = finalTxUrl ? ` [${linkLabel}](${finalTxUrl})` : '';
+          const doneLines = Array.isArray(confirmedRec.summarySteps)
+            ? confirmedRec.summarySteps
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .map((s) => `✓ ${s.trim()}`)
+            : [];
+          hydratedText = [
+            `${confirmedRec.title}.${linkSuffix}`,
+            ...doneLines,
+          ].join('\n');
+        }
+      }
       return {
         ...m,
+        text: hydratedText,
         ...(typeof m.id === 'string' && m.id.trim() ? { id: m.id.trim() } : {}),
         ...(recoveredMs !== null ? { createdAtMs: recoveredMs } : {}),
         timestamp: m.timestamp || recTime,
@@ -3796,8 +3950,18 @@ export default function TransactStudio({
             : null;
         const canonicalMs =
           srvMs !== null && locMs !== null ? Math.min(srvMs, locMs) : (srvMs ?? locMs ?? undefined);
+        const srvHasReceipts = Boolean(serverCopy[idx]!.receipts?.length);
+        const locHasReceipts = Boolean(item.receipts?.length);
+        const preferLocalText = shouldUpgradeDagNodeText({
+          existingText: serverCopy[idx]!.text,
+          incomingText: item.text,
+          existingHasReceipts: srvHasReceipts,
+          incomingHasReceipts: locHasReceipts,
+          isLiveLocalUpdate: false,
+        });
         serverCopy[idx] = {
           ...serverCopy[idx]!,
+          text: preferLocalText ? item.text : serverCopy[idx]!.text,
           id: serverCopy[idx]!.id || item.id,
           ...(canonicalMs !== undefined ? { createdAtMs: canonicalMs } : {}),
           timestamp: preferredTimestamp,
@@ -3931,6 +4095,43 @@ export default function TransactStudio({
     bindSessionPrincipal(workspaceUserKey);
   }, [bindSessionPrincipal, workspaceUserKey]);
 
+  const refreshZeroDeployPortfolios = useCallback(() => {
+    if (!authSession?.gmail) {
+      setBoundEvmAddress(null);
+      setBoundSolanaMainnetAddress(null);
+      setBoundCardanoAddress(null);
+      setZeroDeploySolanaBalances([]);
+      setZeroDeployEvmChains([]);
+      setZeroDeployCardanoBalances([]);
+      return;
+    }
+    fetchMyZeroDeployEvmAccount()
+      .then((res) => {
+        setBoundEvmAddress(res.bound && res.address ? res.address : null);
+        const chains = Array.isArray(res.portfolio?.chains) ? res.portfolio.chains : [];
+        setZeroDeployEvmChains(chains);
+      })
+      .catch(() => {});
+    fetchMyZeroDeploySolanaAccount('mainnet-beta')
+      .then((res) => {
+        setBoundSolanaMainnetAddress(res.bound && res.address ? res.address : null);
+        const balances = Array.isArray(res.portfolio?.balances) ? res.portfolio.balances : [];
+        setZeroDeploySolanaBalances(balances);
+      })
+      .catch(() => {});
+    fetchMyZeroDeployCardanoAccount()
+      .then((res) => {
+        setBoundCardanoAddress(res.bound && res.address ? res.address : null);
+        const balances = Array.isArray(res.portfolio?.balances) ? res.portfolio.balances : [];
+        setZeroDeployCardanoBalances(balances);
+      })
+      .catch(() => {});
+  }, [authSession?.gmail]);
+
+  useEffect(() => {
+    refreshZeroDeployPortfolios();
+  }, [refreshZeroDeployPortfolios]);
+
   const solanaVault = useSolanaVaultRail({
     userKey: workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '',
     userKeys: [
@@ -3964,13 +4165,17 @@ export default function TransactStudio({
       authSession?.iwalletIdentityId,
       verifiedIdentityId,
     ],
+    userGmail: authSession?.gmail || null,
+    userDisplayName: authSession?.googleName || null,
     passkeyPublicKey: authSession?.passkeyPublicKey || null,
-    network: chainNetworks.stellar || 'testnet',
+    network: chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
     enabled: Boolean(authSession),
   });
 
   useEffect(() => {
-    const defaultNative = getStellarNativeSacClient(chainNetworks.stellar || 'testnet');
+    const defaultNative = getStellarNativeSacClient(
+      chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
+    );
     if (defaultNative) {
       setSelectedStellarTokenId((prev) => {
         const match = stellarVault.tokens.some((t) => t.contractId === prev);
@@ -4320,9 +4525,9 @@ export default function TransactStudio({
       }
       if (!chainNetworksDbHydratedRef.current && savedSettings.chainNetworks) {
         setChainNetworks({
-          sui: savedSettings.chainNetworks.sui || NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
+          sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
           solana: savedSettings.chainNetworks.solana || 'devnet',
-          stellar: savedSettings.chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
+          stellar: NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
         });
       }
       if (savedSettings.selectedPolicyCoinType) {
@@ -6271,15 +6476,14 @@ export default function TransactStudio({
         if (dbChainNetworks && typeof dbChainNetworks === 'object') {
           chainNetworksDbHydratedRef.current = true;
           setChainNetworks({
-            sui:
-              dbChainNetworks.sui === 'mainnet' || dbChainNetworks.sui === 'devnet'
-                ? dbChainNetworks.sui
-                : 'testnet',
+            sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
             solana:
-              dbChainNetworks.solana === 'mainnet-beta' || dbChainNetworks.solana === 'testnet'
+              dbChainNetworks.solana === 'mainnet-beta' ||
+              dbChainNetworks.solana === 'testnet' ||
+              dbChainNetworks.solana === 'devnet'
                 ? dbChainNetworks.solana
                 : 'devnet',
-            stellar: dbChainNetworks.stellar === 'mainnet' ? 'mainnet' : 'testnet',
+            stellar: NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
           });
         }
         if (data.preferences && typeof data.preferences === 'object') {
@@ -6689,8 +6893,14 @@ export default function TransactStudio({
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    const accountSync = new AbortController();
+    let syncingGmail: string | undefined;
     const onSessionUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
+      if (syncingGmail && detail && 'session' in detail &&
+          detail.session?.gmail?.toLowerCase() !== syncingGmail) {
+        accountSync.abort();
+      }
       if (detail && 'session' in detail && detail.session === null) {
         resetIsolationBoundary();
         setCanonicalServerRoomKey('');
@@ -6787,6 +6997,7 @@ export default function TransactStudio({
     window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
 
     const cleanupListeners = () => {
+      accountSync.abort();
       window.removeEventListener('iwallet-session-changed', onSessionUpdated);
       window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
     };
@@ -6812,10 +7023,13 @@ export default function TransactStudio({
 
     const stored = getStoredGoogleSession();
     if (!stored) {
-      router.replace(initialView === 'settings' ? '/login' : '/');
+      router.replace(
+        initialView === 'settings' || initialView === 'transactions' ? '/login' : '/'
+      );
       return cleanupListeners;
     }
 
+    syncingGmail = stored.gmail.toLowerCase();
     setAuthSession(stored);
     setAuthChecked(true);
     if (stored.agentCallName) setAgentCallNameInput(stored.agentCallName);
@@ -6824,12 +7038,12 @@ export default function TransactStudio({
     // 1. Direct Sui Testnet GraphQL verification of IIdentityV2 (works even when backend is offline)
     if (stored.iwalletIdentityId) {
       verifyIIdentityOnChain(stored.iwalletIdentityId).then((chainRes) => {
-        if (!chainRes) return;
+        if (accountSync.signal.aborted || !chainRes) return;
         setWalletSuiBalance(chainRes.formattedSui);
         if (chainRes.onChainVerified) {
           setOnChainIWallet(chainRes);
           setAuthSession((prev) => {
-            if (!prev) return prev;
+            if (accountSync.signal.aborted || !prev) return prev;
             const keepPasskey = isValidPasskeyCredential(prev);
             const next: GoogleAuthSession = {
               ...prev,
@@ -6853,7 +7067,7 @@ export default function TransactStudio({
           setAgentCallNameInput('');
           setAgentPronunciationInput('');
           setAuthSession((prev) => {
-            if (!prev) return prev;
+            if (accountSync.signal.aborted || !prev) return prev;
             const next: GoogleAuthSession = {
               ...prev,
               iwalletAgentName: null,
@@ -6878,8 +7092,9 @@ export default function TransactStudio({
     }
 
     // 2. Sync with backend /api/user-account when backend is online (prompt cleanly if 401 expired)
-    backendFetch(`${getBackendBaseUrl()}/api/user-account`)
+    backendFetch(`${getBackendBaseUrl()}/api/user-account`, { signal: accountSync.signal })
       .then((r) => {
+        if (accountSync.signal.aborted) return null;
         if (r.status === 401) {
           promptGoogleReauth(
             'Your sign-in session expired on this device. Tap Continue with Google to reconnect.'
@@ -6894,7 +7109,9 @@ export default function TransactStudio({
         return null;
       })
       .then((data) => {
-        if (!data) return;
+        if (accountSync.signal.aborted || !data) return;
+        if (data.account?.gmail && data.account.gmail.toLowerCase() !== syncingGmail) return;
+        if (data.session?.user?.gmail && data.session.user.gmail.toLowerCase() !== syncingGmail) return;
         if (data.session?.token && data.session?.expiresAt) {
           try {
             storeSession(new URL(getBackendBaseUrl()).origin, data.session);
@@ -6911,7 +7128,8 @@ export default function TransactStudio({
         ) {
           const verifiedId = String(data.account.iwalletIdentityId).toLowerCase();
           setAuthSession((prev) => {
-            const base = prev || stored;
+            if (accountSync.signal.aborted || !prev) return prev;
+            const base = prev;
             const updated: GoogleAuthSession = {
               ...base,
               gmail: data.account.gmail || base.gmail,
@@ -6950,7 +7168,7 @@ export default function TransactStudio({
           });
           setReservedSubnameHint(null);
           verifyIIdentityOnChain(verifiedId).then((chainRes) => {
-            if (chainRes?.onChainVerified) {
+            if (!accountSync.signal.aborted && chainRes?.onChainVerified) {
               setOnChainIWallet(chainRes);
               setWalletSuiBalance(chainRes.formattedSui);
             }
@@ -6983,7 +7201,8 @@ export default function TransactStudio({
             setLegacyMainnetVaultHint(null);
           }
           setAuthSession((prev) => {
-            const base = prev || stored;
+            if (accountSync.signal.aborted || !prev) return prev;
+            const base = prev;
             const keepPasskey = isValidPasskeyCredential(base);
             const needsOnboarding: GoogleAuthSession = {
               ...base,
@@ -7013,104 +7232,32 @@ export default function TransactStudio({
         // Backend unreachable: stay logged in via localStorage & direct Sui GraphQL verification
       })
       .finally(() => {
-        setInitialAccountSyncDone(true);
+        if (!accountSync.signal.aborted) setInitialAccountSyncDone(true);
       });
 
     return cleanupListeners;
   }, [router]);
 
-  function phoneticSkeletonClient(word: string): string {
-    return word
-      .toLowerCase()
-      .trim()
-      .replace(/[-_'.,!?]/g, '')
-      .replace(/ph/g, 'f')
-      .replace(/gh/g, 'g')
-      .replace(/kn/g, 'n')
-      .replace(/wr/g, 'r')
-      .replace(/wh/g, 'w')
-      .replace(/ck/g, 'k')
-      .replace(/qu/g, 'kw')
-      .replace(/x/g, 'ks')
-      .replace(/c/g, 'k')
-      .replace(/z/g, 's')
-      .replace(/y/g, 'i')
-      .replace(/oo/g, 'u')
-      .replace(/ee/g, 'i')
-      .replace(/ai|ay|ei/g, 'a')
-      .replace(/ey/g, 'i')
-      .replace(/oh/g, 'o')
-      .replace(/ah|uh/g, 'a')
-      .replace(/eh/g, 'e')
-      .replace(/[^a-z]/g, '')
-      .replace(/(.)\1+/g, '$1');
-  }
-
-  function normalizeSpokenAgentWakeCall(rawText: string): {
+  function normalizeSpokenAgentWakeCall(
+    rawText: string,
+    options?: { allowRewrite?: boolean }
+  ): {
     called: boolean;
     normalizedText: string;
     callName: string;
     pronunciation: string;
   } {
-    const cleanText = rawText.trim();
     const callName = (authSession?.agentCallName || agentCallNameInput || '').trim();
     const pronunciation = (
       authSession?.agentPronunciation ||
       agentPronunciationInput ||
       callName
     ).trim();
-    if (!cleanText || !callName) {
-      return { called: false, normalizedText: cleanText, callName: '', pronunciation: '' };
-    }
-
-    const lowerText = cleanText.toLowerCase();
-    const lowerCall = callName.toLowerCase();
-    const lowerPron = pronunciation.toLowerCase();
-    const pronSpaced = lowerPron.replace(/[-_]+/g, ' ').trim();
-    const pronJoined = pronSpaced.replace(/\s+/g, '');
-
-    if (lowerText.includes(lowerCall)) {
-      return { called: true, normalizedText: cleanText, callName, pronunciation };
-    }
-    if (pronSpaced && lowerText.includes(pronSpaced)) {
-      const re = new RegExp(pronSpaced.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-      return {
-        called: true,
-        normalizedText: cleanText.replace(re, callName),
-        callName,
-        pronunciation,
-      };
-    }
-    if (pronJoined && lowerText.includes(pronJoined)) {
-      const re = new RegExp(pronJoined.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-      return {
-        called: true,
-        normalizedText: cleanText.replace(re, callName),
-        callName,
-        pronunciation,
-      };
-    }
-
-    const skelCall = phoneticSkeletonClient(callName);
-    const skelPron = phoneticSkeletonClient(pronunciation);
-    const words = cleanText.split(/\s+/);
-    let matched = false;
-    const mapped = words.map((w) => {
-      const puncMatch = w.match(/^([^a-zA-Z0-9]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
-      const core = puncMatch ? puncMatch[2] : w;
-      const skel = phoneticSkeletonClient(core);
-      if (skel.length >= 2 && (skel === skelCall || skel === skelPron)) {
-        matched = true;
-        return puncMatch ? `${puncMatch[1]}${callName}${puncMatch[3]}` : callName;
-      }
-      return w;
-    });
-    return {
-      called: matched,
-      normalizedText: matched ? mapped.join(' ') : cleanText,
+    return normalizeSpokenAgentWakeCallUtil(rawText, {
       callName,
       pronunciation,
-    };
+      allowRewrite: options?.allowRewrite,
+    });
   }
 
   function handlePreviewPronunciation() {
@@ -7500,23 +7647,35 @@ export default function TransactStudio({
       if (data?.ok && data?.deployments) {
         setChainDeployments(data.deployments as ChainDeploymentsMetadata);
       }
-      if (data?.ok && data?.chainNetworks) {
+      if (data?.ok && (data?.serverDefaults || data?.chainNetworks)) {
         chainNetworksDbHydratedRef.current = true;
-        const hydratedSui: SuiNetworkId =
-          data.chainNetworks.sui === 'mainnet' || data.chainNetworks.sui === 'devnet'
-            ? data.chainNetworks.sui
-            : 'testnet';
+        const defaultSui: SuiNetworkId =
+          data.serverDefaults?.sui === 'mainnet' ||
+          data.serverDefaults?.sui === 'testnet' ||
+          data.serverDefaults?.sui === 'devnet'
+            ? data.serverDefaults.sui
+            : NEXT_PUBLIC_SUI_NETWORK || 'mainnet';
+        const defaultStellar: StellarNetworkId =
+          data.serverDefaults?.stellar === 'mainnet' ||
+          data.serverDefaults?.stellar === 'testnet'
+            ? data.serverDefaults.stellar
+            : NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet';
+        const hydratedSolana: SolanaClusterId =
+          data.chainNetworks?.solana === 'mainnet-beta' ||
+          data.chainNetworks?.solana === 'testnet'
+            ? data.chainNetworks.solana
+            : data.serverDefaults?.solana === 'mainnet-beta' ||
+                data.serverDefaults?.solana === 'testnet'
+              ? data.serverDefaults.solana
+              : 'devnet';
         setChainNetworks({
-          sui: hydratedSui,
-          solana:
-            data.chainNetworks.solana === 'mainnet-beta' || data.chainNetworks.solana === 'testnet'
-              ? data.chainNetworks.solana
-              : 'devnet',
-          stellar: data.chainNetworks.stellar === 'mainnet' ? 'mainnet' : 'testnet',
+          sui: defaultSui,
+          solana: hydratedSolana,
+          stellar: defaultStellar,
         });
-        if (hydratedSui !== chainNetworksRef.current.sui) {
-          chainNetworksRef.current = { ...chainNetworksRef.current, sui: hydratedSui };
-          void refreshProfileVaultData(hydratedSui);
+        if (defaultSui !== chainNetworksRef.current.sui) {
+          chainNetworksRef.current = { ...chainNetworksRef.current, sui: defaultSui };
+          void refreshProfileVaultData(defaultSui);
         }
       }
     } catch {
@@ -8937,7 +9096,7 @@ export default function TransactStudio({
 
   async function handleRebindPasskeyForCurrentDomain() {
     if (!authSession?.gmail) {
-      setPasskeyRebindError('Sign in with Google first to re-bind a Passkey on this domain.');
+      setPasskeyRebindError('Sign in first to re-bind a Passkey on this domain.');
       return;
     }
     const currentRpId = resolveWebAuthnRpId();
@@ -9353,13 +9512,45 @@ export default function TransactStudio({
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [liveWireWatcherFocus, setLiveWireWatcherFocus] = useState<LiveWireWatcherFocus | null>(null);
   const [treasuryRail, setTreasuryRail] = useState<'sui' | 'solana'>('sui');
+  const WATCHER_NOTIFICATION_TTL_MS = 72 * 60 * 60 * 1000;
+  const pruneExpiredNotifications = useCallback(
+    <T extends { createdAt?: string | number | null }>(list: T[], nowMs: number = Date.now()): T[] =>
+      list.filter((item) => {
+        if (!item?.createdAt) return true;
+        const ts =
+          typeof item.createdAt === 'number'
+            ? item.createdAt
+            : Date.parse(String(item.createdAt));
+        if (!Number.isFinite(ts) || ts <= 0) return true;
+        return nowMs - ts < WATCHER_NOTIFICATION_TTL_MS;
+      }),
+    []
+  );
+
+  // Ephemeral in-memory watcher & vault notifications (auto-pruned after 72h; never persisted or backed up)
   const [notificationInbox, setNotificationInbox] = useState<NotificationInboxItem[]>([]);
   const unreadNotificationCount = notificationInbox.reduce(
     (acc, item) => acc + (item.read ? 0 : 1),
     0
   );
 
-  // Hydrate persistent backend notification feeds (Sui, Solana & Stellar) once signed in
+  // Periodically evict notifications older than 72 hours from client memory
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setNotificationInbox((prev) => {
+        const next = pruneExpiredNotifications(prev, now);
+        return next.length === prev.length ? prev : next;
+      });
+      setLiveSystemAlerts((prev) => {
+        const next = pruneExpiredNotifications(prev, now);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 5 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [pruneExpiredNotifications]);
+
+  // Hydrate ephemeral (<72h) backend watcher alert feeds + recent payment notifications once signed in
   useEffect(() => {
     if (!authChecked || !authSession || reauthRequired) return;
     let cancelled = false;
@@ -9367,12 +9558,40 @@ export default function TransactStudio({
       fetch(`${getBackendBaseUrl()}/api/sui/guard/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
       fetch(`${getBackendBaseUrl()}/api/solana/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
       fetch(`${getBackendBaseUrl()}/api/stellar/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
+      backendFetch(`${getBackendBaseUrl()}/api/pay/notifications`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ])
       .then((results) => {
         if (cancelled) return;
         const hydrated: NotificationInboxItem[] = [];
         for (const [idx, res] of results.entries()) {
-          if (res.status !== 'fulfilled' || !Array.isArray(res.value?.feed)) continue;
+          if (res.status !== 'fulfilled' || !res.value) continue;
+          if (idx === 3) {
+            const payList = Array.isArray(res.value?.notifications) ? res.value.notifications : [];
+            const nowMs = Date.now();
+            for (const notice of payList) {
+              if (!notice?.id || !notice?.title) continue;
+              const ageMs = nowMs - Date.parse(String(notice.createdAt || ''));
+              hydrated.push({
+                id: String(notice.id),
+                chain: notice.chain || 'sui',
+                source: 'system_bg',
+                kind: 'system_notice',
+                severity: notice.severity || 'info',
+                title: String(notice.title),
+                summary: String(notice.summary || notice.body || ''),
+                body: String(notice.body || notice.summary || ''),
+                createdAt: String(notice.createdAt || new Date().toISOString()),
+                symbol: notice.symbol,
+                primaryUrl: notice.primaryUrl || null,
+                // Keep very recent (<30 min) incoming payment notifications highlighted as unread on login
+                read: !(Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 30 * 60_000),
+              });
+            }
+            continue;
+          }
+          if (!Array.isArray(res.value?.feed)) continue;
           const feedChain: 'sui' | 'solana' | 'stellar' =
             idx === 0 ? 'sui' : idx === 1 ? 'solana' : 'stellar';
           for (const entry of res.value.feed) {
@@ -9418,13 +9637,15 @@ export default function TransactStudio({
             });
           }
         }
-        hydrated.sort(
+        const freshHydrated = pruneExpiredNotifications(hydrated);
+        freshHydrated.sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
-        if (hydrated.length === 0) return;
+        if (freshHydrated.length === 0) return;
         setNotificationInbox((prev) => {
-          const seen = new Set(prev.map((i) => i.id));
-          return [...prev, ...hydrated.filter((h) => !seen.has(h.id))].slice(0, 40);
+          const activePrev = pruneExpiredNotifications(prev);
+          const seen = new Set(activePrev.map((i) => i.id));
+          return [...activePrev, ...freshHydrated.filter((h) => !seen.has(h.id))].slice(0, 40);
         });
       })
       .catch(() => {});
@@ -9445,11 +9666,95 @@ export default function TransactStudio({
     onSnapshot: applyLiveVaultSnapshot,
     onSystemAlert: (alert) => {
       if (!alert?.id) return;
-      setLiveSystemAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 4));
-      setNotificationInbox((prev) => [
-        { ...alert, read: false },
-        ...prev.filter((a) => a.id !== alert.id),
-      ].slice(0, 40));
+      const now = Date.now();
+      setLiveSystemAlerts((prev) =>
+        pruneExpiredNotifications([alert, ...prev.filter((a) => a.id !== alert.id)], now).slice(0, 4)
+      );
+      setNotificationInbox((prev) =>
+        pruneExpiredNotifications(
+          [{ ...alert, read: false }, ...prev.filter((a) => a.id !== alert.id)],
+          now
+        ).slice(0, 40)
+      );
+      if (
+        alert.kind === 'system_notice' &&
+        (alert.id.startsWith('pay-received-') ||
+          alert.id.startsWith('naira-settled-') ||
+          alert.id.startsWith('naira-offramp-'))
+      ) {
+        fetchAccountHoldings(chainNetworksRef.current.sui)
+          .then((res) => {
+            if (res?.holdings) setProfileHoldings(res.holdings);
+          })
+          .catch(() => {});
+        if (alert.id.startsWith('naira-offramp-') || alert.id.startsWith('naira-settled-')) {
+          const msgId = `ws-alert-${alert.id}`;
+          const isProcessingNotice = alert.id.startsWith('naira-offramp-processing-');
+          const isFailedNotice = alert.severity === 'high' || alert.severity === 'warning';
+          const bodyText = alert.summary || alert.body || alert.title;
+          const displayLine =
+            bodyText || alert.title;
+          const txDigestFromUrl =
+            alert.primaryUrl && /\/tx\/([^/?#]+)/i.test(alert.primaryUrl)
+              ? alert.primaryUrl.match(/\/tx\/([^/?#]+)/i)?.[1] || ''
+              : '';
+          const settlementReceipt: ExecutionReceipt | undefined = !isProcessingNotice
+            ? {
+                type: alert.id.startsWith('naira-settled-') ? 'RECEIVE' : 'TRANSFER',
+                title: alert.title || '₦ Naira Bank Settlement',
+                subtitle: isFailedNotice
+                  ? 'Linq Bank Rail Update'
+                  : 'Delivered via Linq Bank Rail · Receipt saved in History',
+                status: isFailedNotice ? 'FAILED' : 'CONFIRMED',
+                timestamp: alert.createdAt || new Date().toISOString(),
+                summarySteps: [bodyText],
+                metrics: [
+                  ...(alert.symbol ? [{ label: 'Asset', value: alert.symbol }] : []),
+                  {
+                    label: 'Status',
+                    value: isFailedNotice ? 'Refunded / Failed' : 'Delivered ✓',
+                  },
+                ],
+                transactions:
+                  alert.primaryUrl && txDigestFromUrl
+                    ? [
+                        {
+                          label: alert.chain === 'stellar' ? 'View on Stellar Expert' : 'View on Suiscan',
+                          digest: txDigestFromUrl,
+                          suiscanUrl: alert.primaryUrl,
+                        },
+                      ]
+                    : [],
+                objects: [],
+              }
+            : undefined;
+          if (displayLine) {
+            updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
+              if (prev.some((m) => m.id === msgId)) return prev;
+              return [
+                ...prev,
+                {
+                  id: msgId,
+                  createdAtMs: Date.now(),
+                  role: 'agent',
+                  text: displayLine,
+                  ...(settlementReceipt
+                    ? { receipt: settlementReceipt, receipts: [settlementReceipt] }
+                    : {}),
+                  timestamp: formatTurnClockTime(),
+                },
+              ];
+            });
+          }
+          if (historyPanelOpen) {
+            void fetchAccountHistory({ target: historyTargetQuery || undefined, limit: 25 })
+              .then((panel) => {
+                if (panel) setHistoryPanelData(panel);
+              })
+              .catch(() => {});
+          }
+        }
+      }
     },
     onChatUpdated: (payload) => {
       // Ignore our own tab's sync echo (accounting for both composite `${jti}:${tabId}` and raw `tabId`)
@@ -9498,7 +9803,10 @@ export default function TransactStudio({
           read: false,
         };
         setNotificationInbox((prev) =>
-          [newVaultItem, ...prev.filter((n) => n.id !== noticeId)].slice(0, 40)
+          pruneExpiredNotifications([newVaultItem, ...prev.filter((n) => n.id !== noticeId)]).slice(
+            0,
+            40
+          )
         );
 
         fetchAccountHoldings(chainNetworksRef.current.sui)
@@ -9892,6 +10200,14 @@ export default function TransactStudio({
     return handleDirectCurveTrade(action, token);
   }
 
+  useEffect(() => {
+    if (!isTransactionsView || !authSession) return;
+    if (!historyPanelData && !historyLoading) {
+      void loadHistorySilent('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTransactionsView, authSession?.gmail]);
+
   async function loadHistorySilent(targetOverride?: string) {
     if (!authSession) {
       startGoogleOAuthRedirect().catch((err) =>
@@ -9900,7 +10216,11 @@ export default function TransactStudio({
       return;
     }
     const cleanTarget = (targetOverride ?? '').trim();
+    setSidebarPanelMode('chats');
     setHistoryPanelOpen(true);
+    if (studioView !== 'transactions') {
+      navigateView('transactions');
+    }
     setHistoryLoading(true);
     setHistoryError(null);
     setHistoryTargetQuery(cleanTarget);
@@ -9971,6 +10291,9 @@ export default function TransactStudio({
   function handleCloseHistoryPanel() {
     setHistoryPanelOpen(false);
     setSelectedHistoryDigest(null);
+    if (isTransactionsView) {
+      navigateView('hub');
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -9989,7 +10312,7 @@ export default function TransactStudio({
 
   async function sendVoiceOrChatPrompt(
     text: string,
-    opts?: { forceHttpChat?: boolean; skipUserBubble?: boolean }
+    opts?: { forceHttpChat?: boolean; skipUserBubble?: boolean; isSpokenInput?: boolean }
   ) {
     if (!text.trim()) return;
     if (!authSession) {
@@ -10000,8 +10323,12 @@ export default function TransactStudio({
       return;
     }
 
-    const wakeMatch = normalizeSpokenAgentWakeCall(text);
-    const effectiveText = wakeMatch.normalizedText || text.trim();
+    const wakeMatch = normalizeSpokenAgentWakeCall(text, {
+      allowRewrite: Boolean(opts?.isSpokenInput),
+    });
+    const effectiveText = opts?.isSpokenInput
+      ? wakeMatch.normalizedText || text.trim()
+      : text.trim();
 
     if (reauthRequired) {
       promptGoogleReauth(
@@ -10095,6 +10422,18 @@ export default function TransactStudio({
     );
 
     try {
+      let effectiveStellarOwner = stellarVault.ownerAddress || null;
+      let effectiveStellarDeviceOwner = stellarVault.deviceOwner?.ownerAddress || null;
+      if (!effectiveStellarDeviceOwner && authSession) {
+        const uk = workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || '';
+        if (uk) {
+          const hydrated = await getOrCreateDeviceStellarOwnerAsync(uk).catch(() => null);
+          if (hydrated) {
+            effectiveStellarDeviceOwner = hydrated.ownerAddress;
+            if (!effectiveStellarOwner) effectiveStellarOwner = hydrated.ownerAddress;
+          }
+        }
+      }
       const res = await backendFetch(`${getBackendBaseUrl()}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -10106,7 +10445,9 @@ export default function TransactStudio({
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
           solanaOwnerAddress: solanaVault.ownerAddress || undefined,
-          stellarOwnerAddress: stellarVault.ownerAddress || undefined,
+          stellarOwnerAddress: effectiveStellarOwner || undefined,
+          stellarDeviceOwnerAddress: effectiveStellarDeviceOwner || undefined,
+          stellarNetwork: chainNetworksRef.current.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
           conversationId: originConvId,
           persistence: 'client-owned',
         }),
@@ -10171,6 +10512,7 @@ export default function TransactStudio({
             : undefined;
         const a2uiSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
 
+        const chatAgentMsgId = createChatMsgId();
         const switchedAwayMidFlight = activeConversationIdRef.current !== originConvId;
         const firstPendingZkId =
           Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
@@ -10184,7 +10526,11 @@ export default function TransactStudio({
             setPendingTrustedRecipient(null);
             setPendingSolanaPtbPolicy(null);
           } else if (data.pendingStellarZkIntent) {
-            setPendingStellarZkIntent(data.pendingStellarZkIntent);
+            setPendingStellarZkIntent({
+              ...data.pendingStellarZkIntent,
+              chatMessageId: chatAgentMsgId,
+              conversationId: originConvId,
+            });
             setStellarZkIntentError(null);
             setPendingSolanaZkIntent(null);
             setPendingSolanaPtbPolicy(null);
@@ -10201,7 +10547,11 @@ export default function TransactStudio({
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
           } else if (data.pendingNearIntentsSwap) {
-            setPendingNearIntentsSwap(data.pendingNearIntentsSwap);
+            setPendingNearIntentsSwap({
+              ...data.pendingNearIntentsSwap,
+              chatMessageId: chatAgentMsgId,
+              conversationId: originConvId,
+            });
             setNearIntentsSwapError(null);
             setNearIntentsSwapStage(null);
             setNearIntentsLiveStatus(null);
@@ -10245,7 +10595,6 @@ export default function TransactStudio({
             setPendingTrustedRecipient(null);
           }
         }
-        const chatAgentMsgId = createChatMsgId();
         const replyMs = nextMonotonicChatTimestampMs(
           switchedAwayMidFlight ? undefined : messagesRef.current[messagesRef.current.length - 1]?.createdAtMs
         );
@@ -10830,10 +11179,12 @@ export default function TransactStudio({
         else interim += t;
       }
       const rawDisplay = finalText || interim;
-      const wakePreview = normalizeSpokenAgentWakeCall(rawDisplay);
+      const wakePreview = normalizeSpokenAgentWakeCall(rawDisplay, { allowRewrite: true });
       setLiveTranscript(wakePreview.normalizedText || rawDisplay);
       if (finalText) {
-        sendVoiceOrChatPrompt(wakePreview.normalizedText || finalText.trim());
+        sendVoiceOrChatPrompt(wakePreview.normalizedText || finalText.trim(), {
+          isSpokenInput: true,
+        });
       }
     };
 
@@ -10924,6 +11275,7 @@ export default function TransactStudio({
     toggleMute: toggleLiveMute,
     cancelLiveTurn,
     cancelTask: cancelLiveTask,
+    dismissTask: dismissLiveTask,
     sendTextTurnToLive,
     syncTextTurnToLive,
     markConversationContextDirty,
@@ -10939,6 +11291,10 @@ export default function TransactStudio({
     activeHistoryContext: activeHistoryContextForLive,
     pendingConfirmation,
     selectedNftArtwork,
+    solanaOwnerAddress: solanaVault.ownerAddress || null,
+    stellarOwnerAddress: stellarVault.ownerAddress || null,
+    stellarDeviceOwnerAddress: stellarVault.deviceOwner?.ownerAddress || null,
+    stellarNetwork: chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
     recentChatTurns: messages
       .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
       .slice(-12)
@@ -11125,7 +11481,11 @@ export default function TransactStudio({
         setPendingTrustedRecipient(null);
         setPendingSolanaPtbPolicy(null);
       } else if (payload.pendingStellarZkIntent) {
-        setPendingStellarZkIntent(payload.pendingStellarZkIntent);
+        setPendingStellarZkIntent({
+          ...payload.pendingStellarZkIntent,
+          chatMessageId: incomingArtifactId ? `${incomingArtifactId}:a` : liveFallbackMsgId,
+          conversationId: activeConversationIdRef.current,
+        });
         setStellarZkIntentError(null);
         setPendingSolanaZkIntent(null);
         setPendingSolanaPtbPolicy(null);
@@ -11142,7 +11502,11 @@ export default function TransactStudio({
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
       } else if (payload.pendingNearIntentsSwap) {
-        setPendingNearIntentsSwap(payload.pendingNearIntentsSwap);
+        setPendingNearIntentsSwap({
+          ...payload.pendingNearIntentsSwap,
+          chatMessageId: incomingArtifactId ? `${incomingArtifactId}:a` : liveFallbackMsgId,
+          conversationId: activeConversationIdRef.current,
+        });
         setNearIntentsSwapError(null);
         setNearIntentsSwapStage(null);
         setNearIntentsLiveStatus(null);
@@ -11523,7 +11887,6 @@ export default function TransactStudio({
     chainNetworksRef.current = optimistic;
     setChainNetworks(optimistic);
     chainNetworksDbHydratedRef.current = true;
-    setSavingChainNetwork(chain);
     setChainNetworkStatus(null);
     if (chain === 'sui') {
       setProfileHoldings([]);
@@ -11574,8 +11937,6 @@ export default function TransactStudio({
     } catch {
       setChainNetworks(prev);
       setChainNetworkStatus('Unable to update network right now. Please try again.');
-    } finally {
-      setSavingChainNetwork(null);
     }
   }
 
@@ -12359,11 +12720,22 @@ export default function TransactStudio({
         pendingOwnerSend.txBytesBase64,
         authSession.passkeyPublicKey
       );
+      const offrampOrderId = pendingOwnerSend.offrampOrderId;
       const res = await executeOwnerDirectSend({
         sendTicket: pendingOwnerSend.sendTicket,
         txBytesBase64: pendingOwnerSend.txBytesBase64,
         passkeySignature,
       });
+      if (offrampOrderId && res.digest) {
+        void backendFetch(
+          `${getBackendBaseUrl()}/api/naira/offramp/${encodeURIComponent(offrampOrderId)}/tx`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ txHash: res.digest }),
+          }
+        ).catch(() => {});
+      }
       setPendingOwnerSend(null);
       const isBulkDone = Boolean(res.isBulk && Array.isArray(res.bulkRecipients) && res.bulkRecipients.length > 0);
       updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
@@ -12376,7 +12748,9 @@ export default function TransactStudio({
             role: 'agent',
             text: isBulkDone
               ? `Bulk paid ${res.amountFormatted} across ${res.bulkRecipients!.length} recipients in 1 atomic Passkey transaction.`
-              : `Sent ${res.amountFormatted} to ${res.recipientDisplay} via Passkey Direct Send.`,
+              : offrampOrderId
+                ? `Authorization confirmed — sent ${res.amountFormatted} to Linq for ${res.recipientDisplay}. Your bank transfer is on its way and usually arrives within seconds. I'll confirm right here and save your official receipt in Transaction History as soon as it lands.`
+                : `Sent ${res.amountFormatted} to ${res.recipientDisplay} via Passkey Direct Send.`,
             receipt: res.receipt,
             receipts: res.receipt ? [res.receipt] : undefined,
             timestamp: formatTurnClockTime(new Date(msgMs)),
@@ -12566,73 +12940,239 @@ export default function TransactStudio({
     }
   }, [pendingSolanaPtbPolicy, authSession, solanaVault.deviceOwner, workspaceUserKey]);
 
+  const updateLiveAgentBubble = useCallback(
+    (
+      convId: string,
+      msgId: string | null | undefined,
+      nextText: string,
+      finalReceipts?: ExecutionReceipt[]
+    ) => {
+      updateMessagesForConversation(convId, (prev) => {
+        if (msgId) {
+          const idx = prev.findIndex((m) => m.id === msgId);
+          if (idx !== -1) {
+            const updated = [...prev];
+            const existing = updated[idx];
+            updated[idx] = {
+              ...existing,
+              text: nextText,
+              ...(finalReceipts && finalReceipts.length > 0 ? { receipts: finalReceipts } : {}),
+              liveExecutionOwned: true,
+              animateReveal: false,
+            };
+            return updated;
+          }
+        }
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: msgId || createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: nextText,
+            ...(finalReceipts && finalReceipts.length > 0 ? { receipts: finalReceipts } : {}),
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+            liveExecutionOwned: true,
+            animateReveal: false,
+          },
+        ];
+      });
+    },
+    [updateMessagesForConversation]
+  );
+
   const handleExecutePendingStellarZkIntent = useCallback(async () => {
     if (!pendingStellarZkIntent) return;
     setStellarZkIntentBusy(true);
     setStellarZkIntentError(null);
+    setStellarZkIntentStage(null);
+    const intent = pendingStellarZkIntent;
+    const targetConvId = intent.conversationId || activeConversationIdRef.current;
+    const targetMsgId = intent.chatMessageId || null;
+    const targetLabel = intent.recipientHandle || intent.shortRecipient;
+    const completedSteps: string[] = [];
+    const publishProgress = (activeStage: string) => {
+      const lines = [
+        `Sending ${intent.amountUi} ${intent.symbol} to ${targetLabel}…`,
+        ...completedSteps.map((s) => `✓ ${s}`),
+        ...(activeStage ? [`• ${activeStage}`] : []),
+      ];
+      updateLiveAgentBubble(targetConvId, targetMsgId, lines.join('\n'));
+    };
+
     try {
-      const intent = pendingStellarZkIntent;
       const resolvedVaultVersion: 'v1' | 'v2' =
         intent.vaultVersion || (intent.network === 'mainnet' ? 'v2' : 'v1');
-      const proof = await proveStellarWithdrawOnDevice({
-        ownerAddress: intent.ownerAddress,
-        vaultContractId: intent.vaultContractId,
-        tokenContractId: intent.tokenContractId,
-        recipientAddress: intent.recipientAddress,
-        amountBaseUnits: BigInt(intent.amountBaseUnits),
-        vaultVersion: resolvedVaultVersion,
-      });
 
-      const res = await backendFetch(`${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let txHash = '';
+      let explorerUrl = '';
+      const extraTransactions: Array<{ label: string; digest: string; suiscanUrl: string }> = [];
+      const summarySteps: string[] = [];
+
+      if (intent.autoSetupPlan) {
+        let deviceOwner = stellarVault.deviceOwner || null;
+        if (!deviceOwner && authSession) {
+          const uk = workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || '';
+          if (uk) {
+            deviceOwner = await getOrCreateDeviceStellarOwnerAsync(uk).catch(() => null);
+          }
+        }
+        if (!deviceOwner) {
+          throw new Error('Could not initialize your on-device Stellar signing key.');
+        }
+        const expectedOwnerG = intent.autoSetupPlan.sourceAccountG || intent.ownerAddress;
+        if (
+          expectedOwnerG &&
+          /^G[A-Z2-7]{55}$/.test(expectedOwnerG) &&
+          deviceOwner.ownerAddress !== expectedOwnerG
+        ) {
+          const shortBound = `${expectedOwnerG.slice(0, 6)}…${expectedOwnerG.slice(-6)}`;
+          throw new Error(
+            `Your active Stellar wallet (${shortBound}) is stored on another browser or domain (e.g. production vs localhost). Import your encrypted Stellar backup in Settings -> Balances & Limits -> Stellar to send from it here without creating a duplicate wallet.`
+          );
+        }
+        const setupRes = await executeStellarVaultAutoSetupAndZkSend({
+          deviceOwner,
+          vaultOwnerAddress: intent.autoSetupPlan.vaultOwnerAddress || intent.ownerAddress,
+          vaultContractId: intent.vaultContractId,
+          vaultVersion: resolvedVaultVersion,
+          network: intent.network,
+          tokenContractId: intent.tokenContractId,
+          symbol: intent.symbol,
+          decimals: intent.decimals,
+          depositToVaultAmountUi: intent.autoSetupPlan.depositAmountUi,
+          depositToVaultAmountBaseUnits: intent.autoSetupPlan.depositAmountBaseUnits,
+          transferAmountUi: intent.amountUi,
+          transferAmountBaseUnits: intent.amountBaseUnits,
+          finalRecipientAddress: intent.recipientAddress,
+          finalRecipientDisplay: intent.shortRecipient,
+          needsVaultInit: intent.autoSetupPlan.needsVaultInit,
+          needsTokenPolicyInit: intent.autoSetupPlan.needsTokenPolicyInit,
+          initMaxTxXlm: intent.autoSetupPlan.initMaxTxXlm,
+          initDailyCapXlm: intent.autoSetupPlan.initDailyCapXlm,
+          convertFromXlmOnSdex: intent.autoSetupPlan.convertFromXlmOnSdex || null,
+          waitForBridgeArrival: false,
+          onStage: (s) => {
+            setStellarZkIntentStage(s);
+            publishProgress(s);
+          },
+          onStepDone: (doneLine) => {
+            completedSteps.push(doneLine);
+            publishProgress('');
+          },
+        });
+        txHash = setupRes.zkTransferTxHash;
+        explorerUrl = setupRes.zkTransferExplorerUrl;
+        if (setupRes.vaultInitTxHash) {
+          summarySteps.push('Activated your isolated Stellar Soroban ZK Vault (0 Gas)');
+          extraTransactions.push({
+            label: `Stellar ${intent.network} Vault Activation Tx`,
+            digest: setupRes.vaultInitTxHash,
+            suiscanUrl: setupRes.vaultInitExplorerUrl || '',
+          });
+        }
+        if (setupRes.convertTxHash) {
+          summarySteps.push(
+            `Converted XLM → ${intent.autoSetupPlan.convertFromXlmOnSdex?.destAmountUi ?? intent.autoSetupPlan.depositAmountUi} USDC on Stellar SDEX (0 Gas)`
+          );
+          extraTransactions.push({
+            label: `Stellar ${intent.network} SDEX Conversion Tx`,
+            digest: setupRes.convertTxHash,
+            suiscanUrl: setupRes.convertExplorerUrl || '',
+          });
+        }
+        if (setupRes.vaultDepositTxHash) {
+          summarySteps.push(
+            `Funded your Stellar ZK Vault with ${intent.autoSetupPlan.depositAmountUi} ${intent.symbol} (0 Gas)`
+          );
+          extraTransactions.push({
+            label: `Stellar ${intent.network} Vault Deposit Tx`,
+            digest: setupRes.vaultDepositTxHash,
+            suiscanUrl: setupRes.vaultDepositExplorerUrl || '',
+          });
+        }
+      } else {
+        if (
+          intent.ownerAddress &&
+          /^G[A-Z2-7]{55}$/.test(intent.ownerAddress) &&
+          stellarVault.deviceOwner &&
+          stellarVault.deviceOwner.ownerAddress !== intent.ownerAddress
+        ) {
+          const shortBound = `${intent.ownerAddress.slice(0, 6)}…${intent.ownerAddress.slice(-6)}`;
+          throw new Error(
+            `Your active Stellar wallet (${shortBound}) is stored on another browser or domain (e.g. production vs localhost). Import your encrypted Stellar backup in Settings -> Balances & Limits -> Stellar to prove & send from it here.`
+          );
+        }
+        setStellarZkIntentStage('Generating BN254 Groth16 ZK proof locally…');
+        publishProgress('Generating BN254 Groth16 ZK proof locally…');
+        const proof = await proveStellarWithdrawOnDevice({
           ownerAddress: intent.ownerAddress,
+          vaultContractId: intent.vaultContractId,
           tokenContractId: intent.tokenContractId,
           recipientAddress: intent.recipientAddress,
-          amountBaseUnits: intent.amountBaseUnits,
-          decimals: intent.decimals,
-          symbol: intent.symbol,
-          nonceHex: proof.nonceHex,
-          ...(proof.validUntil !== null ? { validUntil: proof.validUntil } : {}),
-          proofAHex: proof.proofAHex,
-          proofBHex: proof.proofBHex,
-          proofCHex: proof.proofCHex,
-          network: intent.network,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.message || json?.error || 'Stellar BN254 Groth16 transfer rejected.');
+          amountBaseUnits: BigInt(intent.amountBaseUnits),
+          vaultVersion: resolvedVaultVersion,
+        });
+
+        setStellarZkIntentStage('Submitting 0-gas Stellar ZK transfer…');
+        publishProgress('Submitting 0-gas Stellar ZK transfer…');
+        const res = await backendFetch(`${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: intent.ownerAddress,
+            tokenContractId: intent.tokenContractId,
+            recipientAddress: intent.recipientAddress,
+            amountBaseUnits: intent.amountBaseUnits,
+            decimals: intent.decimals,
+            symbol: intent.symbol,
+            nonceHex: proof.nonceHex,
+            ...(proof.validUntil !== null ? { validUntil: proof.validUntil } : {}),
+            proofAHex: proof.proofAHex,
+            proofBHex: proof.proofBHex,
+            proofCHex: proof.proofCHex,
+            network: intent.network,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.ok) {
+          throw new Error(json?.message || json?.error || 'Stellar BN254 Groth16 transfer rejected.');
+        }
+        txHash = String(json.txHash || '');
+        explorerUrl = String(json.explorerUrl || '');
       }
 
-      const txHash = String(json.txHash || '');
-      const explorerUrl = String(json.explorerUrl || '');
+      summarySteps.push(
+        `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via on-chain BN254 pairing check`,
+        `Isolated Vault: ${intent.vaultContractId.slice(0, 8)}…${intent.vaultContractId.slice(-6)}`
+      );
+
       const stellarReceipt: ExecutionReceipt = {
         type: 'TRANSFER',
         title: `Stellar ${intent.symbol} ZK Transfer Confirmed`,
         subtitle: `Soroban Native BN254 Groth16 • 0 Gas Fee • Stellar ${intent.network}`,
         status: 'CONFIRMED',
         timestamp: new Date().toISOString(),
-        summarySteps: [
-          `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via on-chain BN254 pairing check`,
-          `Isolated Vault: ${intent.vaultContractId.slice(0, 8)}…${intent.vaultContractId.slice(-6)}`,
-        ],
+        summarySteps,
         metrics: [
           { label: 'Amount', value: `${intent.amountUi} ${intent.symbol}` },
           { label: 'Recipient', value: intent.shortRecipient },
           { label: 'Network', value: `Stellar ${intent.network}` },
           { label: 'Gas Paid', value: '0 XLM' },
         ],
-        transactions: txHash
-          ? [
-              {
-                label: `Stellar ${intent.network} ZK Withdraw Tx`,
-                digest: txHash,
-                suiscanUrl: explorerUrl,
-              },
-            ]
-          : [],
+        transactions: [
+          ...extraTransactions,
+          ...(txHash
+            ? [
+                {
+                  label: `Stellar ${intent.network} ZK Withdraw Tx`,
+                  digest: txHash,
+                  suiscanUrl: explorerUrl,
+                },
+              ]
+            : []),
+        ],
         objects: intent.explorerVaultUrl
           ? [
               {
@@ -12645,28 +13185,35 @@ export default function TransactStudio({
       };
 
       setPendingStellarZkIntent(null);
+      setStellarZkIntentStage(null);
       void stellarVault.refreshStellarVault();
       const linkText = explorerUrl ? ` [Stellar Expert](${explorerUrl})` : '';
-      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
-        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
-        return [
-          ...prev,
-          {
-            id: createChatMsgId(),
-            createdAtMs: msgMs,
-            role: 'agent',
-            text: `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via Soroban native BN254 Groth16 proof (0 gas fee).${linkText}`,
-            receipts: [stellarReceipt],
-            timestamp: formatTurnClockTime(new Date(msgMs)),
-          },
-        ];
-      });
+      const finalStellarText = [
+        `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via Soroban native BN254 Groth16 proof (0 gas fee).${linkText}`,
+        ...completedSteps.map((s) => `✓ ${s}`),
+      ].join('\n');
+      updateLiveAgentBubble(
+        targetConvId,
+        targetMsgId,
+        finalStellarText,
+        [stellarReceipt]
+      );
     } catch (err) {
-      setStellarZkIntentError(err instanceof Error ? err.message : String(err));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setStellarZkIntentError(errMsg);
+      setStellarZkIntentStage(null);
+      if (intent.autoExecute) {
+        setPendingStellarZkIntent(null);
+        updateLiveAgentBubble(
+          targetConvId,
+          targetMsgId,
+          `Could not complete Stellar transfer of ${intent.amountUi} ${intent.symbol} to ${targetLabel}: ${errMsg}`
+        );
+      }
     } finally {
       setStellarZkIntentBusy(false);
     }
-  }, [pendingStellarZkIntent, stellarVault]);
+  }, [pendingStellarZkIntent, stellarVault, authSession, workspaceUserKey, updateLiveAgentBubble]);
 
   const handleExecutePendingSolanaZkIntent = useCallback(async () => {
     if (!pendingSolanaZkIntent) return;
@@ -12791,149 +13338,1114 @@ export default function TransactStudio({
     }
   }, [pendingSolanaZkIntent, solanaVault]);
 
-  const handleExecutePendingNearIntentsSwap = useCallback(async () => {
-    if (!pendingNearIntentsSwap || !pendingNearIntentsSwap.fundingPlan) return;
-    setNearIntentsSwapBusy(true);
-    setNearIntentsSwapError(null);
-    setNearIntentsSwapStage('Starting NEAR Intents cross-chain swap…');
-    try {
+  const handleExecutePendingNearIntentsSwap = useCallback(
+    async (opts?: { forcePasskey?: boolean }) => {
+      if (!pendingNearIntentsSwap) return;
       const swap = pendingNearIntentsSwap;
-      const res = await executeNearIntentsFundingPlan({
-        fundingPlan: swap.fundingPlan!,
-        passkeyPublicKey: authSession?.passkeyPublicKey || null,
-        stellarDeviceOwner: stellarVault.deviceOwner || null,
-        onStage: (s) => setNearIntentsSwapStage(s),
-      });
-      if (res.swapStatus) {
-        setNearIntentsLiveStatus(res.swapStatus);
-      }
+      const targetConvId = swap.conversationId || activeConversationIdRef.current;
+      const targetMsgId = swap.chatMessageId || null;
 
-      if (res.awaitingExternalDeposit) {
-        setNearIntentsSwapStage(
-          `Awaiting ${swap.amountInFormatted} ${swap.originSymbol} deposit on ${swap.originChain.toUpperCase()}…`
-        );
+      // Fast-path: Same-chain Stellar SDEX self-swap (XLM <-> USDC, 0 NEAR Intents hops, 0 Gas!)
+      if (swap.routeKind === 'same_chain_stellar_sdex' && swap.stellarSdexPlan) {
+        const sdex = swap.stellarSdexPlan;
+        setNearIntentsSwapBusy(true);
+        setNearIntentsSwapError(null);
+        const publishSdex = (stage: string) =>
+          updateLiveAgentBubble(
+            targetConvId,
+            targetMsgId,
+            `Swapping ${sdex.amountUi} ${sdex.fromSymbol} → ${sdex.toSymbol} on Stellar SDEX (0 Gas)…\n• ${stage}`
+          );
+        try {
+          let resolvedStellarDeviceOwner = stellarVault.deviceOwner || null;
+          if (!resolvedStellarDeviceOwner && authSession) {
+            const uk = workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || '';
+            if (uk) {
+              resolvedStellarDeviceOwner = await getOrCreateDeviceStellarOwnerAsync(uk).catch(() => null);
+            }
+          }
+          if (!resolvedStellarDeviceOwner) {
+            throw new Error('Your on-device Stellar signing key is unavailable.');
+          }
+          const sdexRes = await executeSameChainStellarSdexSwap({
+            deviceOwner: resolvedStellarDeviceOwner,
+            fromSymbol: sdex.fromSymbol,
+            toSymbol: sdex.toSymbol,
+            amountUi: sdex.amountUi,
+            slippageBps: sdex.slippageBps,
+            network: 'mainnet',
+            onStage: (s) => {
+              setNearIntentsSwapStage(s);
+              publishSdex(s);
+            },
+          });
+          const sdexReceipt: ExecutionReceipt = {
+            type: 'SWAP',
+            title: `Swapped ${sdex.amountUi} ${sdex.fromSymbol} → ${sdexRes.estimatedOut || swap.amountOutFormatted} ${sdex.toSymbol} on Stellar SDEX`,
+            subtitle: 'Stellar Layer-1 SDEX · Same-Chain Native DEX · 0 Gas',
+            status: 'CONFIRMED',
+            timestamp: new Date().toISOString(),
+            summarySteps: [
+              ...(sdexRes.addedTrustline ? ['Added official Stellar USDC trustline (0 Gas)'] : []),
+              `Swapped ${sdex.amountUi} ${sdex.fromSymbol} → ~${sdexRes.estimatedOut || swap.amountOutFormatted} ${sdex.toSymbol} on Stellar SDEX (0 Gas)`,
+            ],
+            metrics: [
+              { label: 'Sold', value: `${sdex.amountUi} ${sdex.fromSymbol}` },
+              { label: 'Received', value: `~${sdexRes.estimatedOut || swap.amountOutFormatted} ${sdex.toSymbol}` },
+              { label: 'Venue', value: 'Stellar SDEX' },
+              { label: 'Gas Paid', value: '0 XLM' },
+            ],
+            transactions: sdexRes.txHash
+              ? [{ label: 'Stellar SDEX Swap Tx', digest: sdexRes.txHash, suiscanUrl: sdexRes.explorerUrl }]
+              : [],
+            objects: [],
+          };
+          setPendingNearIntentsSwap(null);
+          setNearIntentsSwapStage(null);
+          void stellarVault.refreshStellarVault();
+          const link = sdexRes.explorerUrl ? ` [Stellar Expert](${sdexRes.explorerUrl})` : '';
+          updateLiveAgentBubble(
+            targetConvId,
+            targetMsgId,
+            `Swapped ${sdex.amountUi} ${sdex.fromSymbol} → ~${sdexRes.estimatedOut || swap.amountOutFormatted} ${sdex.toSymbol} on Stellar SDEX (0 gas).${link}`,
+            [sdexReceipt]
+          );
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          setNearIntentsSwapError(errMsg);
+          setNearIntentsSwapStage(null);
+          if (swap.autoExecute) {
+            setPendingNearIntentsSwap(null);
+            updateLiveAgentBubble(targetConvId, targetMsgId, `Could not complete Stellar SDEX swap: ${errMsg}`);
+          }
+        } finally {
+          setNearIntentsSwapBusy(false);
+        }
         return;
       }
 
-      // Poll up to ~90s for cross-chain solver settlement so the chat receives a live confirmed receipt!
-      let finalStatus: NearIntentsStatusClient | null = res.swapStatus || null;
-      if (swap.depositAddress && !finalStatus?.isTerminal) {
-        setNearIntentsSwapStage(
-          `Deposit confirmed — NEAR Intents solvers routing to ${swap.destinationChain.toUpperCase()} (~${swap.timeEstimateSec ?? 35}s)…`
-        );
-        for (let i = 0; i < 22; i++) {
-          await new Promise((r) => setTimeout(r, 4_000));
-          const st = await fetchNearIntentsStatus(swap.depositAddress, swap.depositMemo).catch(
-            () => null
-          );
-          if (st) {
-            finalStatus = st;
-            setNearIntentsLiveStatus(st);
-            if (st.isTerminal) break;
-          }
+      if (!swap.fundingPlan) return;
+      const preSuiSwap = swap.preBridgeSuiSwap || null;
+      const postBridge = swap.postBridgeStellarSend || null;
+      const postSui = swap.postBridgeSuiSend || null;
+      const postSolana = swap.postBridgeSolanaSend || null;
+      const postStellarSdex = swap.postBridgeStellarSdexConvert || null;
+      const isDirectRecipientSend = Boolean(
+        !postBridge &&
+          !postSui &&
+          !postSolana &&
+          !postStellarSdex &&
+          (swap.recipientHandle ||
+            swap.isExternalRecipient ||
+            (swap.swapType === 'EXACT_OUTPUT' &&
+              swap.recipientDisplay &&
+              !/^Your\s+/i.test(swap.recipientDisplay)))
+      );
+      const targetLabel =
+        postBridge?.finalRecipientHandle ||
+        postBridge?.finalRecipientDisplay ||
+        postSui?.finalRecipientHandle ||
+        postSui?.finalRecipientDisplay ||
+        postSolana?.finalRecipientHandle ||
+        postSolana?.finalRecipientDisplay ||
+        swap.recipientHandle ||
+        swap.recipientDisplay;
+      const completedSteps: string[] = [];
+      let fundedOriginExplorerUrl: string | null = swap.resumedOriginExplorerUrl || null;
+      const originExplorerLabel =
+        swap.originChain.toLowerCase() === 'stellar'
+          ? 'Stellar Expert'
+          : swap.originChain.toLowerCase() === 'sui'
+            ? 'Suiscan'
+            : swap.originChain.toLowerCase() === 'sol' ||
+                swap.originChain.toLowerCase() === 'solana'
+              ? 'Solscan'
+              : 'Origin Tx';
+      const publishProgress = (activeStage: string) => {
+        const header = postBridge
+          ? `Sending ${postBridge.transferAmountUi} ${postBridge.symbol} to ${targetLabel}…`
+          : postSui && !postSui.skipFinalTransfer
+            ? `Sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${targetLabel}…`
+            : postSolana
+              ? `Sending ${postSolana.transferAmountUi} ${postSolana.symbol} to ${targetLabel}…`
+              : isDirectRecipientSend
+                ? `Sending ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay}…`
+                : `Swapping ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.destinationSymbol}…`;
+        const lines = [
+          header,
+          ...completedSteps.map((s) => `✓ ${s}`),
+          ...(activeStage ? [`• ${activeStage}`] : []),
+        ];
+        if (
+          swap.explorerIntentsUrl &&
+          !lines.some((line) => line.includes(swap.explorerIntentsUrl!))
+        ) {
+          lines.push(`• [Track on NEAR Intents](${swap.explorerIntentsUrl})`);
         }
-      }
-
-      const settled = Boolean(finalStatus?.isSuccess);
-      const destTxHash = finalStatus?.destinationTxHashes?.[0] || '';
-      const destTxUrl = finalStatus?.destinationExplorerUrls?.[0] || '';
-      const receipt: ExecutionReceipt = {
-        type: 'SWAP',
-        title: settled
-          ? `Cross-Chain Swap Settled (${swap.originSymbol} → ${swap.destinationSymbol})`
-          : `Cross-Chain Swap Submitted (${swap.originSymbol} → ${swap.destinationSymbol})`,
-        subtitle: `NEAR Intents 1Click · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`,
-        status:
-          finalStatus?.status === 'FAILED' || finalStatus?.status === 'REFUNDED'
-            ? 'FAILED'
-            : 'CONFIRMED',
-        timestamp: new Date().toISOString(),
-        summarySteps: [
-          `Funded ${swap.amountInFormatted} ${swap.originSymbol} on ${swap.originChain.toUpperCase()}`,
-          settled
-            ? `Delivered ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to ${swap.recipientDisplay}`
-            : `Solver status: ${finalStatus?.status || 'PROCESSING'} (track live on NEAR Intents Explorer)`,
-        ],
-        metrics: [
-          { label: 'Sent', value: `${swap.amountInFormatted} ${swap.originSymbol}` },
-          {
-            label: 'Received',
-            value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol}`,
-          },
-          { label: 'Route', value: 'NEAR Intents 1Click' },
-          { label: 'Status', value: finalStatus?.status || 'PROCESSING' },
-        ],
-        transactions: [
-          ...(res.originTxHash
-            ? [
-                {
-                  label: `${swap.originChain.toUpperCase()} Deposit Tx`,
-                  digest: res.originTxHash,
-                  suiscanUrl: res.originExplorerUrl || '',
-                },
-              ]
-            : []),
-          ...(destTxHash
-            ? [
-                {
-                  label: `${swap.destinationChain.toUpperCase()} Settlement Tx`,
-                  digest: destTxHash,
-                  suiscanUrl: destTxUrl,
-                },
-              ]
-            : []),
-        ],
-        objects: swap.explorerIntentsUrl
-          ? [
-              {
-                label: 'NEAR Intents Order',
-                id: swap.depositAddress || swap.swapId || '1Click',
-                suiscanUrl: swap.explorerIntentsUrl,
-              },
-            ]
-          : [],
+        updateLiveAgentBubble(targetConvId, targetMsgId, lines.join('\n'));
       };
 
-      setPendingNearIntentsSwap(null);
-      setNearIntentsSwapStage(null);
-      void refreshProfileVaultData(chainNetworksRef.current.sui);
-      void stellarVault.refreshStellarVault();
-      void solanaVault.refreshSolVault();
+      setNearIntentsSwapBusy(true);
+      setNearIntentsSwapError(null);
+      const startStage = preSuiSwap
+        ? `Converting ${preSuiSwap.fromAmountUi} ${preSuiSwap.fromSymbol} → ${preSuiSwap.toBridgeSymbol} on Sui DEX (0 Gas)…`
+        : `Funding ${swap.fundingPlan.amountFormatted} ${swap.fundingPlan.symbol} from your ${swap.originChain.toUpperCase()} vault…`;
+      setNearIntentsSwapStage(startStage);
+      publishProgress(startStage);
 
-      const trackLink = destTxUrl
-        ? ` [Destination Tx](${destTxUrl})`
-        : swap.explorerIntentsUrl
-          ? ` [Track on NEAR Intents](${swap.explorerIntentsUrl})`
+      try {
+        const persistKey =
+          workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '';
+        const isResumedPostBridge = Boolean(swap.resumedOriginTxHash);
+        let preSuiSwapDigest: string | undefined;
+        let preSuiSwapExplorerUrl: string | undefined;
+        if (preSuiSwap && !isResumedPostBridge) {
+          const preRes = await executeSuiDexSpotSwapOnDevice({
+            fromAsset: preSuiSwap.fromAsset,
+            toAsset: preSuiSwap.toBridgeCoinType,
+            amount: preSuiSwap.fromAmountUi,
+            slippageBps: Math.max(swap.slippageBps || 120, 120),
+            passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+            onStage: (s) => {
+              setNearIntentsSwapStage(s);
+              publishProgress(s);
+            },
+          });
+          preSuiSwapDigest = preRes.digest;
+          preSuiSwapExplorerUrl = preRes.suiscanUrl;
+          completedSteps.push(
+            `Swapped ${preSuiSwap.fromAmountUi} ${preSuiSwap.fromSymbol} → ~${preSuiSwap.estimatedBridgeInUi} ${preSuiSwap.toBridgeSymbol} on Sui DEX (${preRes.executedProtocol} · 0 Gas)`
+          );
+          publishProgress(`Preparing ${swap.fundingPlan.amountFormatted} ${swap.fundingPlan.symbol} cross-chain deposit…`);
+          await new Promise((r) => setTimeout(r, 2_500));
+        }
+
+        let resolvedStellarDeviceOwner = stellarVault.deviceOwner || null;
+        const stellarUk =
+          workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '';
+        if (
+          !resolvedStellarDeviceOwner &&
+          (postBridge || postStellarSdex || swap.fundingPlan?.rail === 'stellar_memo_payment') &&
+          stellarUk
+        ) {
+          resolvedStellarDeviceOwner = await getOrCreateDeviceStellarOwnerAsync(stellarUk).catch(
+            () => null
+          );
+        }
+        if (
+          swap.fundingPlan?.rail === 'stellar_memo_payment' &&
+          (!resolvedStellarDeviceOwner ||
+            resolvedStellarDeviceOwner.ownerAddress !== swap.fundingPlan.ownerAddress)
+        ) {
+          const recovered = await findDeviceStellarOwnerByAddress(
+            swap.fundingPlan.ownerAddress,
+            stellarUk || undefined
+          ).catch(() => null);
+          if (recovered) {
+            resolvedStellarDeviceOwner = recovered;
+          }
+        }
+
+        // Guard BEFORE funding Sui USDC: verify this browser actually holds the signing key
+        // for the bound Stellar landing account so we never bridge into an unreachable address
+        // or silently create a duplicate Stellar wallet across origins.
+        if (
+          postBridge?.bridgeLandingAddressG &&
+          /^G[A-Z2-7]{55}$/.test(postBridge.bridgeLandingAddressG) &&
+          resolvedStellarDeviceOwner &&
+          resolvedStellarDeviceOwner.ownerAddress !== postBridge.bridgeLandingAddressG
+        ) {
+          const shortBound = `${postBridge.bridgeLandingAddressG.slice(0, 6)}…${postBridge.bridgeLandingAddressG.slice(-6)}`;
+          throw new Error(
+            `Your active Stellar wallet (${shortBound}) is stored on another browser or domain (e.g. production vs localhost). Import your encrypted Stellar backup in Settings -> Balances & Limits -> Stellar to send from it here without creating a duplicate wallet.`
+          );
+        }
+
+        const shouldForcePasskey = Boolean(
+          opts?.forcePasskey || swap.requiresPasskeyApproval || swap.isExternalRecipient
+        );
+
+        const res = isResumedPostBridge
+          ? {
+              originTxHash: swap.resumedOriginTxHash || undefined,
+              originExplorerUrl: swap.resumedOriginExplorerUrl || undefined,
+              fundedVia: swap.resumedFundedVia || undefined,
+              requiresPasskeyApproval: false,
+              awaitingExternalDeposit: false,
+              swapStatus: undefined,
+              passkeyReason: undefined,
+            }
+          : await executeNearIntentsFundingPlan({
+              fundingPlan: swap.fundingPlan!,
+              passkeyPublicKey: authSession?.passkeyPublicKey || null,
+              passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+              forcePasskey: shouldForcePasskey,
+              stellarDeviceOwner: resolvedStellarDeviceOwner,
+              userKey: stellarUk || null,
+              onStage: (s) => {
+                setNearIntentsSwapStage(s);
+                publishProgress(s);
+              },
+            });
+
+        // Passkey is ONLY requested when spending exceeds the Sui agent limit, no local Sui ZK key is loaded on this origin, one-time Stellar Passkey ZK Vault activation, or external off-platform
+        if (res.requiresPasskeyApproval) {
+          const reason =
+            res.passkeyReason ||
+            `${swap.amountInFormatted} ${swap.originSymbol} exceeds your current Sui agent spending limit.`;
+          const isMissingLocalZkKey = /no\s+local\s+sui\s+zk\s+key|NO_LOCAL_ZK_KEY/i.test(reason);
+          const isStellarPasskeyVaultInit = /stellar\s+passkey\s+zk\s+vault/i.test(reason);
+          const trackSuffix = swap.explorerIntentsUrl
+            ? ` [Track on NEAR Intents](${swap.explorerIntentsUrl})`
+            : '';
+          setPendingNearIntentsSwap({
+            ...swap,
+            autoExecute: false,
+            requiresPasskeyApproval: true,
+            passkeyReason: reason,
+          });
+          setNearIntentsSwapStage(null);
+          updateLiveAgentBubble(
+            targetConvId,
+            targetMsgId,
+            isStellarPasskeyVaultInit
+              ? `${reason} Tap "Authorize with Passkey" below to continue.${trackSuffix}`
+              : isMissingLocalZkKey
+                ? `${reason} Tap "Authorize with Passkey" below for a one-time approval, or import your Sui ZK key in Settings -> Security (or start the local machine signer) so future transfers run silently without Passkey.${trackSuffix}`
+                : `${reason} Tap "Authorize with Passkey" below to continue, or adjust your spending limit in Settings.${trackSuffix}`
+          );
+          return;
+        }
+
+        if (res.swapStatus) {
+          setNearIntentsLiveStatus(res.swapStatus);
+        }
+
+        if (res.awaitingExternalDeposit) {
+          setNearIntentsSwapStage(
+            `Awaiting ${swap.amountInFormatted} ${swap.originSymbol} deposit on ${swap.originChain.toUpperCase()}…`
+          );
+          return;
+        }
+
+        if (res.originExplorerUrl) {
+          fundedOriginExplorerUrl = res.originExplorerUrl;
+        }
+
+        // Persist in-flight post-bridge delivery so page reload / tab switch never strands funds
+        // on the intermediate landing account before Phase 2 delivers to the recipient!
+        if (!isResumedPostBridge && persistKey && res.originTxHash && (postBridge || postSui || postSolana)) {
+          savePersistedPostBridgeDelivery(persistKey, {
+            swap,
+            originTxHash: res.originTxHash,
+            originExplorerUrl: res.originExplorerUrl,
+            fundedVia: res.fundedVia,
+            conversationId: targetConvId,
+            chatMessageId: targetMsgId,
+          });
+        }
+
+        const fundedOriginLink = fundedOriginExplorerUrl
+          ? ` ([${originExplorerLabel}](${fundedOriginExplorerUrl}))`
           : '';
-      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
-        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
-        return [
-          ...prev,
-          {
-            id: createChatMsgId(),
-            createdAtMs: msgMs,
-            role: 'agent',
-            text: settled
-              ? `Cross-chain swap settled via NEAR Intents: ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} (${swap.destinationChain.toUpperCase()}) delivered to ${swap.recipientDisplay}.${trackLink}`
-              : `Cross-chain deposit broadcast via NEAR Intents (${swap.amountInFormatted} ${swap.originSymbol} → ~${swap.amountOutFormatted} ${swap.destinationSymbol}). Status: ${finalStatus?.status || 'PROCESSING'}.${trackLink}`,
-            receipts: [receipt],
-            timestamp: formatTurnClockTime(new Date(msgMs)),
-          },
+        completedSteps.push(
+          `Funded ${swap.amountInFormatted} ${swap.originSymbol} on ${swap.originChain.toUpperCase()}${res.fundedVia === 'zk_proof' ? ' via ZK proof' : ''}${fundedOriginLink}`
+        );
+
+        // Adaptive polling up to 10 min for Stellar / recipient deliveries (HOT Omni Bridge Stellar
+        // relayer can take 1.5–6 min, and backend also checks Stellar Horizon directly for instant catch).
+        const isStellarBridge =
+          swap.originChain.toLowerCase() === 'stellar' ||
+          swap.destinationChain.toLowerCase() === 'stellar';
+        const maxPollWaitMs =
+          postBridge || postSui || postSolana || isDirectRecipientSend || isStellarBridge
+            ? 600_000
+            : 300_000;
+        let finalStatus: NearIntentsStatusClient | null = res.swapStatus || null;
+        if (swap.depositAddress && !finalStatus?.isTerminal) {
+          const isTopUpBridge = Boolean(
+            (postBridge &&
+              Number(swap.amountOutFormatted) > 0 &&
+              Number(swap.amountOutFormatted) + 1e-6 < postBridge.transferAmountUi) ||
+              (postSui &&
+                !postSui.needsSuiDexSwap &&
+                Number(swap.amountOutFormatted) > 0 &&
+                Number(swap.amountOutFormatted) + 1e-6 < postSui.transferAmountUi) ||
+              (postSolana &&
+                Number(swap.amountOutFormatted) > 0 &&
+                Number(swap.amountOutFormatted) + 1e-6 < postSolana.transferAmountUi)
+          );
+          const bridgeBaseLabel = postBridge
+            ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Stellar via NEAR Intents`
+            : postSui
+              ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Sui via NEAR Intents`
+              : postSolana
+                ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Solana via NEAR Intents`
+                : isDirectRecipientSend
+                  ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
+                  : `NEAR Intents routing to ${swap.destinationChain.toUpperCase()}`;
+          const pollStartedAtMs = swap.resumedStartedAtMs || Date.now();
+          const initialElapsedSec = Math.max(0, Math.floor((Date.now() - pollStartedAtMs) / 1000));
+          const initialLine = buildNearIntentsBridgeProgressLine({
+            baseLabel: bridgeBaseLabel,
+            status: finalStatus,
+            elapsedSec: initialElapsedSec,
+            originChain: swap.originChain,
+            destinationChain: swap.destinationChain,
+            timeEstimateSec: swap.timeEstimateSec,
+            explorerIntentsUrl: swap.explorerIntentsUrl,
+          });
+          setNearIntentsSwapStage(initialLine);
+          publishProgress(initialLine);
+          finalStatus = await pollNearIntentsSettlement({
+            depositAddress: swap.depositAddress,
+            depositMemo: swap.depositMemo,
+            initialStatus: finalStatus,
+            maxWaitMs: maxPollWaitMs,
+            startedAtMs: pollStartedAtMs,
+            pollImmediately: isResumedPostBridge,
+            onStatus: (st) => {
+              setNearIntentsLiveStatus(st);
+            },
+            onTick: (elapsedSec, st) => {
+              if (st?.isTerminal) return;
+              const liveLine = buildNearIntentsBridgeProgressLine({
+                baseLabel: bridgeBaseLabel,
+                status: st,
+                elapsedSec,
+                originChain: swap.originChain,
+                destinationChain: swap.destinationChain,
+                timeEstimateSec: swap.timeEstimateSec,
+                explorerIntentsUrl: swap.explorerIntentsUrl,
+              });
+              setNearIntentsSwapStage(liveLine);
+              publishProgress(liveLine);
+            },
+          });
+        }
+
+        const settled = Boolean(finalStatus?.isSuccess);
+        const destTxHash = finalStatus?.destinationTxHashes?.[0] || '';
+        const destTxUrl = finalStatus?.destinationExplorerUrls?.[0] || '';
+
+        if (settled) {
+          completedSteps.push(
+            isDirectRecipientSend
+              ? `Delivered ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
+              : `Bridged ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to ${swap.destinationChain.toUpperCase()} via NEAR Intents`
+          );
+          publishProgress('');
+        }
+
+        // Phase 2A: Automatic Post-Bridge Stellar ZK Vault Activation, optional SDEX Conversion, Funding & Destination Vault ZK Send
+        let stellarFollowup: {
+          vaultInitTxHash?: string;
+          vaultInitExplorerUrl?: string;
+          convertTxHash?: string;
+          convertExplorerUrl?: string;
+          vaultDepositTxHash?: string;
+          vaultDepositExplorerUrl?: string;
+          zkTransferTxHash: string;
+          zkTransferExplorerUrl: string;
+        } | null = null;
+        let stellarFollowupError: string | null = null;
+
+        if (settled && postBridge) {
+          if (!resolvedStellarDeviceOwner) {
+            stellarFollowupError =
+              'Bridge settled on Stellar, but your on-device Stellar signing key was unavailable. Repeat your send command to finish the Stellar vault transfer without bridging again.';
+          } else {
+            try {
+              stellarFollowup = await executeStellarVaultAutoSetupAndZkSend({
+                deviceOwner: resolvedStellarDeviceOwner,
+                vaultOwnerAddress: postBridge.vaultOwnerAddress,
+                vaultContractId: postBridge.vaultContractId,
+                vaultVersion: postBridge.vaultVersion || 'v2',
+                network: postBridge.network,
+                tokenContractId: postBridge.tokenContractId,
+                symbol: postBridge.symbol,
+                decimals: postBridge.decimals,
+                depositToVaultAmountUi: postBridge.depositToVaultAmountUi,
+                depositToVaultAmountBaseUnits: postBridge.depositToVaultAmountBaseUnits,
+                transferAmountUi: postBridge.transferAmountUi,
+                transferAmountBaseUnits: postBridge.transferAmountBaseUnits,
+                finalRecipientAddress: postBridge.finalRecipientAddress,
+                finalRecipientDisplay: postBridge.finalRecipientDisplay,
+                needsVaultInit: postBridge.needsVaultInit,
+                needsTokenPolicyInit: postBridge.needsTokenPolicyInit,
+                initMaxTxXlm: postBridge.initMaxTxXlm,
+                initDailyCapXlm: postBridge.initDailyCapXlm,
+                convertFromXlmOnSdex: postBridge.convertFromXlmOnSdex || null,
+                waitForBridgeArrival: true,
+                onStage: (s) => {
+                  setNearIntentsSwapStage(s);
+                  publishProgress(s);
+                },
+                onStepDone: (doneLine) => {
+                  completedSteps.push(doneLine);
+                  publishProgress('');
+                },
+              });
+            } catch (followupErr) {
+              stellarFollowupError =
+                followupErr instanceof Error ? followupErr.message : String(followupErr);
+            }
+          }
+        }
+
+        // Phase 2B: Automatic Post-Bridge Sui DEX Conversion (if non-bridging Sui asset) & Destination ZK Send
+        let suiFollowup: {
+          swapTxDigest?: string;
+          swapExplorerUrl?: string;
+          swapProtocol?: string;
+          transferTxDigest: string;
+          transferExplorerUrl: string;
+        } | null = null;
+        let suiFollowupError: string | null = null;
+
+        if (settled && postSui) {
+          try {
+            suiFollowup = await executePostBridgeSuiSend({
+              postBridge: postSui,
+              passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+              onStage: (s) => {
+                setNearIntentsSwapStage(s);
+                publishProgress(s);
+              },
+              onStepDone: (doneLine) => {
+                completedSteps.push(doneLine);
+                publishProgress('');
+              },
+            });
+          } catch (followupErr) {
+            suiFollowupError =
+              followupErr instanceof Error ? followupErr.message : String(followupErr);
+          }
+        }
+
+        // Phase 2C: Optional Post-Bridge Stellar SDEX XLM -> USDC Self-Conversion (own account swap)
+        let stellarSdexConvertFollowup: { txHash: string; explorerUrl: string; addedTrustline: boolean } | null = null;
+        if (settled && postStellarSdex && !postBridge && resolvedStellarDeviceOwner) {
+          try {
+            stellarSdexConvertFollowup = await executeStellarSdexXlmToUsdcSelfConvert({
+              deviceOwner: resolvedStellarDeviceOwner,
+              plan: postStellarSdex,
+              network: 'mainnet',
+              onStage: (s) => {
+                setNearIntentsSwapStage(s);
+                publishProgress(s);
+              },
+              onStepDone: (doneLine) => {
+                completedSteps.push(doneLine);
+                publishProgress('');
+              },
+            });
+          } catch (sdexErr) {
+            stellarFollowupError = sdexErr instanceof Error ? sdexErr.message : String(sdexErr);
+          }
+        }
+
+        // Phase 2D: Automatic Post-Bridge Solana ZK Vault Delivery (shortfall complement)
+        let solanaFollowup: {
+          transferSignature: string;
+          transferExplorerUrl: string;
+        } | null = null;
+        let solanaFollowupError: string | null = null;
+
+        if (settled && postSolana) {
+          try {
+            solanaFollowup = await executePostBridgeSolanaSend({
+              postBridge: postSolana,
+              onStage: (s) => {
+                setNearIntentsSwapStage(s);
+                publishProgress(s);
+              },
+              onStepDone: (doneLine) => {
+                completedSteps.push(doneLine);
+                publishProgress('');
+              },
+            });
+          } catch (solErr) {
+            solanaFollowupError = solErr instanceof Error ? solErr.message : String(solErr);
+          }
+        }
+
+        const fullAutoDelivered = Boolean(
+          (postBridge && stellarFollowup?.zkTransferTxHash) ||
+            (postSui &&
+              (postSui.skipFinalTransfer ? suiFollowup?.swapTxDigest : suiFollowup?.transferTxDigest)) ||
+            (postSolana && solanaFollowup?.transferSignature)
+        );
+        const summarySteps: string[] = [
+          ...(preSuiSwap && preSuiSwapDigest
+            ? [
+                `Converted ${preSuiSwap.fromAmountUi} ${preSuiSwap.fromSymbol} → ~${preSuiSwap.estimatedBridgeInUi} ${preSuiSwap.toBridgeSymbol} on Sui DEX (0 Gas)`,
+              ]
+            : []),
+          `Funded ${swap.fundingPlan.amountFormatted} ${swap.fundingPlan.symbol} on ${swap.originChain.toUpperCase()} (${res.fundedVia === 'zk_proof' ? 'ZK Proof · 0 Gas' : swap.fundingPlan?.rail === 'stellar_memo_payment' ? 'Stellar 0 Gas' : 'Passkey · 0 Gas'})`,
         ];
-      });
-    } catch (err) {
-      setNearIntentsSwapError(err instanceof Error ? err.message : String(err));
-      setNearIntentsSwapStage(null);
-    } finally {
-      setNearIntentsSwapBusy(false);
-    }
+        if (postBridge) {
+          summarySteps.push(
+            settled
+              ? `Bridged ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to your Stellar account via NEAR Intents`
+              : `Solver status: ${finalStatus?.status || 'PROCESSING'} (once settled, repeat your send to finish without re-bridging)`
+          );
+          if (stellarFollowup?.vaultInitTxHash) {
+            summarySteps.push('Activated your isolated Stellar Soroban ZK Vault (0 Gas)');
+          }
+          if (stellarFollowup?.convertTxHash) {
+            summarySteps.push(
+              `Converted bridged XLM → ${postBridge.convertFromXlmOnSdex?.destAmountUi ?? postBridge.depositToVaultAmountUi} USDC on Stellar SDEX (0 Gas)`
+            );
+          }
+          if (stellarFollowup?.vaultDepositTxHash) {
+            summarySteps.push(
+              `Deposited ${postBridge.depositToVaultAmountUi} ${postBridge.symbol} into your Stellar ZK Vault (0 Gas)`
+            );
+          }
+          if (stellarFollowup?.zkTransferTxHash) {
+            summarySteps.push(
+              `Sent ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay} via BN254 Groth16 ZK proof (0 Gas)`
+            );
+          } else if (stellarFollowupError) {
+            summarySteps.push(`Stellar vault follow-up paused: ${stellarFollowupError}`);
+          }
+        } else if (postSui) {
+          summarySteps.push(
+            settled
+              ? `Bridged ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to your Sui vault via NEAR Intents`
+              : `Solver status: ${finalStatus?.status || 'PROCESSING'} (once settled, repeat your send to finish without re-bridging)`
+          );
+          if (suiFollowup?.swapTxDigest) {
+            summarySteps.push(
+              `Converted bridged ${postSui.bridgedSymbol} → ${postSui.desiredSymbol} on Sui DEX (${suiFollowup.swapProtocol || 'Best Route'} · 0 Gas)`
+            );
+          }
+          if (suiFollowup?.transferTxDigest) {
+            summarySteps.push(
+              `Sent ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientDisplay} via BN254 Groth16 ZK proof (0 Gas)`
+            );
+          } else if (suiFollowupError) {
+            summarySteps.push(`Sui delivery follow-up paused: ${suiFollowupError}`);
+          }
+        } else if (postSolana) {
+          summarySteps.push(
+            settled
+              ? `Bridged ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to your Solana AI Vault via NEAR Intents`
+              : `Solver status: ${finalStatus?.status || 'PROCESSING'} (once settled, repeat your send to finish without re-bridging)`
+          );
+          if (solanaFollowup?.transferSignature) {
+            summarySteps.push(
+              `Sent ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientDisplay} via Solana BN254 Groth16 ZK proof (0 Gas)`
+            );
+          } else if (solanaFollowupError) {
+            summarySteps.push(`Solana vault follow-up paused: ${solanaFollowupError}`);
+          }
+        } else {
+          summarySteps.push(
+            settled
+              ? `Delivered ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to ${swap.recipientDisplay}`
+              : `Solver status: ${finalStatus?.status || 'PROCESSING'} (track live on NEAR Intents Explorer)`
+          );
+        }
+
+        const directRecipientDelivered = Boolean(settled && isDirectRecipientSend);
+        const receipt: ExecutionReceipt = {
+          type: fullAutoDelivered || directRecipientDelivered ? 'TRANSFER' : 'SWAP',
+          title: fullAutoDelivered
+            ? postBridge
+              ? `Auto-Bridged & Sent ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay}`
+              : postSolana
+                ? `Auto-Bridged & Sent ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientDisplay}`
+                : `Auto-Bridged & Sent ${postSui!.transferAmountUi} ${postSui!.desiredSymbol} to ${postSui!.finalRecipientDisplay}`
+            : directRecipientDelivered
+              ? `Sent ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay}`
+              : settled
+                ? `Cross-Chain Swap Settled (${swap.originSymbol} → ${swap.destinationSymbol})`
+                : isDirectRecipientSend
+                  ? `Direct Cross-Chain Transfer Submitted (${swap.originSymbol} → ${swap.destinationSymbol})`
+                  : `Cross-Chain Swap Submitted (${swap.originSymbol} → ${swap.destinationSymbol})`,
+          subtitle: postBridge
+            ? `NEAR Intents 1Click + Stellar BN254 Groth16 ZK Vault · 0 Gas`
+            : postSui
+              ? `NEAR Intents 1Click + Sui BN254 Groth16 ZK Vault · 0 Gas`
+              : postSolana
+                ? `NEAR Intents 1Click + Solana BN254 Groth16 ZK Vault · 0 Gas`
+                : isDirectRecipientSend
+                  ? `NEAR Intents 1Click Direct Delivery · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`
+                  : `NEAR Intents 1Click · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`,
+          status:
+            finalStatus?.status === 'FAILED' || finalStatus?.status === 'REFUNDED'
+              ? 'FAILED'
+              : 'CONFIRMED',
+          timestamp: new Date().toISOString(),
+          summarySteps,
+          metrics: postBridge
+            ? [
+                { label: 'Funded', value: `${swap.amountInFormatted} ${swap.originSymbol} (SUI)` },
+                {
+                  label: 'Bridged',
+                  value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol}`,
+                },
+                {
+                  label: 'Delivered',
+                  value: fullAutoDelivered
+                    ? `${postBridge.transferAmountUi} ${postBridge.symbol} → ${postBridge.finalRecipientDisplay}`
+                    : finalStatus?.status || 'PROCESSING',
+                },
+                { label: 'Gas Paid', value: '0 Gas' },
+              ]
+            : postSui
+              ? [
+                  {
+                    label: 'Funded',
+                    value: `${swap.amountInFormatted} ${swap.originSymbol} (STELLAR)`,
+                  },
+                  {
+                    label: 'Bridged',
+                    value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol}`,
+                  },
+                  {
+                    label: 'Delivered',
+                    value: fullAutoDelivered
+                      ? `${postSui.transferAmountUi} ${postSui.desiredSymbol} → ${postSui.finalRecipientDisplay}`
+                      : finalStatus?.status || 'PROCESSING',
+                  },
+                  { label: 'Gas Paid', value: '0 Gas' },
+                ]
+              : isDirectRecipientSend
+                ? [
+                    {
+                      label: 'Funded',
+                      value: `${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()})`,
+                    },
+                    {
+                      label: 'Delivered',
+                      value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} → ${swap.recipientDisplay}`,
+                    },
+                    { label: 'Route', value: 'Direct 1-Hop (NEAR Intents)' },
+                    { label: 'Gas Paid', value: '0 Gas' },
+                  ]
+                : [
+                    { label: 'Sent', value: `${swap.amountInFormatted} ${swap.originSymbol}` },
+                    {
+                      label: 'Received',
+                      value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol}`,
+                    },
+                    { label: 'Route', value: 'NEAR Intents 1Click' },
+                    { label: 'Status', value: finalStatus?.status || 'PROCESSING' },
+                  ],
+          transactions: [
+            ...(preSuiSwap && preSuiSwapDigest
+              ? [
+                  {
+                    label: `Sui DEX ${preSuiSwap.fromSymbol} → ${preSuiSwap.toBridgeSymbol} Swap Tx`,
+                    digest: preSuiSwapDigest,
+                    suiscanUrl: preSuiSwapExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(res.originTxHash
+              ? [
+                  {
+                    label: `${swap.originChain.toUpperCase()} Deposit Tx`,
+                    digest: res.originTxHash,
+                    suiscanUrl: res.originExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(destTxHash
+              ? [
+                  {
+                    label: `${swap.destinationChain.toUpperCase()} Bridge Settlement Tx`,
+                    digest: destTxHash,
+                    suiscanUrl: destTxUrl,
+                  },
+                ]
+              : []),
+            ...(stellarSdexConvertFollowup?.txHash
+              ? [
+                  {
+                    label: 'Stellar SDEX XLM → USDC Conversion Tx',
+                    digest: stellarSdexConvertFollowup.txHash,
+                    suiscanUrl: stellarSdexConvertFollowup.explorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(stellarFollowup?.vaultInitTxHash
+              ? [
+                  {
+                    label: 'Stellar ZK Vault Activation Tx',
+                    digest: stellarFollowup.vaultInitTxHash,
+                    suiscanUrl: stellarFollowup.vaultInitExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(stellarFollowup?.convertTxHash
+              ? [
+                  {
+                    label: 'Stellar SDEX XLM → USDC Conversion Tx',
+                    digest: stellarFollowup.convertTxHash,
+                    suiscanUrl: stellarFollowup.convertExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(stellarFollowup?.vaultDepositTxHash
+              ? [
+                  {
+                    label: 'Stellar ZK Vault Deposit Tx',
+                    digest: stellarFollowup.vaultDepositTxHash,
+                    suiscanUrl: stellarFollowup.vaultDepositExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(stellarFollowup?.zkTransferTxHash
+              ? [
+                  {
+                    label: 'Stellar BN254 ZK Transfer Tx',
+                    digest: stellarFollowup.zkTransferTxHash,
+                    suiscanUrl: stellarFollowup.zkTransferExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(suiFollowup?.swapTxDigest
+              ? [
+                  {
+                    label: `Sui DEX ${postSui?.bridgedSymbol || 'USDC'} → ${postSui?.desiredSymbol || ''} Swap Tx`,
+                    digest: suiFollowup.swapTxDigest,
+                    suiscanUrl: suiFollowup.swapExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(suiFollowup?.transferTxDigest
+              ? [
+                  {
+                    label: 'Sui BN254 ZK Transfer Tx',
+                    digest: suiFollowup.transferTxDigest,
+                    suiscanUrl: suiFollowup.transferExplorerUrl || '',
+                  },
+                ]
+              : []),
+            ...(solanaFollowup?.transferSignature
+              ? [
+                  {
+                    label: 'Solana BN254 ZK Transfer Tx',
+                    digest: solanaFollowup.transferSignature,
+                    suiscanUrl: solanaFollowup.transferExplorerUrl || '',
+                  },
+                ]
+              : []),
+          ],
+          objects: [
+            ...(swap.explorerIntentsUrl
+              ? [
+                  {
+                    label: 'NEAR Intents Order',
+                    id: swap.depositAddress || swap.swapId || '1Click',
+                    suiscanUrl: swap.explorerIntentsUrl,
+                  },
+                ]
+              : []),
+            ...(postBridge?.explorerVaultUrl
+              ? [
+                  {
+                    label: 'Your Stellar ZK Vault',
+                    id: postBridge.vaultContractId,
+                    suiscanUrl: postBridge.explorerVaultUrl,
+                  },
+                ]
+              : []),
+          ],
+        };
+
+        if (
+          persistKey &&
+          (fullAutoDelivered ||
+            finalStatus?.status === 'FAILED' ||
+            finalStatus?.status === 'REFUNDED')
+        ) {
+          clearPersistedPostBridgeDelivery(persistKey);
+          setWatchingPostBridgeOriginTx(null);
+          autoRanNearIntentsKeyRef.current = null;
+        } else if (
+          persistKey &&
+          res.originTxHash &&
+          !settled &&
+          !finalStatus?.isTerminal &&
+          (postBridge || postSui || postSolana)
+        ) {
+          // Prevent immediate re-entry loop while keeping persisted state alive for the calm background watcher
+          resumedPostBridgeKeyRef.current = `${persistKey}:${res.originTxHash}`;
+          setWatchingPostBridgeOriginTx(res.originTxHash);
+        } else if (persistKey && res.originTxHash && (postBridge || postSui || postSolana)) {
+          // Prevent tight retry loop if bridge settled but Phase 2 hit a follow-up error
+          resumedPostBridgeKeyRef.current = `${persistKey}:${res.originTxHash}`;
+        }
+        setPendingNearIntentsSwap(null);
+        setNearIntentsSwapStage(null);
+        void refreshProfileVaultData(chainNetworksRef.current.sui);
+        void stellarVault.refreshStellarVault();
+        void solanaVault.refreshSolVault();
+
+        const destExplorerLabel =
+          swap.destinationChain.toLowerCase() === 'stellar'
+            ? 'Stellar Expert'
+            : swap.destinationChain.toLowerCase() === 'sui'
+              ? 'Suiscan'
+              : swap.destinationChain.toLowerCase() === 'sol' ||
+                  swap.destinationChain.toLowerCase() === 'solana'
+                ? 'Solscan'
+                : 'Destination Tx';
+
+        const primaryLink = stellarFollowup?.zkTransferExplorerUrl
+          ? ` [Stellar Expert](${stellarFollowup.zkTransferExplorerUrl})`
+          : suiFollowup?.transferExplorerUrl
+            ? ` [Suiscan](${suiFollowup.transferExplorerUrl})`
+            : solanaFollowup?.transferExplorerUrl
+              ? ` [Solscan](${solanaFollowup.transferExplorerUrl})`
+              : destTxUrl
+                ? ` [${destExplorerLabel}](${destTxUrl})`
+                : swap.explorerIntentsUrl
+                  ? ` [Track on NEAR Intents](${swap.explorerIntentsUrl})`
+                  : '';
+        const intentsTrailLink =
+          swap.explorerIntentsUrl && !primaryLink.includes(swap.explorerIntentsUrl)
+            ? ` · [NEAR Intents](${swap.explorerIntentsUrl})`
+            : '';
+        const allLookupLinks = `${primaryLink}${intentsTrailLink}`;
+
+        const finalHeadline = fullAutoDelivered
+          ? postBridge
+            ? `Sent ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay} via your Stellar ZK Vault (bridged ${swap.amountInFormatted} ${swap.originSymbol} from Sui via NEAR Intents${stellarFollowup?.convertTxHash ? ' & converted on Stellar SDEX' : ''}, 0 gas).${allLookupLinks}`
+            : postSolana
+              ? `Sent ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientDisplay} via your Solana AI Vault (complemented by bridging ${swap.amountInFormatted} ${swap.originSymbol} from ${swap.originChain.toUpperCase()} via NEAR Intents, 0 gas).${allLookupLinks}`
+              : postSui?.skipFinalTransfer
+                ? `Swapped ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ~${swap.amountOutFormatted} ${postSui.desiredSymbol} (Sui) via NEAR Intents + Sui DEX (0 gas).${allLookupLinks}`
+                : `Sent ${postSui!.transferAmountUi} ${postSui!.desiredSymbol} to ${postSui!.finalRecipientDisplay} on Sui (bridged ${swap.amountInFormatted} ${swap.originSymbol} from Stellar via NEAR Intents${suiFollowup?.swapTxDigest ? ` & swapped on Sui DEX` : ''}, 0 gas).${allLookupLinks}`
+          : directRecipientDelivered
+            ? `Sent ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} (bridged ${swap.amountInFormatted} ${swap.originSymbol} from ${swap.originChain.toUpperCase()} via NEAR Intents, 0 gas).${allLookupLinks}`
+            : postBridge && settled && stellarFollowupError
+              ? `Your NEAR Intents bridge settled (${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} arrived on Stellar), but the final Stellar vault leg paused: ${stellarFollowupError} Say "send ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientAddress}" to finish automatically without bridging again.${allLookupLinks}`
+              : postSui && settled && suiFollowupError
+                ? `Your NEAR Intents bridge settled (${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} arrived on Sui), but the final Sui delivery leg paused: ${suiFollowupError} Say "send ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientAddress}" to finish automatically without bridging again.${allLookupLinks}`
+                : postSolana && settled && solanaFollowupError
+                  ? `Your NEAR Intents bridge settled (${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} arrived in your Solana AI Vault), but the final Solana ZK send paused: ${solanaFollowupError} Say "send ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientHandle || postSolana.finalRecipientAddress}" to finish automatically without bridging again.${allLookupLinks}`
+                  : settled
+                    ? `Cross-chain swap settled via NEAR Intents: ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} (${swap.destinationChain.toUpperCase()}) delivered to ${swap.recipientDisplay}.${allLookupLinks}`
+                    : postBridge
+                      ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Stellar (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientDisplay} as soon as it lands — or say "send ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
+                      : postSui
+                        ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Sui (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientDisplay} as soon as it lands — or say "send ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
+                        : postSolana
+                          ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Solana (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientHandle || postSolana.finalRecipientDisplay} as soon as it lands — or say "send ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientHandle || postSolana.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
+                          : isDirectRecipientSend
+                        ? `Direct cross-chain transfer broadcast via NEAR Intents (${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} to ${swap.recipientDisplay}). Status: ${finalStatus?.status || 'PROCESSING'}.${allLookupLinks}`
+                        : `Cross-chain deposit broadcast via NEAR Intents (${swap.amountInFormatted} ${swap.originSymbol} → ~${swap.amountOutFormatted} ${swap.destinationSymbol}). Status: ${finalStatus?.status || 'PROCESSING'}.${allLookupLinks}`;
+
+        const replyText =
+          completedSteps.length > 0
+            ? [finalHeadline, ...completedSteps.map((s) => `✓ ${s}`)].join('\n')
+            : finalHeadline;
+
+        updateLiveAgentBubble(targetConvId, targetMsgId, replyText, [receipt]);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setNearIntentsSwapError(errMsg);
+        setNearIntentsSwapStage(null);
+        const errorLinks: string[] = [];
+        if (fundedOriginExplorerUrl) {
+          errorLinks.push(`[${originExplorerLabel}](${fundedOriginExplorerUrl})`);
+        }
+        if (swap.explorerIntentsUrl) {
+          errorLinks.push(`[Track on NEAR Intents](${swap.explorerIntentsUrl})`);
+        }
+        const linksSuffix = errorLinks.length > 0 ? `\n${errorLinks.join(' · ')}` : '';
+        if (swap.autoExecute) {
+          autoRanNearIntentsKeyRef.current = null;
+          setPendingNearIntentsSwap(null);
+          updateLiveAgentBubble(
+            targetConvId,
+            targetMsgId,
+            `Could not complete automatic cross-chain transfer: ${errMsg}${linksSuffix}`
+          );
+        } else {
+          updateLiveAgentBubble(
+            targetConvId,
+            targetMsgId,
+            `Cross-chain transfer paused: ${errMsg}${linksSuffix}`
+          );
+        }
+      } finally {
+        setNearIntentsSwapBusy(false);
+      }
+    },
+    [
+      pendingNearIntentsSwap,
+      authSession,
+      verifiedPasskeyOwner,
+      workspaceUserKey,
+      stellarVault,
+      solanaVault,
+      refreshProfileVaultData,
+      updateLiveAgentBubble,
+    ]
+  );
+
+  // Auto-resume any persisted in-flight post-bridge delivery (e.g. if user reloaded or switched tabs mid-bridge)
+  useEffect(() => {
+    if (!authChecked || !authSession || pendingNearIntentsSwap || nearIntentsSwapBusy) return;
+    const persistKey =
+      workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || '';
+    if (!persistKey) return;
+    const saved = loadPersistedPostBridgeDelivery(persistKey);
+    if (!saved?.swap || !saved.originTxHash) return;
+    const resumeId = `${persistKey}:${saved.originTxHash}`;
+    if (resumedPostBridgeKeyRef.current === resumeId) return;
+    // Wait until device Stellar key is hydrated when resuming a Stellar post-bridge delivery
+    if (saved.swap.postBridgeStellarSend && !stellarVault.deviceOwner) return;
+    resumedPostBridgeKeyRef.current = resumeId;
+    setPendingNearIntentsSwap({
+      ...(saved.swap as any),
+      autoExecute: true,
+      requiresPasskeyApproval: false,
+      resumedOriginTxHash: saved.originTxHash,
+      resumedOriginExplorerUrl: saved.originExplorerUrl || null,
+      resumedFundedVia: saved.fundedVia || null,
+      resumedStartedAtMs: saved.savedAtMs || null,
+      resumeNonce: Date.now(),
+      conversationId: saved.conversationId || activeConversationIdRef.current,
+      chatMessageId: saved.chatMessageId ?? null,
+    });
   }, [
+    authChecked,
+    authSession,
+    workspaceUserKey,
+    stellarVault.deviceOwner,
     pendingNearIntentsSwap,
-    authSession?.passkeyPublicKey,
-    stellarVault,
-    solanaVault,
-    refreshProfileVaultData,
+    nearIntentsSwapBusy,
   ]);
+
+  // Calm background settlement watcher: if a bridge takes longer than the active polling window
+  // (e.g. >10 min during heavy HOT Omni Bridge congestion), keep checking every 15s (and on tab focus)
+  // for up to 30 min and automatically complete Phase 2 the instant destination funds land!
+  useEffect(() => {
+    if (
+      !watchingPostBridgeOriginTx ||
+      !authChecked ||
+      !authSession ||
+      pendingNearIntentsSwap ||
+      nearIntentsSwapBusy
+    ) {
+      return;
+    }
+    const persistKey =
+      workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || '';
+    if (!persistKey) return;
+    let cancelled = false;
+    let checks = 0;
+    const maxChecks = 120; // 120 * 15s = 30 min
+
+    const checkOnce = async () => {
+      if (cancelled) return;
+      if (++checks > maxChecks) {
+        setWatchingPostBridgeOriginTx(null);
+        return;
+      }
+      const saved = loadPersistedPostBridgeDelivery(persistKey);
+      if (!saved?.swap?.depositAddress || saved.originTxHash !== watchingPostBridgeOriginTx) {
+        setWatchingPostBridgeOriginTx(null);
+        return;
+      }
+      if (saved.swap.postBridgeStellarSend && !stellarVault.deviceOwner) return;
+
+      const st = await fetchNearIntentsStatus(
+        saved.swap.depositAddress,
+        saved.swap.depositMemo
+      ).catch(() => null);
+      if (cancelled || !st) return;
+
+      if (st.isSuccess) {
+        setWatchingPostBridgeOriginTx(null);
+        autoRanNearIntentsKeyRef.current = null;
+        setPendingNearIntentsSwap({
+          ...(saved.swap as any),
+          autoExecute: true,
+          requiresPasskeyApproval: false,
+          resumedOriginTxHash: saved.originTxHash,
+          resumedOriginExplorerUrl: saved.originExplorerUrl || null,
+          resumedFundedVia: saved.fundedVia || null,
+          resumedStartedAtMs: saved.savedAtMs || null,
+          resumeNonce: Date.now(),
+          conversationId: saved.conversationId || activeConversationIdRef.current,
+          chatMessageId: saved.chatMessageId ?? null,
+        });
+      } else if (st.isTerminal) {
+        clearPersistedPostBridgeDelivery(persistKey);
+        setWatchingPostBridgeOriginTx(null);
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void checkOnce();
+    }, 15_000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkOnce();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [
+    watchingPostBridgeOriginTx,
+    authChecked,
+    authSession,
+    workspaceUserKey,
+    stellarVault.deviceOwner,
+    pendingNearIntentsSwap,
+    nearIntentsSwapBusy,
+  ]);
+
+  // Autonomous execution for in-cap on-platform NEAR Intents bridges & swaps (zero manual button click / zero Passkey!)
+  useEffect(() => {
+    if (
+      !pendingNearIntentsSwap ||
+      !pendingNearIntentsSwap.autoExecute ||
+      pendingNearIntentsSwap.requiresPasskeyApproval ||
+      nearIntentsSwapBusy
+    ) {
+      return;
+    }
+    const baseKey =
+      pendingNearIntentsSwap.swapId ||
+      pendingNearIntentsSwap.depositAddress ||
+      `${pendingNearIntentsSwap.originSymbol}:${pendingNearIntentsSwap.amountInFormatted}:${pendingNearIntentsSwap.destinationSymbol}`;
+    const key = pendingNearIntentsSwap.resumeNonce
+      ? `${baseKey}:resume:${pendingNearIntentsSwap.resumeNonce}`
+      : baseKey;
+    if (autoRanNearIntentsKeyRef.current === key) return;
+    autoRanNearIntentsKeyRef.current = key;
+    void handleExecutePendingNearIntentsSwap({ forcePasskey: false });
+  }, [pendingNearIntentsSwap, nearIntentsSwapBusy, handleExecutePendingNearIntentsSwap]);
+
+  // Autonomous execution for in-cap on-platform Stellar BN254 Groth16 ZK transfers (zero manual button click!)
+  useEffect(() => {
+    if (
+      !pendingStellarZkIntent ||
+      !pendingStellarZkIntent.autoExecute ||
+      stellarZkIntentBusy
+    ) {
+      return;
+    }
+    if (autoRanStellarZkKeyRef.current === pendingStellarZkIntent.intentId) return;
+    autoRanStellarZkKeyRef.current = pendingStellarZkIntent.intentId;
+    void handleExecutePendingStellarZkIntent();
+  }, [pendingStellarZkIntent, stellarZkIntentBusy, handleExecutePendingStellarZkIntent]);
 
   const handlePrepareTrustFromOwnerSend = useCallback(async () => {
     const target = pendingOwnerSend?.recipientAddress;
@@ -13547,8 +15059,8 @@ export default function TransactStudio({
           </div>
         )}
 
-        {/* Inline On-Device BN254 Groth16 Approval Card for Stellar ZK Transfers */}
-        {pendingStellarZkIntent && (
+        {/* Inline On-Device BN254 Groth16 Approval Card for External / Manual Stellar ZK Transfers */}
+        {pendingStellarZkIntent && !pendingStellarZkIntent.autoExecute && (
           <div
             style={{
               display: 'flex',
@@ -13597,6 +15109,18 @@ export default function TransactStudio({
               {pendingStellarZkIntent.vaultContractId.slice(0, 8)}…
               {pendingStellarZkIntent.vaultContractId.slice(-6)}
             </div>
+
+            {pendingStellarZkIntent.autoSetupPlan && (
+              <div style={{ fontSize: 11, color: '#bae6fd', lineHeight: 1.4 }}>
+                {pendingStellarZkIntent.autoSetupPlan.needsVaultInit
+                  ? `Will automatically activate your Stellar ZK Vault, deposit ${pendingStellarZkIntent.autoSetupPlan.depositAmountUi} ${pendingStellarZkIntent.symbol}, and send with 0 gas.`
+                  : `Will automatically deposit ${pendingStellarZkIntent.autoSetupPlan.depositAmountUi} ${pendingStellarZkIntent.symbol} into your Stellar ZK Vault and send with 0 gas.`}
+              </div>
+            )}
+
+            {stellarZkIntentStage && (
+              <div style={{ fontSize: 11.5, color: '#7dd3fc' }}>{stellarZkIntentStage}</div>
+            )}
 
             {stellarZkIntentError && (
               <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
@@ -13757,18 +15281,20 @@ export default function TransactStudio({
           </div>
         )}
 
-        {/* Inline Non-Custodial Cross-Chain Swap Card (NEAR Intents 1Click) */}
-        {pendingNearIntentsSwap && (
+        {/* Inline Passkey / External Deposit Card (ONLY shown for above-limit Passkey fallback or off-platform external sends) */}
+        {pendingNearIntentsSwap &&
+          (!pendingNearIntentsSwap.autoExecute || pendingNearIntentsSwap.requiresPasskeyApproval) && (
           <div
             style={{
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
               marginTop: 6,
-              padding: '12px 14px',
-              borderRadius: 15,
-              background: 'rgba(12, 24, 20, 0.94)',
-              border: '1px solid rgba(16, 185, 129, 0.45)',
+              padding: '13px 15px',
+              borderRadius: 16,
+              background: 'var(--hig-surface)',
+              border: '1px solid var(--hig-green-border)',
+              boxShadow: 'var(--hig-shadow-sm)',
             }}
           >
             <div
@@ -13779,46 +15305,177 @@ export default function TransactStudio({
                 gap: 8,
                 flexWrap: 'wrap',
                 fontSize: 12.5,
-                color: '#ecfdf5',
+                color: 'var(--hig-label)',
               }}
             >
               <span style={{ fontWeight: 700 }}>
-                ⇄ Swap {pendingNearIntentsSwap.amountInFormatted}{' '}
-                {pendingNearIntentsSwap.originSymbol} (
-                {pendingNearIntentsSwap.originChain.toUpperCase()}) → ~
-                {pendingNearIntentsSwap.amountOutFormatted}{' '}
-                {pendingNearIntentsSwap.destinationSymbol} (
-                {pendingNearIntentsSwap.destinationChain.toUpperCase()})
+                {pendingNearIntentsSwap.postBridgeStellarSend ? (
+                  <>
+                    ⇄ Auto-Bridge &amp; Send {pendingNearIntentsSwap.postBridgeStellarSend.transferAmountUi}{' '}
+                    {pendingNearIntentsSwap.postBridgeStellarSend.symbol} →{' '}
+                    {pendingNearIntentsSwap.postBridgeStellarSend.finalRecipientDisplay}
+                  </>
+                ) : pendingNearIntentsSwap.postBridgeSuiSend ? (
+                  <>
+                    ⇄ Auto-Bridge &amp; Send {pendingNearIntentsSwap.postBridgeSuiSend.transferAmountUi}{' '}
+                    {pendingNearIntentsSwap.postBridgeSuiSend.desiredSymbol} →{' '}
+                    {pendingNearIntentsSwap.postBridgeSuiSend.finalRecipientDisplay}
+                  </>
+                ) : pendingNearIntentsSwap.postBridgeSolanaSend ? (
+                  <>
+                    ⇄ Auto-Bridge &amp; Send {pendingNearIntentsSwap.postBridgeSolanaSend.transferAmountUi}{' '}
+                    {pendingNearIntentsSwap.postBridgeSolanaSend.symbol} →{' '}
+                    {pendingNearIntentsSwap.postBridgeSolanaSend.finalRecipientDisplay}
+                  </>
+                ) : pendingNearIntentsSwap.recipientHandle ||
+                  pendingNearIntentsSwap.isExternalRecipient ||
+                  (pendingNearIntentsSwap.swapType === 'EXACT_OUTPUT' &&
+                    !/^Your\s+/i.test(pendingNearIntentsSwap.recipientDisplay || '')) ? (
+                  <>
+                    ⇄ Direct Bridge &amp; Send {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                    {pendingNearIntentsSwap.destinationSymbol} →{' '}
+                    {pendingNearIntentsSwap.recipientDisplay}
+                  </>
+                ) : (
+                  <>
+                    ⇄ Swap {pendingNearIntentsSwap.amountInFormatted}{' '}
+                    {pendingNearIntentsSwap.originSymbol} (
+                    {pendingNearIntentsSwap.originChain.toUpperCase()}) → ~
+                    {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                    {pendingNearIntentsSwap.destinationSymbol} (
+                    {pendingNearIntentsSwap.destinationChain.toUpperCase()})
+                  </>
+                )}
               </span>
               <span
                 style={{
                   fontSize: 10.5,
-                  fontFamily: 'monospace',
+                  fontFamily: 'var(--iw-font-mono)',
                   padding: '2px 8px',
                   borderRadius: 999,
-                  background: 'rgba(16, 185, 129, 0.2)',
-                  color: '#a7f3d0',
+                  background: 'var(--hig-green-soft)',
+                  color: 'var(--hig-green)',
+                  border: '1px solid var(--hig-green-border)',
                 }}
               >
-                NEAR Intents · ~{pendingNearIntentsSwap.timeEstimateSec ?? 35}s
+                NEAR Intents ·{' '}
+                {formatNearIntentsEtaLabel(
+                  pendingNearIntentsSwap.originChain,
+                  pendingNearIntentsSwap.destinationChain,
+                  pendingNearIntentsSwap.timeEstimateSec
+                )}
               </span>
             </div>
 
-            <div style={{ fontSize: 11.5, color: 'rgba(236, 253, 245, 0.8)' }}>
-              To: <strong>{pendingNearIntentsSwap.recipientDisplay}</strong>
-              {pendingNearIntentsSwap.minAmountOutFormatted
-                ? ` · Min received: ${pendingNearIntentsSwap.minAmountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol}`
-                : ''}
-            </div>
+            {pendingNearIntentsSwap.postBridgeStellarSend ? (
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
+                <div>
+                  Route:{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.amountInFormatted} {pendingNearIntentsSwap.originSymbol} (
+                    {pendingNearIntentsSwap.originChain.toUpperCase()})
+                  </strong>{' '}
+                  →{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                    {pendingNearIntentsSwap.destinationSymbol}
+                  </strong>{' '}
+                  (Your Stellar ZK Vault) →{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.postBridgeStellarSend.transferAmountUi}{' '}
+                    {pendingNearIntentsSwap.postBridgeStellarSend.symbol}
+                  </strong>{' '}
+                  to <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.postBridgeStellarSend.finalRecipientDisplay}</strong>
+                </div>
+                {pendingNearIntentsSwap.postBridgeStellarSend.needsAccountActivation && (
+                  <div style={{ fontSize: 11, color: 'var(--hig-green)', marginTop: 3 }}>
+                    Includes one-time {pendingNearIntentsSwap.postBridgeStellarSend.activationReserveXlm} XLM Stellar Mainnet activation reserve + automatic 0-gas Stellar ZK Vault deployment.
+                  </div>
+                )}
+              </div>
+            ) : pendingNearIntentsSwap.postBridgeSuiSend ? (
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
+                <div>
+                  Route:{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.amountInFormatted} {pendingNearIntentsSwap.originSymbol} (
+                    {pendingNearIntentsSwap.originChain.toUpperCase()})
+                  </strong>{' '}
+                  →{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                    {pendingNearIntentsSwap.destinationSymbol}
+                  </strong>{' '}
+                  (Your Sui Vault)
+                  {pendingNearIntentsSwap.postBridgeSuiSend.needsSuiDexSwap ? ' → Sui DEX Swap' : ''} →{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.postBridgeSuiSend.transferAmountUi}{' '}
+                    {pendingNearIntentsSwap.postBridgeSuiSend.desiredSymbol}
+                  </strong>{' '}
+                  to <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.postBridgeSuiSend.finalRecipientDisplay}</strong>
+                </div>
+              </div>
+            ) : pendingNearIntentsSwap.postBridgeSolanaSend ? (
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
+                <div>
+                  Route:{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.amountInFormatted} {pendingNearIntentsSwap.originSymbol} (
+                    {pendingNearIntentsSwap.originChain.toUpperCase()})
+                  </strong>{' '}
+                  →{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                    {pendingNearIntentsSwap.destinationSymbol}
+                  </strong>{' '}
+                  (Your Solana AI Vault) →{' '}
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    {pendingNearIntentsSwap.postBridgeSolanaSend.transferAmountUi}{' '}
+                    {pendingNearIntentsSwap.postBridgeSolanaSend.symbol}
+                  </strong>{' '}
+                  to <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.postBridgeSolanaSend.finalRecipientDisplay}</strong>
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
+                {pendingNearIntentsSwap.recipientHandle ||
+                pendingNearIntentsSwap.isExternalRecipient ||
+                (pendingNearIntentsSwap.swapType === 'EXACT_OUTPUT' &&
+                  !/^Your\s+/i.test(pendingNearIntentsSwap.recipientDisplay || '')) ? (
+                  <div>
+                    Direct Route:{' '}
+                    <strong style={{ color: 'var(--hig-label)' }}>
+                      {pendingNearIntentsSwap.amountInFormatted} {pendingNearIntentsSwap.originSymbol}{' '}
+                      ({pendingNearIntentsSwap.originChain.toUpperCase()})
+                    </strong>{' '}
+                    →{' '}
+                    <strong style={{ color: 'var(--hig-label)' }}>
+                      {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                      {pendingNearIntentsSwap.destinationSymbol} (
+                      {pendingNearIntentsSwap.destinationChain.toUpperCase()})
+                    </strong>{' '}
+                    directly to <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.recipientDisplay}</strong> (1 hop · 0 gas)
+                  </div>
+                ) : (
+                  <>
+                    To: <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.recipientDisplay}</strong>
+                    {pendingNearIntentsSwap.minAmountOutFormatted
+                      ? ` · Min received: ${pendingNearIntentsSwap.minAmountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol}`
+                      : ''}
+                  </>
+                )}
+              </div>
+            )}
 
             {pendingNearIntentsSwap.fundingPlan?.rail === 'external_deposit' &&
               pendingNearIntentsSwap.depositAddress && (
                 <div
                   style={{
                     fontSize: 11,
-                    fontFamily: 'monospace',
-                    color: '#d1fae5',
-                    background: 'rgba(0,0,0,0.35)',
+                    fontFamily: 'var(--iw-font-mono)',
+                    color: 'var(--hig-label)',
+                    background: 'var(--hig-surface-secondary)',
+                    border: '1px solid var(--hig-separator)',
                     padding: '7px 9px',
                     borderRadius: 9,
                     wordBreak: 'break-all',
@@ -13832,16 +15489,21 @@ export default function TransactStudio({
                 </div>
               )}
 
+            {pendingNearIntentsSwap.passkeyReason && (
+              <div style={{ fontSize: 11.5, color: 'var(--hig-orange)', lineHeight: 1.4 }}>
+                {pendingNearIntentsSwap.passkeyReason}
+              </div>
+            )}
             {nearIntentsSwapStage && (
-              <div style={{ fontSize: 11.5, color: '#6ee7b7' }}>{nearIntentsSwapStage}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--hig-green)' }}>{nearIntentsSwapStage}</div>
             )}
             {nearIntentsLiveStatus && (
-              <div style={{ fontSize: 11, fontFamily: 'monospace', color: '#a7f3d0' }}>
-                Live status: {nearIntentsLiveStatus.status}
+              <div style={{ fontSize: 11, fontFamily: 'var(--iw-font-mono)', color: 'var(--hig-green)' }}>
+                Live status: {nearIntentsLiveStatus.phaseLabel || nearIntentsLiveStatus.status}
               </div>
             )}
             {nearIntentsSwapError && (
-              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--hig-red)', lineHeight: 1.4 }}>
                 {nearIntentsSwapError}
               </div>
             )}
@@ -13851,27 +15513,74 @@ export default function TransactStudio({
                 <button
                   type="button"
                   disabled={nearIntentsSwapBusy}
-                  onClick={() => void handleExecutePendingNearIntentsSwap()}
+                  onClick={() =>
+                    void handleExecutePendingNearIntentsSwap({
+                      forcePasskey: Boolean(
+                        pendingNearIntentsSwap.requiresPasskeyApproval ||
+                          pendingNearIntentsSwap.isExternalRecipient
+                      ),
+                    })
+                  }
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 7,
                     padding: '7px 15px',
                     borderRadius: 999,
-                    background: '#059669',
-                    border: '1px solid #34d399',
+                    background: 'var(--hig-green)',
+                    border: 'none',
                     color: '#ffffff',
                     fontSize: 12,
-                    fontWeight: 650,
+                    fontWeight: 600,
                     cursor: nearIntentsSwapBusy ? 'wait' : 'pointer',
                   }}
                 >
                   {nearIntentsSwapBusy
-                    ? 'Swapping…'
-                    : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault'
-                      ? '✓ Authorize with Passkey & Swap (0 Gas)'
-                      : '✓ Sign & Swap via Stellar (0 Gas)'}
+                    ? pendingNearIntentsSwap.postBridgeStellarSend ||
+                      pendingNearIntentsSwap.postBridgeSuiSend ||
+                      pendingNearIntentsSwap.postBridgeSolanaSend ||
+                      pendingNearIntentsSwap.recipientHandle ||
+                      pendingNearIntentsSwap.isExternalRecipient
+                      ? 'Bridging & Sending…'
+                      : 'Swapping…'
+                    : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault' ||
+                        pendingNearIntentsSwap.requiresPasskeyApproval
+                      ? pendingNearIntentsSwap.postBridgeStellarSend ||
+                        pendingNearIntentsSwap.postBridgeSuiSend ||
+                        pendingNearIntentsSwap.postBridgeSolanaSend ||
+                        pendingNearIntentsSwap.recipientHandle ||
+                        pendingNearIntentsSwap.isExternalRecipient
+                        ? '✓ Authorize with Passkey & Bridge + Send (0 Gas)'
+                        : '✓ Authorize with Passkey & Swap (0 Gas)'
+                      : pendingNearIntentsSwap.postBridgeSuiSend ||
+                          pendingNearIntentsSwap.postBridgeSolanaSend ||
+                          pendingNearIntentsSwap.recipientHandle ||
+                          pendingNearIntentsSwap.isExternalRecipient
+                        ? '✓ Sign & Bridge + Send via Stellar (0 Gas)'
+                        : '✓ Sign & Swap via Stellar (0 Gas)'}
                 </button>
+              )}
+              {pendingNearIntentsSwap.explorerIntentsUrl && (
+                <a
+                  href={pendingNearIntentsSwap.explorerIntentsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '6px 12px',
+                    borderRadius: 999,
+                    background: 'var(--hig-green-soft)',
+                    border: '1px solid var(--hig-green-border)',
+                    color: 'var(--hig-green)',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  Track on NEAR Intents ↗
+                </a>
               )}
               <button
                 type="button"
@@ -13888,9 +15597,9 @@ export default function TransactStudio({
                   gap: 6,
                   padding: '6px 13px',
                   borderRadius: 999,
-                  background: 'rgba(12, 24, 20, 0.78)',
-                  border: '1px solid rgba(255, 247, 237, 0.16)',
-                  color: 'rgba(255, 247, 237, 0.75)',
+                  background: 'var(--hig-fill-tertiary)',
+                  border: '1px solid var(--hig-separator)',
+                  color: 'var(--hig-label-secondary)',
                   fontSize: 12,
                   fontWeight: 500,
                   cursor: 'pointer',
@@ -13924,6 +15633,7 @@ export default function TransactStudio({
     handleAuthorizeSolanaPtbPolicy,
     pendingStellarZkIntent,
     stellarZkIntentBusy,
+    stellarZkIntentStage,
     stellarZkIntentError,
     handleExecutePendingStellarZkIntent,
     pendingSolanaZkIntent,
@@ -14268,30 +15978,13 @@ export default function TransactStudio({
     const suiNetLabel = formatSuiNetworkLabel(chainNetworks.sui);
     const stellarNet = chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet';
     const stellarNetLabel = formatStellarNetworkLabel(stellarNet);
-    const solClusterLabel = formatSolanaClusterLabel(chainNetworks.solana);
 
-    // When iWallet is on Mainnet, only chains live on Mainnet count toward TOTAL BALANCE & All Assets;
-    // any chain not yet live on Mainnet (e.g. Solana while still on Devnet) is kept under Coming Soon
-    // and excluded from Mainnet totals until the user explicitly switches to testing mode or views it.
-    const isMainnetMode = chainNetworks.sui === 'mainnet';
+    // Sui, Stellar, Solana ($0 Deploy), EVM ($0 Deploy), and Cardano ($0 Deploy) are all live on Mainnet.
     const stellarMainnetLive = chainDeployments?.stellar
       ? Boolean(chainDeployments.stellar.mainnet?.configured)
       : stellarVault.programConfigured !== false;
-    const solanaMainnetLive = Boolean(chainDeployments?.solana?.['mainnet-beta']?.configured);
-
-    const stellarComingSoon =
-      (isMainnetMode && !stellarMainnetLive) ||
-      (stellarNet === 'mainnet' && !stellarMainnetLive);
-    const solanaComingSoon =
-      (isMainnetMode && !solanaMainnetLive) ||
-      (chainNetworks.solana === 'mainnet-beta' && !solanaMainnetLive);
-
-    // If user is in Mainnet mode and Stellar is live on Mainnet, include Stellar when on Mainnet;
-    // if user explicitly switched Stellar to Testnet while Sui is Mainnet, keep Testnet out of Mainnet total.
-    const includeStellarInMainTotal =
-      !stellarComingSoon && (!isMainnetMode || stellarNet === 'mainnet');
-    const includeSolanaInMainTotal =
-      !solanaComingSoon && (!isMainnetMode || chainNetworks.solana === 'mainnet-beta');
+    const stellarComingSoon = !stellarMainnetLive;
+    const solanaComingSoon = false;
 
     const assets: PortfolioAssetRowClient[] = [];
     const stellarTestingAssets: PortfolioAssetRowClient[] = [];
@@ -14300,7 +15993,8 @@ export default function TransactStudio({
     let stellarTotalUsd = 0;
     let stellarTestingTotalUsd = 0;
     let solanaTotalUsd = 0;
-    let solanaTestingTotalUsd = 0;
+    let evmTotalUsd = 0;
+    let cardanoTotalUsd = 0;
 
     for (const h of allProfileBalances) {
       const sym = String(h.symbol || '').toUpperCase();
@@ -14342,7 +16036,7 @@ export default function TransactStudio({
         usdPrice: price,
         usdValue,
       };
-      if (includeStellarInMainTotal) {
+      if (!stellarComingSoon) {
         if (usdValue !== null && usdValue > 0) stellarTotalUsd += usdValue;
         assets.push(row);
       } else {
@@ -14351,48 +16045,91 @@ export default function TransactStudio({
       }
     }
 
-    for (const tok of solanaVault.tokens) {
-      const sym = String(tok.symbol || '').toUpperCase();
-      const balNum = Number(tok.amount || 0);
-      const price = liveTokenUsdPrices[sym] ?? null;
-      const usdValue =
-        typeof tok.valueUsd === 'number' && Number.isFinite(tok.valueUsd)
-          ? Number(tok.valueUsd.toFixed(2))
-          : price !== null
-            ? Number((balNum * price).toFixed(2))
-            : null;
-      const row: PortfolioAssetRowClient = {
-        id: `solana:${tok.mint}`,
-        chain: 'solana',
-        networkLabel: `Solana ${solClusterLabel}`,
-        symbol: sym || 'SPL',
-        name: tok.name || sym || 'Solana Asset',
-        balanceNum: balNum,
-        formattedBalance: tok.formattedBalance,
-        usdPrice: price,
-        usdValue,
-      };
-      if (includeSolanaInMainTotal) {
+    // $0-Deploy Solana Mainnet balances (never mixed with legacy Devnet vault)
+    if (boundSolanaMainnetAddress) {
+      for (const tok of zeroDeploySolanaBalances) {
+        const sym = String(tok.symbol || '').toUpperCase();
+        const balNum = Number(tok.balance || 0);
+        const price = liveTokenUsdPrices[sym] ?? null;
+        const usdValue = price !== null ? Number((balNum * price).toFixed(2)) : null;
         if (usdValue !== null && usdValue > 0) solanaTotalUsd += usdValue;
-        assets.push(row);
-      } else {
-        if (usdValue !== null && usdValue > 0) solanaTestingTotalUsd += usdValue;
-        solanaTestingAssets.push(row);
+        assets.push({
+          id: `solana:mainnet:${tok.mint || sym}`,
+          chain: 'solana',
+          networkLabel: 'Solana Mainnet',
+          symbol: sym || 'SOL',
+          name: tok.isNative ? 'Solana' : sym,
+          balanceNum: balNum,
+          formattedBalance: `${balNum.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`,
+          usdPrice: price,
+          usdValue,
+        });
       }
     }
 
-    const totalUsd = Number((suiTotalUsd + stellarTotalUsd + solanaTotalUsd).toFixed(2));
+    // $0-Deploy EVM Mainnet balances across BNB Chain, Base, Polygon & Arbitrum
+    if (boundEvmAddress) {
+      for (const ch of zeroDeployEvmChains) {
+        for (const tok of ch.balances || []) {
+          const sym = String(tok.symbol || '').toUpperCase();
+          const balNum = Number(tok.balance || 0);
+          if (balNum <= 0) continue;
+          const price = liveTokenUsdPrices[sym] ?? null;
+          const usdValue = price !== null ? Number((balNum * price).toFixed(2)) : null;
+          if (usdValue !== null && usdValue > 0) evmTotalUsd += usdValue;
+          assets.push({
+            id: `evm:${ch.chain}:${sym}`,
+            chain: 'evm',
+            networkLabel: ch.name || ch.chain,
+            symbol: sym,
+            name: tok.name || sym,
+            balanceNum: balNum,
+            formattedBalance: `${balNum.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`,
+            usdPrice: price,
+            usdValue,
+          });
+        }
+      }
+    }
+
+    // $0-Deploy Cardano Mainnet balances (ADA + CNTs)
+    if (boundCardanoAddress) {
+      for (const tok of zeroDeployCardanoBalances) {
+        const sym = String(tok.symbol || 'ADA').toUpperCase();
+        const balNum = Number(tok.balance || 0);
+        const price = liveTokenUsdPrices[sym] ?? null;
+        const usdValue = price !== null ? Number((balNum * price).toFixed(2)) : null;
+        if (usdValue !== null && usdValue > 0) cardanoTotalUsd += usdValue;
+        assets.push({
+          id: `cardano:mainnet:${tok.policyId || sym}`,
+          chain: 'cardano',
+          networkLabel: 'Cardano Mainnet',
+          symbol: sym,
+          name: tok.name || sym,
+          balanceNum: balNum,
+          formattedBalance: `${balNum.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`,
+          usdPrice: price,
+          usdValue,
+        });
+      }
+    }
+
+    const totalUsd = Number(
+      (suiTotalUsd + stellarTotalUsd + solanaTotalUsd + evmTotalUsd + cardanoTotalUsd).toFixed(2)
+    );
     return {
       assets,
       stellarTestingAssets,
       solanaTestingAssets,
       suiTotalUsd: Number(suiTotalUsd.toFixed(2)),
       stellarTotalUsd: Number(
-        (includeStellarInMainTotal ? stellarTotalUsd : stellarTestingTotalUsd).toFixed(2)
+        (!stellarComingSoon ? stellarTotalUsd : stellarTestingTotalUsd).toFixed(2)
       ),
       stellarTestingTotalUsd: Number(stellarTestingTotalUsd.toFixed(2)),
       solanaTotalUsd: Number(solanaTotalUsd.toFixed(2)),
-      solanaTestingTotalUsd: Number(solanaTestingTotalUsd.toFixed(2)),
+      solanaTestingTotalUsd: 0,
+      evmTotalUsd: Number(evmTotalUsd.toFixed(2)),
+      cardanoTotalUsd: Number(cardanoTotalUsd.toFixed(2)),
       stellarComingSoon,
       solanaComingSoon,
       totalUsd,
@@ -14400,14 +16137,18 @@ export default function TransactStudio({
     };
   }, [
     allProfileBalances,
+    boundCardanoAddress,
+    boundEvmAddress,
+    boundSolanaMainnetAddress,
     chainDeployments,
     chainNetworks.sui,
     chainNetworks.stellar,
-    chainNetworks.solana,
     liveTokenUsdPrices,
     stellarVault.programConfigured,
     stellarVault.tokens,
-    solanaVault.tokens,
+    zeroDeployCardanoBalances,
+    zeroDeployEvmChains,
+    zeroDeploySolanaBalances,
   ]);
 
   const activeAgentSui =
@@ -14844,8 +16585,8 @@ export default function TransactStudio({
             <div
               key={intent.intentId}
               style={{
-                background: 'rgba(255, 255, 255, 0.03)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
                 borderRadius: 12,
                 padding: compactLayout ? '11px 12px' : '10px 12px',
                 display: 'flex',
@@ -14866,9 +16607,9 @@ export default function TransactStudio({
                 <span
                   style={{
                     fontSize: compactLayout ? 13 : 12.5,
-                    fontWeight: 700,
+                    fontWeight: 600,
                     lineHeight: 1.35,
-                    color: '#fff7ed',
+                    color: 'var(--hig-label)',
                     minWidth: 0,
                     overflowWrap: 'anywhere',
                   }}
@@ -14878,8 +16619,8 @@ export default function TransactStudio({
                 <span
                   style={{
                     fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    color: '#94a3b8',
+                    fontFamily: 'var(--iw-font-mono)',
+                    color: 'var(--hig-label-secondary)',
                     minWidth: 0,
                     overflowWrap: 'anywhere',
                   }}
@@ -14891,13 +16632,13 @@ export default function TransactStudio({
                 style={{
                   fontSize: 11.5,
                   lineHeight: 1.45,
-                  color: 'rgba(255, 247, 237, 0.78)',
+                  color: 'var(--hig-label-secondary)',
                   overflowWrap: 'anywhere',
                 }}
               >
                 {intent.action === 'atomic_ptb_bundle' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontWeight: 600, color: '#fde68a' }}>
+                    <span style={{ fontWeight: 600, color: 'var(--hig-orange)' }}>
                       Multi-step request ({(intent.legsSummary || []).length || 2} steps)
                     </span>
                     {Array.isArray(intent.legsSummary) && intent.legsSummary.length > 0 && (
@@ -14932,9 +16673,9 @@ export default function TransactStudio({
                       minHeight: 36,
                       padding: '6px 13px',
                       borderRadius: 999,
-                      background: 'rgba(255, 247, 237, 0.05)',
-                      border: '1px solid rgba(52, 211, 153, 0.3)',
-                      color: 'rgba(167, 243, 208, 0.88)',
+                      background: 'var(--hig-green-soft)',
+                      border: '1px solid var(--hig-green-border)',
+                      color: 'var(--hig-green)',
                       fontSize: 11.5,
                       fontWeight: 600,
                       cursor: 'pointer',
@@ -14958,17 +16699,15 @@ export default function TransactStudio({
                       minHeight: 36,
                       padding: '6px 14px',
                       borderRadius: 999,
-                      background: isProving
-                        ? 'rgba(42, 22, 12, 0.84)'
-                        : 'rgba(28, 14, 7, 0.78)',
-                      border: '1px solid rgba(255, 247, 237, 0.22)',
-                      color: '#fed7aa',
+                      background: 'var(--hig-tint-soft)',
+                      border: '1px solid var(--hig-tint-border)',
+                      color: 'var(--hig-tint)',
                       fontSize: 12,
-                      fontWeight: 500,
+                      fontWeight: 600,
                       cursor: provingIntentId ? 'wait' : 'pointer',
                     }}
                   >
-                    <span style={{ color: '#34d399', fontWeight: 700 }}>↻</span>
+                    <span style={{ color: 'var(--hig-green)', fontWeight: 700 }}>↻</span>
                     <span>
                       {isProving
                         ? provingStage === 'submitting'
@@ -14994,9 +16733,9 @@ export default function TransactStudio({
                     minHeight: 36,
                     padding: '6px 13px',
                     borderRadius: 999,
-                    background: 'rgba(24, 12, 6, 0.72)',
-                    border: '1px solid rgba(255, 247, 237, 0.16)',
-                    color: 'rgba(255, 247, 237, 0.72)',
+                    background: 'var(--hig-fill-tertiary)',
+                    border: '1px solid var(--hig-separator)',
+                    color: 'var(--hig-label-secondary)',
                     fontSize: 12,
                     fontWeight: 500,
                     cursor: 'pointer',
@@ -15013,7 +16752,7 @@ export default function TransactStudio({
   };
 
   if (!authChecked || !authSession) {
-    return <ThemeBootScreen variant={isSettingsView ? 'settings' : 'studio'} />;
+    return <ThemeBootScreen variant={isSettingsView || isTransactionsView ? 'settings' : 'studio'} />;
   }
 
   const isChatEnvironmentActive = Boolean(
@@ -15031,6 +16770,7 @@ export default function TransactStudio({
 
   const showKimiHero = Boolean(
     !isSettingsView &&
+      !isTransactionsView &&
       !isHydratingThread &&
       !loadingArchiveWindow &&
       stageDisplayMessages.length === 0 &&
@@ -15069,7 +16809,7 @@ export default function TransactStudio({
     >
       {/* Subtle film-grain backdrop in dark mode only when Chat Wallpaper is turned off */}
       {studioTheme.isDark && !chatWallpaperEnabled && (
-        <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView} />
+        <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView || isTransactionsView} />
       )}
 
       {/* Telegram-Modeled Persistent Left Panel (Chat List + ≡ Menu + In-Sidebar Settings Drawer) */}
@@ -15137,6 +16877,9 @@ export default function TransactStudio({
           onToggleLiveWire={() => {
             void handleToggleMarketPref('marketTickerEnabled', !marketTickerEnabled);
           }}
+          onOpenTransactionHistory={() => {
+            void loadHistorySilent('');
+          }}
           onOpenBeneficiaries={() => {
             openSettings('vault', true);
             setVaultChainTab('sui');
@@ -15154,17 +16897,17 @@ export default function TransactStudio({
           }}
           onLogout={handleLogout}
           onSelect={(convId) => {
-            if (isSettingsView) navigateView('chat');
+            if (isSettingsView || isTransactionsView) navigateView('chat');
             setSidebarPanelMode('chats');
             handleSelectConversation(convId);
           }}
           onCreateNew={() => {
-            if (isSettingsView) navigateView('hub');
+            if (isSettingsView || isTransactionsView) navigateView('hub');
             setSidebarPanelMode('chats');
             handleCreateNewConversation();
           }}
           onOpenSearch={() => {
-            if (isSettingsView) navigateView('chat');
+            if (isSettingsView || isTransactionsView) navigateView('chat');
             handleOpenChatSearch();
           }}
           inlineSearch={{
@@ -15320,25 +17063,25 @@ export default function TransactStudio({
                 width: '100%',
                 maxWidth: '100%',
                 minWidth: 0,
-                height: isSettingsView && !isCompactSettings ? 'calc(100% - 24px)' : '100%',
-                margin: isSettingsView && !isCompactSettings ? '12px 12px 12px 12px' : 0,
-                borderRadius: isSettingsView && !isCompactSettings ? 22 : 0,
-                background: isSettingsView
+                height: isDedicatedPage && !isCompactSettings ? 'calc(100% - 24px)' : '100%',
+                margin: isDedicatedPage && !isCompactSettings ? '12px 12px 12px 12px' : 0,
+                borderRadius: isDedicatedPage && !isCompactSettings ? 22 : 0,
+                background: isDedicatedPage
                   ? isCompactSettings
                     ? studioTheme.canvasBg
                     : studioTheme.tgGlassBgStrong
                   : 'transparent',
                 backdropFilter:
-                  isSettingsView && !isCompactSettings ? 'blur(24px) saturate(165%)' : undefined,
+                  isDedicatedPage && !isCompactSettings ? 'blur(24px) saturate(165%)' : undefined,
                 WebkitBackdropFilter:
-                  isSettingsView && !isCompactSettings ? 'blur(24px) saturate(165%)' : undefined,
+                  isDedicatedPage && !isCompactSettings ? 'blur(24px) saturate(165%)' : undefined,
                 border:
-                  isSettingsView && !isCompactSettings
+                  isDedicatedPage && !isCompactSettings
                     ? `1px solid ${studioTheme.tgGlassBorder}`
                     : 'none',
-                boxShadow: isSettingsView && !isCompactSettings ? studioTheme.tgGlassShadow : 'none',
+                boxShadow: isDedicatedPage && !isCompactSettings ? studioTheme.tgGlassShadow : 'none',
                 position: 'relative' as const,
-                zIndex: isMobile && isSettingsView ? 25 : 2,
+                zIndex: isMobile && isDedicatedPage ? 25 : 2,
               }),
           display: 'flex',
           flexDirection: 'column',
@@ -15348,11 +17091,11 @@ export default function TransactStudio({
           boxSizing: 'border-box',
         }}
       >
-      {/* FLOATING LIQUID-GLASS PILL CHAT HEADER (or Docked Settings Top Bar inside Settings Card) */}
+      {/* FLOATING LIQUID-GLASS PILL CHAT HEADER (or Docked Settings/Transactions Top Bar) */}
       <header
-        className={isSettingsView ? 'luma-header' : 'iw-floating-pill-header'}
+        className={isDedicatedPage ? 'luma-header' : 'iw-floating-pill-header'}
         style={
-          isSettingsView
+          isDedicatedPage
             ? {
                 position: 'relative',
                 width: '100%',
@@ -15389,7 +17132,7 @@ export default function TransactStudio({
               }
         }
       >
-        {!isSettingsView && (
+        {!isDedicatedPage && (
           <div
             aria-hidden="true"
             style={{
@@ -15431,7 +17174,7 @@ export default function TransactStudio({
             flex: '1 1 auto',
           }}
         >
-          {authSession && !isSettingsView && (!sidebarOpen || isMobile) && (
+          {authSession && !isDedicatedPage && (!sidebarOpen || isMobile) && (
             <div ref={headerLeftBtnsRef} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
               <button
                 type="button"
@@ -15467,7 +17210,7 @@ export default function TransactStudio({
             </div>
           )}
 
-          {authSession && !isSettingsView && (() => {
+          {authSession && !isSettingsView && !isTransactionsView && (() => {
             const agentLabel =
               authSession.agentCallName ||
               (authSession.iwalletSuinsName
@@ -15610,6 +17353,59 @@ export default function TransactStudio({
             );
           })()}
 
+          {isTransactionsView && (
+            <>
+              <button
+                type="button"
+                onClick={handleCloseHistoryPanel}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: 'transparent',
+                  border: 'none',
+                  color: studioTheme.textSecondary,
+                  padding: '6px 8px 6px 2px',
+                  minHeight: 36,
+                  borderRadius: 8,
+                  fontSize: 13.5,
+                  fontWeight: 550,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="19" y1="12" x2="5" y2="12" />
+                  <polyline points="12 19 5 12 12 5" />
+                </svg>
+                <span>Back to Chat</span>
+              </button>
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 1,
+                  height: 16,
+                  background: studioTheme.sidebarBorder,
+                  flexShrink: 0,
+                }}
+              />
+              <span
+                style={{
+                  fontSize: 15,
+                  fontWeight: 650,
+                  letterSpacing: '-0.015em',
+                  color: studioTheme.textPrimary,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                My Transactions
+              </span>
+            </>
+          )}
+
           {isSettingsView && (() => {
             const isMobileSectionDetail = isCompactSettings && !mobileSettingsShowList;
             const activeSectionTitle =
@@ -15731,7 +17527,7 @@ export default function TransactStudio({
             </button>
           )}
 
-          {!marketTickerEnabled && !isMobile && !isSettingsView && (
+          {!marketTickerEnabled && !isMobile && !isSettingsView && !isTransactionsView && (
             <button
               type="button"
               onClick={() => void handleToggleMarketPref('marketTickerEnabled', true)}
@@ -15767,35 +17563,34 @@ export default function TransactStudio({
             </button>
           )}
 
-          {authSession && !isMobile && !isSettingsView && (
+          {/* Single Unified Apple HIG Receive Action (opens Pay Link · Crypto · Cash sheet) */}
+          {authSession && !isSettingsView && !isTransactionsView && (
             <button
               type="button"
               onClick={() => {
                 setOnboardingInitialStep('deposit');
                 setOnboardingFlowOpen(true);
               }}
-              aria-label="Deposit funds"
+              aria-label="Receive funds or open payment link"
               style={{
-                height: 32,
-                padding: '0 14px',
-                borderRadius: 999,
-                border: `1px solid ${studioTheme.isDark ? 'rgba(244, 152, 128, 0.32)' : 'rgba(224, 109, 83, 0.24)'}`,
-                background: studioTheme.isDark ? 'rgba(244, 152, 128, 0.22)' : '#ffd9cc',
-                color: studioTheme.isDark ? '#ffe0d6' : '#6e1e08',
-                fontSize: 12.5,
-                fontWeight: 650,
-                letterSpacing: '-0.01em',
+                height: 34,
+                padding: isMobile ? '0 13px' : '0 15px',
+                borderRadius: 'var(--hig-radius-pill, 9999px)',
+                border: 'none',
+                background: 'var(--hig-tint)',
+                color: '#ffffff',
+                fontSize: 13,
+                fontWeight: 600,
+                letterSpacing: '-0.012em',
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
+                justifyContent: 'center',
                 flexShrink: 0,
-                boxShadow: studioTheme.isDark
-                  ? '0 4px 12px rgba(0, 0, 0, 0.26)'
-                  : '0 3px 10px rgba(224, 109, 83, 0.14)',
+                boxShadow: 'var(--hig-shadow-sm)',
               }}
             >
-              <span>Deposit</span>
+              Receive
             </button>
           )}
 
@@ -15871,7 +17666,7 @@ export default function TransactStudio({
           )}
 
           {/* Telegram Chat Header More (⋮) Popover (Conversation Actions Only) */}
-          {authSession && !isSettingsView && !showKimiHero && (
+          {authSession && !isDedicatedPage && !showKimiHero && (
             <div ref={chatHeaderMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
               <button
                 type="button"
@@ -16021,7 +17816,7 @@ export default function TransactStudio({
       </header>
 
       {/* Mobile Compact TV-News Top Marquee (offset cleanly below floating glass pill header) */}
-      {isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus) && (
+      {isMobile && !isDedicatedPage && (marketTickerEnabled || liveWireWatcherFocus) && (
         <div
           style={{
             marginTop: 'calc(68px + env(safe-area-inset-top, 0px))',
@@ -16105,7 +17900,7 @@ export default function TransactStudio({
         }}
         isMobile={isMobile}
         rightOffsetPx={
-          !isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus)
+          !isMobile && !isDedicatedPage && (marketTickerEnabled || liveWireWatcherFocus)
             ? liveWireWatcherFocus
               ? 332
               : 284
@@ -16141,7 +17936,7 @@ export default function TransactStudio({
           if (!marketTickerEnabled) {
             void handleToggleMarketPref('marketTickerEnabled', true);
           }
-          if (isSettingsView) {
+          if (isDedicatedPage) {
             navigateView('chat');
           }
           setLiveWireWatcherFocus({ kind: 'watcher_alert', alert: item });
@@ -16150,14 +17945,14 @@ export default function TransactStudio({
           if (!marketTickerEnabled) {
             void handleToggleMarketPref('marketTickerEnabled', true);
           }
-          if (isSettingsView) {
+          if (isDedicatedPage) {
             navigateView('chat');
           }
           setLiveWireWatcherFocus({ kind: 'watchers_hub' });
         }}
         isMobile={isMobile}
         rightOffsetPx={
-          !isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus)
+          !isMobile && !isDedicatedPage && (marketTickerEnabled || liveWireWatcherFocus)
             ? liveWireWatcherFocus
               ? 332
               : 284
@@ -16183,60 +17978,69 @@ export default function TransactStudio({
               justifyContent: 'space-between',
               flexDirection: isMobile ? 'column' : 'row',
               gap: 10,
-              background: 'rgba(14, 14, 14, 0.94)',
-              border: '1px solid rgba(251, 52, 1, 0.36)',
-              borderRadius: 12,
+              background: 'var(--hig-glass-material)',
+              border: '1px solid var(--hig-tint-border)',
+              borderRadius: 16,
               padding: isMobile ? '11px 13px' : '11px 16px',
-              backdropFilter: 'blur(12px)',
-              WebkitBackdropFilter: 'blur(12px)',
-              boxShadow: '0 14px 32px rgba(0, 0, 0, 0.45)',
+              backdropFilter: 'blur(20px) saturate(160%)',
+              WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+              boxShadow: 'var(--hig-shadow-md)',
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#ffefe9' }}>
-                Reconnect Google Session ({authSession.gmail})
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--hig-label)' }}>
+                {authSession.authMode === 'email_otp'
+                  ? `Reconnect Email Session (${authSession.gmail})`
+                  : `Reconnect Google Session (${authSession.gmail})`}
               </span>
               <span
-                style={{ fontSize: 11.5, color: 'rgba(255, 241, 236, 0.72)', lineHeight: 1.4 }}
+                style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.4 }}
               >
                 {reauthReason ||
-                  'Your session expired on this device. Continue with Google to resume right where you left off.'}
+                  (authSession.authMode === 'email_otp'
+                    ? 'Your sign-in session expired on this device. Verify a fresh 6-digit email code to resume right where you left off.'
+                    : 'Your session expired on this device. Continue with Google to resume right where you left off.')}
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <button
                 type="button"
                 onClick={() => {
+                  if (authSession.authMode === 'email_otp') {
+                    clearGoogleSession();
+                    router.push(`/login?email=${encodeURIComponent(authSession.gmail)}`);
+                    return;
+                  }
                   startGoogleOAuthRedirect('login').catch((err) =>
                     alert(err instanceof Error ? err.message : String(err))
                   );
                 }}
                 style={{
-                  background: '#ffefe9',
-                  border: '1px solid rgba(255, 239, 233, 0.2)',
-                  color: '#111111',
-                  borderRadius: 10,
+                  background: 'var(--hig-tint)',
+                  border: 'none',
+                  color: '#ffffff',
+                  borderRadius: 999,
                   padding: '8px 14px',
                   fontSize: 12,
-                  fontWeight: 700,
+                  fontWeight: 600,
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
               >
-                Continue with Google
+                {authSession.authMode === 'email_otp' ? 'Verify Email Again' : 'Continue with Google'}
               </button>
               <button
                 type="button"
                 onClick={() => setReauthRequired(false)}
                 aria-label="Dismiss session notice"
                 style={{
-                  background: 'rgba(255, 255, 255, 0.08)',
-                  border: '1px solid rgba(255, 255, 255, 0.16)',
-                  color: 'rgba(255, 247, 237, 0.78)',
-                  borderRadius: 10,
-                  padding: '8px 10px',
+                  background: 'var(--hig-fill-tertiary)',
+                  border: '1px solid var(--hig-separator)',
+                  color: 'var(--hig-label-secondary)',
+                  borderRadius: 999,
+                  padding: '8px 12px',
                   fontSize: 11.5,
-                  fontWeight: 600,
+                  fontWeight: 500,
                   cursor: 'pointer',
                 }}
               >
@@ -16308,7 +18112,7 @@ export default function TransactStudio({
                 {
                   id: 'profile' as const,
                   title: 'Account',
-                  subtitle: 'Profile, handle & networks',
+                  subtitle: 'Profile & handle',
                 },
                 {
                   id: 'voice' as const,
@@ -17063,6 +18867,84 @@ export default function TransactStudio({
                           </div>
                         </div>
 
+                        {/* Public /pay/@username Payment & Invoice Link row */}
+                        {authSession.iwalletSuinsName && (() => {
+                          const payHandle = authSession.iwalletSuinsName
+                            .replace(/\.iwallet\.sui$/i, '')
+                            .replace(/^@+/, '')
+                            .trim()
+                            .toLowerCase();
+                          if (!payHandle) return null;
+                          const payPath = `/pay/@${payHandle}`;
+                          const payUrl =
+                            typeof window !== 'undefined'
+                              ? `${window.location.origin}${payPath}`
+                              : `https://iwallet.finance${payPath}`;
+                          return (
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 12,
+                                flexWrap: 'wrap',
+                                padding: '11px 0',
+                                borderBottom: `1px solid ${studioTheme.isDark ? '#1d1d24' : '#f1f3f5'}`,
+                              }}
+                            >
+                              <span style={{ color: studioTheme.textMuted, fontWeight: 500 }}>
+                                Public pay link
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                <span
+                                  style={{
+                                    fontFamily: 'var(--iw-font-mono)',
+                                    fontSize: 12.5,
+                                    color: 'var(--hig-label)',
+                                    fontWeight: 550,
+                                  }}
+                                >
+                                  {payPath}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(payUrl);
+                                    setCopiedReceiptField(payUrl);
+                                    setTimeout(() => setCopiedReceiptField(''), 1500);
+                                  }}
+                                  style={{
+                                    background: 'var(--hig-surface-secondary)',
+                                    border: '1px solid var(--hig-separator)',
+                                    color: 'var(--hig-label)',
+                                    borderRadius: 8,
+                                    padding: '4px 10px',
+                                    fontSize: 12,
+                                    fontWeight: 550,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {copiedReceiptField === payUrl ? 'Copied' : 'Copy'}
+                                </button>
+                                <a
+                                  href={payPath}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    color: 'var(--hig-tint)',
+                                    fontSize: 12.5,
+                                    fontWeight: 600,
+                                    textDecoration: 'none',
+                                    padding: '4px 4px',
+                                  }}
+                                >
+                                  Open ↗
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         {/* Assistant Name row */}
                         <div
                           style={{
@@ -17326,17 +19208,6 @@ export default function TransactStudio({
                       </div>
                     )}
                   </section>
-
-                  <ChainNetworkSwitcherCard
-                    chainNetworks={chainNetworks}
-                    deployments={chainDeployments}
-                    savingChain={savingChainNetwork}
-                    statusMessage={chainNetworkStatus}
-                    isMobile={isMobile}
-                    onSelectSuiNetwork={(next) => void handleSwitchChainNetwork('sui', next)}
-                    onSelectSolanaCluster={(next) => void handleSwitchChainNetwork('solana', next)}
-                    onSelectStellarNetwork={(next) => void handleSwitchChainNetwork('stellar', next)}
-                  />
                   </>
                 )}
 
@@ -17796,88 +19667,87 @@ export default function TransactStudio({
 
                 {settingsTab === 'vault' && (
                   <>
-                    {/* Multi-Chain Account Switcher (Isolated Sui, Solana, and Stellar BN254 Groth16 ZK rails) */}
+                    {/* Apple HIG Segmented Multi-Chain Account Switcher */}
                     <div
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        gap: 8,
+                        gap: 10,
                         flexWrap: 'wrap',
-                        padding: 6,
-                        borderRadius: 14,
-                        background: 'rgba(14, 14, 14, 0.9)',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <div
+                        role="tablist"
+                        aria-label="Vault chains"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 3,
+                          flexWrap: 'wrap',
+                          padding: 3,
+                          borderRadius: 12,
+                          background: 'var(--hig-fill-secondary)',
+                        }}
+                      >
                         {(
                           [
-                            { id: 'sui' as const, label: 'Sui', badge: `${allProfileBalances.length}` },
-                            { id: 'solana' as const, label: 'Solana', badge: `${solanaVault.tokens.length}` },
-                            { id: 'stellar' as const, label: 'Stellar', badge: `${stellarVault.tokens.length}` },
+                            { id: 'sui' as const, label: 'Sui' },
+                            { id: 'stellar' as const, label: 'Stellar' },
                           ] as const
                         ).map((chain) => {
-                          const active = vaultChainTab === chain.id;
+                          const active = (vaultChainTab === 'stellar' ? 'stellar' : 'sui') === chain.id;
                           return (
                             <button
                               key={chain.id}
                               type="button"
+                              role="tab"
+                              aria-selected={active}
                               onClick={() => {
                                 setVaultChainTab(chain.id);
-                                solanaVault.clearMessages();
                                 stellarVault.clearMessages();
                               }}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: 7,
-                                padding: '7px 14px',
-                                borderRadius: 10,
-                                border: active
-                                  ? '1px solid rgba(251, 52, 1, 0.72)'
-                                  : '1px solid rgba(255, 255, 255, 0.08)',
-                                background: active
-                                  ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
-                                  : 'transparent',
-                                color: active ? '#fff1ec' : '#94a3b8',
-                                fontSize: 12.5,
-                                fontWeight: 700,
+                                gap: 6,
+                                minHeight: 34,
+                                padding: '0 13px',
+                                borderRadius: 9,
+                                border: 'none',
+                                background: active ? 'var(--hig-surface)' : 'transparent',
+                                color: active ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
+                                fontSize: 13,
+                                fontWeight: active ? 620 : 520,
+                                letterSpacing: '-0.01em',
+                                boxShadow: active ? 'var(--hig-shadow-sm)' : 'none',
                                 cursor: 'pointer',
+                                transition: 'background 150ms var(--hig-ease), color 150ms ease, box-shadow 150ms ease',
                               }}
                             >
                               {chain.id === 'sui' ? (
                                 <SuiLogo size={14} variant="brand" />
-                              ) : chain.id === 'solana' ? (
-                                <SolanaLogo width={13} variant="gradient" />
                               ) : (
                                 <StellarLogo size={14} variant="brand" />
                               )}
                               <span>{chain.label}</span>
-                              <span
-                                style={{
-                                  fontSize: 10.5,
-                                  fontFamily: 'monospace',
-                                  opacity: 0.78,
-                                }}
-                              >
-                                ({chain.badge})
-                              </span>
                             </button>
                           );
                         })}
                       </div>
-                      <CompactChainNetworkPill
-                        chain={vaultChainTab}
-                        suiNetwork={chainNetworks.sui}
-                        solanaCluster={chainNetworks.solana}
-                        stellarNetwork={chainNetworks.stellar || 'testnet'}
-                        deployments={chainDeployments}
-                        saving={savingChainNetwork === vaultChainTab}
-                        onSelectSuiNetwork={(next) => void handleSwitchChainNetwork('sui', next)}
-                        onSelectSolanaCluster={(next) => void handleSwitchChainNetwork('solana', next)}
-                        onSelectStellarNetwork={(next) => void handleSwitchChainNetwork('stellar', next)}
-                      />
+                      <span
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 560,
+                          color: 'var(--hig-label-secondary)',
+                        }}
+                      >
+                        {vaultChainTab === 'stellar'
+                          ? formatStellarNetworkLabel(
+                              chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
+                            )
+                          : formatSuiNetworkLabel(chainNetworks.sui)}
+                      </span>
                     </div>
                     {chainNetworkStatus && (
                       <div
@@ -17898,13 +19768,50 @@ export default function TransactStudio({
                       </div>
                     )}
 
-                    {vaultChainTab === 'solana' ? (
+                    {vaultChainTab === 'evm' ? (
+                      <ZeroDeployMultiChainCard
+                        mode="evm"
+                        payHandle={authSession?.iwalletSuinsName || null}
+                        isMobile={isMobile}
+                        onEvmBoundChange={(addr) => {
+                          setBoundEvmAddress(addr);
+                          refreshZeroDeployPortfolios();
+                        }}
+                      />
+                    ) : vaultChainTab === 'cardano' ? (
+                      <ZeroDeployMultiChainCard
+                        mode="cardano_mainnet"
+                        payHandle={authSession?.iwalletSuinsName || null}
+                        isMobile={isMobile}
+                        onCardanoBoundChange={(addr) => {
+                          setBoundCardanoAddress(addr);
+                          refreshZeroDeployPortfolios();
+                        }}
+                      />
+                    ) : vaultChainTab === 'solana' ? (
                       <>
+                        {/* $0-Deploy Solana Mainnet Bind & Live Balances */}
+                        <ZeroDeployMultiChainCard
+                          mode="solana_mainnet"
+                          payHandle={authSession?.iwalletSuinsName || null}
+                          existingSolanaAddress={
+                            boundSolanaMainnetAddress || solanaVault.ownerAddress || null
+                          }
+                          isMobile={isMobile}
+                          onSolanaBoundChange={(addr) => {
+                            setBoundSolanaMainnetAddress(addr);
+                            refreshZeroDeployPortfolios();
+                          }}
+                        />
+
+                        {/* Legacy Anchor ZK Solana Vault (shown only when Anchor Vault is live on Mainnet) */}
+                        {Boolean(chainDeployments?.solana?.['mainnet-beta']?.configured) && (
+                          <>
                         {/* Solana Vault Balances (SOL + Solana USDC + SPL Tokens) */}
                         <div
                           style={{
-                            background: 'rgba(14, 14, 14, 0.9)',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            background: 'var(--hig-surface)',
+                            border: '1px solid var(--hig-separator)',
                             borderRadius: 20,
                             padding: isMobile ? 18 : 22,
                             display: 'flex',
@@ -17913,7 +19820,7 @@ export default function TransactStudio({
                           }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                            <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                            <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                               Your Balances ({solanaVault.tokens.length})
                             </span>
                             <button
@@ -17921,9 +19828,9 @@ export default function TransactStudio({
                               disabled={solanaVault.loading}
                               onClick={() => void solanaVault.refreshSolVault()}
                               style={{
-                                background: 'rgba(251, 52, 1, 0.14)',
-                                border: '1px solid rgba(251, 52, 1, 0.42)',
-                                color: '#ff8d69',
+                                background: 'var(--hig-tint-soft)',
+                                border: '1px solid var(--hig-tint-border)',
+                                color: 'var(--hig-tint)',
                                 borderRadius: 8,
                                 padding: '5px 11px',
                                 fontSize: 11.5,
@@ -17941,9 +19848,9 @@ export default function TransactStudio({
                               style={{
                                 fontSize: 12,
                                 lineHeight: 1.45,
-                                color: '#94a3b8',
-                                background: 'rgba(255, 255, 255, 0.04)',
-                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                color: 'var(--hig-label-tertiary)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
                                 borderRadius: 10,
                                 padding: '9px 12px',
                               }}
@@ -17999,11 +19906,11 @@ export default function TransactStudio({
                                     alignItems: 'center',
                                     gap: 10,
                                     background: isSelected
-                                      ? 'rgba(251, 52, 1, 0.14)'
-                                      : 'rgba(0, 0, 0, 0.32)',
+                                      ? 'var(--hig-tint-soft)'
+                                      : 'var(--hig-surface-secondary)',
                                     border: isSelected
-                                      ? '1px solid rgba(251, 52, 1, 0.62)'
-                                      : '1px solid rgba(255, 255, 255, 0.08)',
+                                      ? '1px solid var(--hig-tint-border)'
+                                      : '1px solid var(--hig-separator)',
                                     borderRadius: 12,
                                     padding: '10px 14px',
                                     fontSize: 13,
@@ -18011,8 +19918,8 @@ export default function TransactStudio({
                                   }}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                                    <span style={{ fontWeight: 700, color: '#fff7ed' }}>{tok.symbol}</span>
-                                    <span style={{ fontSize: 11.5, color: '#94a3b8' }}>{tok.name}</span>
+                                    <span style={{ fontWeight: 700, color: 'var(--hig-label)' }}>{tok.symbol}</span>
+                                    <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>{tok.name}</span>
                                     <span
                                       style={{
                                         fontSize: 10,
@@ -18022,11 +19929,11 @@ export default function TransactStudio({
                                         borderRadius: 999,
                                         background:
                                           isNative || splPol?.exists
-                                            ? 'rgba(16, 185, 129, 0.15)'
+                                            ? 'var(--hig-green-soft)'
                                             : 'rgba(148, 163, 184, 0.12)',
                                         border:
                                           isNative || splPol?.exists
-                                            ? '1px solid rgba(52, 211, 153, 0.35)'
+                                            ? '1px solid var(--hig-green-border)'
                                             : '1px solid rgba(148, 163, 184, 0.24)',
                                         color: isNative || splPol?.exists ? '#6ee7b7' : '#94a3b8',
                                       }}
@@ -18036,11 +19943,11 @@ export default function TransactStudio({
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                     <div style={{ textAlign: 'right' }}>
-                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 13.5 }}>
+                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--hig-green)', fontSize: 13.5 }}>
                                         {isNative && solanaVault.provisioning ? '…' : tok.formattedBalance}
                                       </div>
                                       {tok.valueUsd !== null && (
-                                        <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                                        <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)' }}>
                                           ~${tok.valueUsd.toFixed(2)} USD{isNative ? ' (CoinGecko)' : ''}
                                         </div>
                                       )}
@@ -18089,8 +19996,8 @@ export default function TransactStudio({
                               {/* Solana Spending Limit (SOL & Per-Mint SPL, Passkey + 0 Gas) */}
                               <div
                                 style={{
-                                  background: 'rgba(14, 14, 14, 0.9)',
-                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  background: 'var(--hig-surface)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 20,
                                   padding: isMobile ? 18 : 22,
                                   display: 'flex',
@@ -18099,7 +20006,7 @@ export default function TransactStudio({
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                                  <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                                     Spending Limit ({activeSym})
                                   </span>
                                   <span
@@ -18111,12 +20018,12 @@ export default function TransactStudio({
                                       background: activePaused
                                         ? 'rgba(244, 63, 94, 0.18)'
                                         : activeHasPolicy
-                                          ? 'rgba(16, 185, 129, 0.16)'
+                                          ? 'var(--hig-green-soft)'
                                           : 'rgba(148, 163, 184, 0.16)',
                                       border: activePaused
                                         ? '1px solid rgba(244, 63, 94, 0.4)'
                                         : activeHasPolicy
-                                          ? '1px solid rgba(52, 211, 153, 0.35)'
+                                          ? '1px solid var(--hig-green-border)'
                                           : '1px solid rgba(148, 163, 184, 0.3)',
                                       color: activePaused
                                         ? '#fda4af'
@@ -18142,7 +20049,7 @@ export default function TransactStudio({
                                     padding: 6,
                                     borderRadius: 12,
                                     background: 'rgba(0, 0, 0, 0.3)',
-                                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                                    border: '1px solid var(--hig-separator)',
                                   }}
                                 >
                                   {(
@@ -18173,9 +20080,9 @@ export default function TransactStudio({
                                           cursor: 'pointer',
                                           border: active
                                             ? '1px solid rgba(251, 52, 1, 0.72)'
-                                            : '1px solid rgba(255, 255, 255, 0.12)',
+                                            : '1px solid var(--hig-separator)',
                                           background: active
-                                            ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
+                                            ? 'var(--hig-tint-soft)'
                                             : 'rgba(255, 255, 255, 0.05)',
                                           color: active ? '#fff1ec' : '#cbd5e1',
                                           boxShadow: active ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
@@ -18221,7 +20128,7 @@ export default function TransactStudio({
                                   <div
                                     style={{
                                       fontSize: 12,
-                                      color: '#fda4af',
+                                      color: 'var(--hig-red)',
                                       background: 'rgba(244, 63, 94, 0.12)',
                                       border: '1px solid rgba(244, 63, 94, 0.35)',
                                       borderRadius: 10,
@@ -18236,9 +20143,9 @@ export default function TransactStudio({
                                   <div
                                     style={{
                                       fontSize: 12,
-                                      color: '#6ee7b7',
-                                      background: 'rgba(16, 185, 129, 0.14)',
-                                      border: '1px solid rgba(52, 211, 153, 0.38)',
+                                      color: 'var(--hig-green)',
+                                      background: 'var(--hig-green-soft)',
+                                      border: '1px solid var(--hig-green-border)',
                                       borderRadius: 10,
                                       padding: '8px 12px',
                                       display: 'flex',
@@ -18254,7 +20161,7 @@ export default function TransactStudio({
                                         href={solanaVault.lastTxUrl}
                                         target="_blank"
                                         rel="noreferrer"
-                                        style={{ color: '#6ee7b7', fontWeight: 700, textDecoration: 'underline' }}
+                                        style={{ color: 'var(--hig-green)', fontWeight: 700, textDecoration: 'underline' }}
                                       >
                                         Solana Explorer
                                       </a>
@@ -18305,8 +20212,8 @@ export default function TransactStudio({
                               {/* Zero-Fee Autonomous Groth16 SOL & SPL Send */}
                               <div
                                 style={{
-                                  background: 'rgba(14, 14, 14, 0.9)',
-                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  background: 'var(--hig-surface)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 20,
                                   padding: isMobile ? 18 : 22,
                                   display: 'flex',
@@ -18315,10 +20222,10 @@ export default function TransactStudio({
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                                  <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
                                     Send {activeSym} (Zero-Fee ZK Proof)
                                   </span>
-                                  <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#94a3b8' }}>
+                                  <span style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--hig-label-tertiary)' }}>
                                     {solanaVault.txCount} ZK proofs verified
                                   </span>
                                 </div>
@@ -18333,11 +20240,11 @@ export default function TransactStudio({
                                       flex: '1 1 210px',
                                       minWidth: 0,
                                       background: 'rgba(0, 0, 0, 0.4)',
-                                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                                      border: '1px solid var(--hig-separator)',
                                       borderRadius: 11,
                                       padding: '9px 12px',
                                       fontSize: 12,
-                                      color: '#f8fafc',
+                                      color: 'var(--hig-label)',
                                       outline: 'none',
                                       fontFamily: 'monospace',
                                     }}
@@ -18351,11 +20258,11 @@ export default function TransactStudio({
                                     style={{
                                       width: 88,
                                       background: 'rgba(0, 0, 0, 0.4)',
-                                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                                      border: '1px solid var(--hig-separator)',
                                       borderRadius: 11,
                                       padding: '9px 12px',
                                       fontSize: 12.5,
-                                      color: '#f8fafc',
+                                      color: 'var(--hig-label)',
                                       outline: 'none',
                                       fontFamily: 'monospace',
                                     }}
@@ -18403,8 +20310,8 @@ export default function TransactStudio({
                         {/* Add Money & Kill-Switch (Solana) */}
                         <div
                           style={{
-                            background: 'rgba(14, 14, 14, 0.9)',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            background: 'var(--hig-surface)',
+                            border: '1px solid var(--hig-separator)',
                             borderRadius: 20,
                             padding: isMobile ? 18 : 22,
                             display: 'flex',
@@ -18412,10 +20319,10 @@ export default function TransactStudio({
                             gap: 10,
                           }}
                         >
-                          <div style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
                             Add Money to Your Solana Balance
                           </div>
-                          <div style={{ fontSize: 12, color: 'rgba(255, 241, 236, 0.7)', lineHeight: 1.5 }}>
+                          <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                             Send SOL, Solana USDC, or any SPL token to your non-custodial Solana ZK Vault:{' '}
                             <strong style={{ fontFamily: 'monospace' }}>
                               {solanaVault.treasuryPda
@@ -18456,10 +20363,10 @@ export default function TransactStudio({
                               onClick={() => void solanaVault.updateSolPolicy({ paused: !solanaVault.paused })}
                               style={{
                                 background: solanaVault.paused
-                                  ? 'rgba(16, 185, 129, 0.16)'
+                                  ? 'var(--hig-green-soft)'
                                   : 'rgba(239, 68, 68, 0.14)',
                                 border: solanaVault.paused
-                                  ? '1px solid rgba(52, 211, 153, 0.4)'
+                                  ? '1px solid var(--hig-green-border)'
                                   : '1px solid rgba(248, 113, 113, 0.4)',
                                 color: solanaVault.paused ? '#6ee7b7' : '#fca5a5',
                                 borderRadius: 11,
@@ -18476,7 +20383,7 @@ export default function TransactStudio({
                                 href={solanaVault.explorerTreasuryUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ fontSize: 12, color: '#ff8d69', fontWeight: 600, textDecoration: 'underline' }}
+                                style={{ fontSize: 12, color: 'var(--hig-tint)', fontWeight: 600, textDecoration: 'underline' }}
                               >
                                 Solana Explorer
                               </a>
@@ -18493,14 +20400,16 @@ export default function TransactStudio({
                           }}
                           isMobile={isMobile}
                         />
+                          </>
+                        )}
                       </>
                     ) : vaultChainTab === 'stellar' ? (
                       <>
                         {/* Stellar Soroban BN254 Groth16 ZK Vault Balances (XLM SAC + USDC SAC) */}
                         <div
                           style={{
-                            background: 'rgba(14, 14, 14, 0.9)',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            background: 'var(--hig-surface)',
+                            border: '1px solid var(--hig-separator)',
                             borderRadius: 20,
                             padding: isMobile ? 18 : 22,
                             display: 'flex',
@@ -18511,7 +20420,7 @@ export default function TransactStudio({
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                               <StellarLogo size={17} variant="brand" />
-                              <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                              <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                                 Your Stellar Balances ({stellarVault.tokens.length})
                               </span>
                             </div>
@@ -18520,9 +20429,9 @@ export default function TransactStudio({
                               disabled={stellarVault.loading}
                               onClick={() => void stellarVault.refreshStellarVault()}
                               style={{
-                                background: 'rgba(251, 52, 1, 0.14)',
-                                border: '1px solid rgba(251, 52, 1, 0.42)',
-                                color: '#ff8d69',
+                                background: 'var(--hig-tint-soft)',
+                                border: '1px solid var(--hig-tint-border)',
+                                color: 'var(--hig-tint)',
                                 borderRadius: 8,
                                 padding: '5px 11px',
                                 fontSize: 11.5,
@@ -18534,15 +20443,185 @@ export default function TransactStudio({
                             </button>
                           </div>
 
+                          {!stellarVault.exists && !stellarVault.onChainPasskeyEnabled && !stellarVault.needsKeyImport && stellarVault.programConfigured && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                                color: '#dbeafe',
+                                background: 'rgba(59, 130, 246, 0.12)',
+                                border: '1px solid rgba(96, 165, 250, 0.35)',
+                                borderRadius: 12,
+                                padding: '10px 12px',
+                              }}
+                            >
+                              <span>
+                                <strong>Zero-XLM Passkey Stellar Vault (CAP-0051):</strong> Activate your Passkey-owned AI vault on Stellar with <strong>0 XLM base reserve</strong> and <strong>0 gas</strong> — Passkey controls spending limits &amp; override withdrawals.
+                              </span>
+                              <button
+                                type="button"
+                                disabled={stellarVault.enablingPasskey || stellarVault.updatingPolicy}
+                                onClick={() =>
+                                  void stellarVault.enableOnChainPasskeyGuardrail(
+                                    authSession?.gmail || workspaceUserKey || 'user@iwallet.sui',
+                                    authSession?.googleName || null,
+                                    { maxTxXlm: stellarPerTxDraft || 5, dailyCapXlm: stellarBudgetDraft || 20, forceBind: true }
+                                  )
+                                }
+                                style={{
+                                  background: 'rgba(59, 130, 246, 0.24)',
+                                  border: '1px solid rgba(96, 165, 250, 0.55)',
+                                  color: '#eff6ff',
+                                  borderRadius: 9,
+                                  padding: '7px 12px',
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  cursor: stellarVault.enablingPasskey ? 'wait' : 'pointer',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {stellarVault.enablingPasskey
+                                  ? 'Activating Passkey Vault…'
+                                  : 'Activate Passkey Vault (0 XLM · 0 Gas)'}
+                              </button>
+                            </div>
+                          )}
+
+                          {stellarVault.onChainPasskeyEnabled && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                flexWrap: 'wrap',
+                                fontSize: 11.5,
+                                color: 'var(--hig-green)',
+                                background: 'rgba(16, 185, 129, 0.1)',
+                                border: '1px solid var(--hig-green-border)',
+                                borderRadius: 10,
+                                padding: '7px 11px',
+                              }}
+                            >
+                              <span>
+                                ✓ Passkey-Owned Stellar Vault (CAP-0051 · 0 XLM Reserve)
+                              </span>
+                              {stellarVault.passkeyAccountId && (
+                                <code style={{ fontSize: 10.5, color: 'var(--hig-green)' }}>
+                                  Passkey: {shortAddr(stellarVault.passkeyAccountId)}
+                                </code>
+                              )}
+                            </div>
+                          )}
+
+                          {stellarVault.needsKeyImport && (
+                            <div
+                              role="alert"
+                              style={{
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                                color: 'var(--hig-orange)',
+                                background: 'rgba(245, 158, 11, 0.12)',
+                                border: '1px solid rgba(251, 191, 36, 0.42)',
+                                borderRadius: 12,
+                                padding: '10px 12px',
+                              }}
+                            >
+                              <strong>Stellar signing key lives on another browser or domain.</strong>{' '}
+                              Your funded Stellar account is{' '}
+                              <code style={{ color: '#fffbeb' }}>
+                                {stellarVault.ownerAddress ? shortAddr(stellarVault.ownerAddress) : 'bound'}
+                              </code>
+                              {stellarVault.deviceOwner?.ownerAddress ? (
+                                <>
+                                  {' '}
+                                  (this browser currently holds{' '}
+                                  <code style={{ color: '#fcd34d' }}>
+                                    {shortAddr(stellarVault.deviceOwner.ownerAddress)}
+                                  </code>
+                                  ).
+                                </>
+                              ) : (
+                                '.'
+                              )}{' '}
+                              Export an encrypted Stellar backup on the browser/domain where it was created and import it below to sign &amp; auto-bridge from here.
+                              {stellarVault.deviceOwner?.ownerAddress && (
+                                <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                                  {!confirmSwitchStellarLocalKey ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmSwitchStellarLocalKey(true)}
+                                      style={{
+                                        background: 'var(--hig-fill-tertiary)',
+                                        border: '1px solid rgba(251, 191, 36, 0.45)',
+                                        color: '#fef3c7',
+                                        borderRadius: 8,
+                                        padding: '5px 10px',
+                                        fontSize: 11.5,
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      Lost old key? Switch to this browser&apos;s key ({shortAddr(stellarVault.deviceOwner.ownerAddress)})
+                                    </button>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={stellarVault.loading}
+                                        onClick={async () => {
+                                          await stellarVault.rebindToLocalDeviceKey();
+                                          setConfirmSwitchStellarLocalKey(false);
+                                        }}
+                                        style={{
+                                          background: 'rgba(239, 68, 68, 0.22)',
+                                          border: '1px solid rgba(248, 113, 113, 0.55)',
+                                          color: '#fecaca',
+                                          borderRadius: 8,
+                                          padding: '5px 10px',
+                                          fontSize: 11.5,
+                                          fontWeight: 700,
+                                          cursor: stellarVault.loading ? 'wait' : 'pointer',
+                                        }}
+                                      >
+                                        {stellarVault.loading ? 'Switching…' : 'Confirm Switch to Local Key'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmSwitchStellarLocalKey(false)}
+                                        style={{
+                                          background: 'transparent',
+                                          border: '1px solid var(--hig-separator)',
+                                          color: 'var(--hig-label-secondary)',
+                                          borderRadius: 8,
+                                          padding: '5px 10px',
+                                          fontSize: 11.5,
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {!stellarVault.programConfigured && (
                             <div
                               role="status"
                               style={{
                                 fontSize: 12,
                                 lineHeight: 1.45,
-                                color: '#94a3b8',
-                                background: 'rgba(255, 255, 255, 0.04)',
-                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                color: 'var(--hig-label-tertiary)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
                                 borderRadius: 10,
                                 padding: '9px 12px',
                               }}
@@ -18598,11 +20677,11 @@ export default function TransactStudio({
                                     alignItems: 'center',
                                     gap: 10,
                                     background: isSelected
-                                      ? 'rgba(251, 52, 1, 0.14)'
-                                      : 'rgba(0, 0, 0, 0.32)',
+                                      ? 'var(--hig-tint-soft)'
+                                      : 'var(--hig-surface-secondary)',
                                     border: isSelected
-                                      ? '1px solid rgba(251, 52, 1, 0.62)'
-                                      : '1px solid rgba(255, 255, 255, 0.08)',
+                                      ? '1px solid var(--hig-tint-border)'
+                                      : '1px solid var(--hig-separator)',
                                     borderRadius: 12,
                                     padding: '10px 14px',
                                     fontSize: 13,
@@ -18610,8 +20689,8 @@ export default function TransactStudio({
                                   }}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                                    <span style={{ fontWeight: 700, color: '#fff7ed' }}>{tok.symbol}</span>
-                                    <span style={{ fontSize: 11.5, color: '#94a3b8' }}>{tok.name}</span>
+                                    <span style={{ fontWeight: 700, color: 'var(--hig-label)' }}>{tok.symbol}</span>
+                                    <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>{tok.name}</span>
                                     <span
                                       style={{
                                         fontSize: 10,
@@ -18621,11 +20700,11 @@ export default function TransactStudio({
                                         borderRadius: 999,
                                         background:
                                           isNative || tokPol?.exists
-                                            ? 'rgba(16, 185, 129, 0.15)'
+                                            ? 'var(--hig-green-soft)'
                                             : 'rgba(148, 163, 184, 0.12)',
                                         border:
                                           isNative || tokPol?.exists
-                                            ? '1px solid rgba(52, 211, 153, 0.35)'
+                                            ? '1px solid var(--hig-green-border)'
                                             : '1px solid rgba(148, 163, 184, 0.24)',
                                         color: isNative || tokPol?.exists ? '#6ee7b7' : '#94a3b8',
                                       }}
@@ -18635,11 +20714,11 @@ export default function TransactStudio({
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                     <div style={{ textAlign: 'right' }}>
-                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 13.5 }}>
+                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--hig-green)', fontSize: 13.5 }}>
                                         {isNative && stellarVault.provisioning ? '…' : tok.formattedBalance}
                                       </div>
                                       {tok.valueUsd !== null && (
-                                        <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                                        <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)' }}>
                                           ~${tok.valueUsd.toFixed(2)} USD
                                         </div>
                                       )}
@@ -18688,8 +20767,8 @@ export default function TransactStudio({
                               {/* Stellar Spending Limit (XLM & SAC, Passkey + 0-Gas Fee-Bump) */}
                               <div
                                 style={{
-                                  background: 'rgba(14, 14, 14, 0.9)',
-                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  background: 'var(--hig-surface)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 20,
                                   padding: isMobile ? 18 : 22,
                                   display: 'flex',
@@ -18698,7 +20777,7 @@ export default function TransactStudio({
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                                  <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                                     Spending Limit ({activeSym})
                                   </span>
                                   <span
@@ -18710,12 +20789,12 @@ export default function TransactStudio({
                                       background: activePaused
                                         ? 'rgba(244, 63, 94, 0.18)'
                                         : activeHasPolicy
-                                          ? 'rgba(16, 185, 129, 0.16)'
+                                          ? 'var(--hig-green-soft)'
                                           : 'rgba(148, 163, 184, 0.16)',
                                       border: activePaused
                                         ? '1px solid rgba(244, 63, 94, 0.4)'
                                         : activeHasPolicy
-                                          ? '1px solid rgba(52, 211, 153, 0.35)'
+                                          ? '1px solid var(--hig-green-border)'
                                           : '1px solid rgba(148, 163, 184, 0.3)',
                                       color: activePaused
                                         ? '#fda4af'
@@ -18741,7 +20820,7 @@ export default function TransactStudio({
                                     padding: 6,
                                     borderRadius: 12,
                                     background: 'rgba(0, 0, 0, 0.3)',
-                                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                                    border: '1px solid var(--hig-separator)',
                                   }}
                                 >
                                   {(
@@ -18772,9 +20851,9 @@ export default function TransactStudio({
                                           cursor: 'pointer',
                                           border: active
                                             ? '1px solid rgba(251, 52, 1, 0.72)'
-                                            : '1px solid rgba(255, 255, 255, 0.12)',
+                                            : '1px solid var(--hig-separator)',
                                           background: active
-                                            ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
+                                            ? 'var(--hig-tint-soft)'
                                             : 'rgba(255, 255, 255, 0.05)',
                                           color: active ? '#fff1ec' : '#cbd5e1',
                                           boxShadow: active ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
@@ -18830,7 +20909,7 @@ export default function TransactStudio({
                                   <div
                                     style={{
                                       fontSize: 12,
-                                      color: '#fda4af',
+                                      color: 'var(--hig-red)',
                                       background: 'rgba(244, 63, 94, 0.12)',
                                       border: '1px solid rgba(244, 63, 94, 0.35)',
                                       borderRadius: 10,
@@ -18845,9 +20924,9 @@ export default function TransactStudio({
                                   <div
                                     style={{
                                       fontSize: 12,
-                                      color: '#6ee7b7',
-                                      background: 'rgba(16, 185, 129, 0.14)',
-                                      border: '1px solid rgba(52, 211, 153, 0.38)',
+                                      color: 'var(--hig-green)',
+                                      background: 'var(--hig-green-soft)',
+                                      border: '1px solid var(--hig-green-border)',
                                       borderRadius: 10,
                                       padding: '8px 12px',
                                       display: 'flex',
@@ -18863,7 +20942,7 @@ export default function TransactStudio({
                                         href={stellarVault.lastTxUrl}
                                         target="_blank"
                                         rel="noreferrer"
-                                        style={{ color: '#6ee7b7', fontWeight: 700, textDecoration: 'underline' }}
+                                        style={{ color: 'var(--hig-green)', fontWeight: 700, textDecoration: 'underline' }}
                                       >
                                         Stellar Expert ↗
                                       </a>
@@ -18914,8 +20993,8 @@ export default function TransactStudio({
                               {/* Zero-Fee Autonomous Soroban BN254 Groth16 Send */}
                               <div
                                 style={{
-                                  background: 'rgba(14, 14, 14, 0.9)',
-                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  background: 'var(--hig-surface)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 20,
                                   padding: isMobile ? 18 : 22,
                                   display: 'flex',
@@ -18924,10 +21003,10 @@ export default function TransactStudio({
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                                  <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
                                     Send {activeSym} (Soroban BN254 Groth16 Proof)
                                   </span>
-                                  <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#94a3b8' }}>
+                                  <span style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--hig-label-tertiary)' }}>
                                     {stellarVault.txCount} ZK proofs verified · domain=3
                                   </span>
                                 </div>
@@ -18942,11 +21021,11 @@ export default function TransactStudio({
                                       flex: '1 1 210px',
                                       minWidth: 0,
                                       background: 'rgba(0, 0, 0, 0.4)',
-                                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                                      border: '1px solid var(--hig-separator)',
                                       borderRadius: 11,
                                       padding: '9px 12px',
                                       fontSize: 12,
-                                      color: '#f8fafc',
+                                      color: 'var(--hig-label)',
                                       outline: 'none',
                                       fontFamily: 'monospace',
                                     }}
@@ -18960,11 +21039,11 @@ export default function TransactStudio({
                                     style={{
                                       width: 88,
                                       background: 'rgba(0, 0, 0, 0.4)',
-                                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                                      border: '1px solid var(--hig-separator)',
                                       borderRadius: 11,
                                       padding: '9px 12px',
                                       fontSize: 12.5,
-                                      color: '#f8fafc',
+                                      color: 'var(--hig-label)',
                                       outline: 'none',
                                       fontFamily: 'monospace',
                                     }}
@@ -19005,6 +21084,30 @@ export default function TransactStudio({
                                   </button>
                                 </div>
                               </div>
+
+                              {/* Cash Out Stellar USDC or Native XLM to ₦ Nigerian Bank (Linq Offramp) */}
+                              <NairaOfframpCard
+                                defaultChain="stellar"
+                                suiRefundAddress={authSession.iwalletIdentityId || null}
+                                stellarRefundAddress={
+                                  stellarVault.ownerAddress ||
+                                  stellarVault.deviceOwner?.ownerAddress ||
+                                  null
+                                }
+                                userHandle={authSession.iwalletSuinsName || null}
+                                userEmail={authSession.gmail || null}
+                                userDisplayName={
+                                  authSession.agentCallName ||
+                                  authSession.googleName ||
+                                  null
+                                }
+                                isMobile={isMobile}
+                                onQuickVaultSend={handleQuickOfframpVaultSend}
+                                onOrderCompleted={() => {
+                                  void stellarVault.refreshStellarVault();
+                                  void fetchAgentPortfolio();
+                                }}
+                              />
                             </>
                           );
                         })()}
@@ -19012,8 +21115,8 @@ export default function TransactStudio({
                         {/* Add Money, Testnet Faucet & Emergency Kill-Switch (Stellar) */}
                         <div
                           style={{
-                            background: 'rgba(14, 14, 14, 0.9)',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            background: 'var(--hig-surface)',
+                            border: '1px solid var(--hig-separator)',
                             borderRadius: 20,
                             padding: isMobile ? 18 : 22,
                             display: 'flex',
@@ -19021,10 +21124,10 @@ export default function TransactStudio({
                             gap: 10,
                           }}
                         >
-                          <div style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
                             Add Money to Your Stellar ZK Vault
                           </div>
-                          <div style={{ fontSize: 12, color: 'rgba(255, 241, 236, 0.7)', lineHeight: 1.5 }}>
+                          <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                             Send XLM (SAC), Stellar USDC (SAC), or any SEP-41 token directly to your isolated non-custodial Soroban ZK Vault:{' '}
                             <strong style={{ fontFamily: 'monospace' }}>
                               {stellarVault.vaultContractId
@@ -19086,10 +21189,10 @@ export default function TransactStudio({
                               }
                               style={{
                                 background: stellarVault.paused
-                                  ? 'rgba(16, 185, 129, 0.16)'
+                                  ? 'var(--hig-green-soft)'
                                   : 'rgba(239, 68, 68, 0.14)',
                                 border: stellarVault.paused
-                                  ? '1px solid rgba(52, 211, 153, 0.4)'
+                                  ? '1px solid var(--hig-green-border)'
                                   : '1px solid rgba(248, 113, 113, 0.4)',
                                 color: stellarVault.paused ? '#6ee7b7' : '#fca5a5',
                                 borderRadius: 11,
@@ -19106,12 +21209,234 @@ export default function TransactStudio({
                                 href={stellarVault.explorerVaultUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ fontSize: 12, color: '#ff8d69', fontWeight: 600, textDecoration: 'underline' }}
+                                style={{ fontSize: 12, color: 'var(--hig-tint)', fontWeight: 600, textDecoration: 'underline' }}
                               >
                                 Stellar Expert ↗
                               </a>
                             )}
                           </div>
+                        </div>
+
+                        {/* Encrypted Stellar Signing Key Backup & Cross-Domain Sync */}
+                        <div
+                          style={{
+                            background: 'var(--hig-surface)',
+                            border: stellarVault.needsKeyImport
+                              ? '1px solid rgba(251, 191, 36, 0.48)'
+                              : '1px solid var(--hig-separator)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
+                              Stellar Signing Key Backup &amp; Sync
+                            </span>
+                            {stellarVault.deviceOwner?.ownerAddress && (
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontFamily: 'monospace',
+                                  color: stellarVault.needsKeyImport ? '#fcd34d' : '#6ee7b7',
+                                }}
+                              >
+                                Local key: {shortAddr(stellarVault.deviceOwner.ownerAddress)}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--hig-label-tertiary)' }}>
+                            Your Stellar signing key is encrypted locally in this browser&apos;s WebCrypto IndexedDB and never leaves your device. Export an encrypted backup to move it between production and localhost or across browsers.
+                          </div>
+                          {stellarVault.passkeyAccountId && stellarVault.deviceOwner && stellarVault.vaultData && (
+                            <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
+                              {deviceVaultPreview?.ownerAddress === stellarVault.deviceOwner.ownerAddress &&
+                              deviceVaultPreview?.network === stellarVault.vaultData.network ? (
+                                <>
+                                  Device vault <code>{shortAddr(deviceVaultPreview.vaultContractId)}</code> holds{' '}
+                                  {deviceVaultPreview.tokens?.map(t => `${t.vaultAmount ?? 0} ${t.symbol}`).join(' and ')}.
+                                  Switching changes your Stellar receiving address and funding source.
+                                  Funds in the passkey vault stay there.
+                                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                                    <button type="button" disabled={stellarVault.loading || stellarBackupBusy}
+                                      onClick={async () => {
+                                        await stellarVault.rebindToLocalDeviceKey();
+                                        setDeviceVaultPreview(null);
+                                      }}>
+                                      Switch to device vault
+                                    </button>
+                                    <button type="button" onClick={() => setDeviceVaultPreview(null)}>Cancel</button>
+                                  </div>
+                                </>
+                              ) : (
+                                <button type="button" disabled={stellarVault.loading || stellarBackupBusy}
+                                  onClick={async () => {
+                                    const owner = stellarVault.deviceOwner?.ownerAddress;
+                                    const network = stellarVault.vaultData?.network;
+                                    if (!owner || !network) return;
+                                    setStellarBackupBusy(true);
+                                    setStellarBackupError(null);
+                                    try {
+                                      const res = await backendFetch(
+                                        `${getBackendBaseUrl()}/api/stellar/vault/${owner}?network=${network}`,
+                                        { cache: 'no-store' }
+                                      );
+                                      const data = await res.json() as StellarVaultStateClient;
+                                      if (!res.ok || !data.vaultContractId || data.ownerAddress !== owner ||
+                                          data.network !== network || data.rpcWarning) throw new Error();
+                                      setDeviceVaultPreview(data);
+                                    } catch {
+                                      setStellarBackupError('Could not verify the device vault. Try again in a moment.');
+                                    } finally {
+                                      setStellarBackupBusy(false);
+                                    }
+                                  }}>
+                                  Check device vault
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          <input
+                            type="password"
+                            value={stellarBackupPassphrase}
+                            onChange={(e) => {
+                              setStellarBackupPassphrase(e.target.value);
+                              setStellarBackupError(null);
+                            }}
+                            placeholder="Backup passphrase (min 8 chars)"
+                            autoComplete="new-password"
+                            style={{
+                              width: '100%',
+                              background: 'var(--hig-surface-secondary)',
+                              border: '1px solid var(--hig-separator)',
+                              borderRadius: 10,
+                              padding: '9px 12px',
+                              color: 'var(--hig-label)',
+                              fontSize: 12.5,
+                              outline: 'none',
+                              boxSizing: 'border-box',
+                            }}
+                          />
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={stellarBackupBusy}
+                              onClick={async () => {
+                                const uk =
+                                  workspaceUserKey ||
+                                  authSession?.gmail ||
+                                  authSession?.iwalletIdentityId ||
+                                  '';
+                                if (!uk) return;
+                                setStellarBackupBusy(true);
+                                setStellarBackupError(null);
+                                setStellarBackupStatus(null);
+                                try {
+                                  const backup = await exportEncryptedStellarBackup({
+                                    userKey: uk,
+                                    passphrase: stellarBackupPassphrase,
+                                  });
+                                  const blob = new Blob([JSON.stringify(backup, null, 2)], {
+                                    type: 'application/json',
+                                  });
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = `iwallet-stellar-${backup.ownerAddress.slice(0, 8)}.iwallet-stellar-key.json`;
+                                  document.body.appendChild(a);
+                                  a.click();
+                                  document.body.removeChild(a);
+                                  URL.revokeObjectURL(url);
+                                  setStellarBackupStatus(
+                                    `✓ Exported encrypted backup for ${shortAddr(backup.ownerAddress)}.`
+                                  );
+                                } catch (err) {
+                                  setStellarBackupError(
+                                    err instanceof Error ? err.message : String(err)
+                                  );
+                                } finally {
+                                  setStellarBackupBusy(false);
+                                }
+                              }}
+                              style={{
+                                background: 'var(--hig-green-soft)',
+                                border: '1px solid var(--hig-green-border)',
+                                color: 'var(--hig-green)',
+                                borderRadius: 10,
+                                padding: '8px 13px',
+                                fontWeight: 700,
+                                fontSize: 12,
+                                cursor: stellarBackupBusy ? 'wait' : 'pointer',
+                              }}
+                            >
+                              ⬇ Export Stellar Backup
+                            </button>
+                            <label
+                              style={{
+                                background: 'var(--hig-tint-soft)',
+                                border: '1px solid var(--hig-tint-border)',
+                                color: 'var(--hig-tint)',
+                                borderRadius: 10,
+                                padding: '8px 13px',
+                                fontWeight: 700,
+                                fontSize: 12,
+                                cursor: stellarBackupBusy ? 'wait' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                              }}
+                            >
+                              📂 Import Stellar Backup
+                              <input
+                                type="file"
+                                accept=".json,.iwallet-stellar-key.json"
+                                style={{ display: 'none' }}
+                                disabled={stellarBackupBusy}
+                                onChange={async (ev) => {
+                                  const file = ev.target.files?.[0];
+                                  ev.target.value = '';
+                                  if (!file) return;
+                                  const uk =
+                                    workspaceUserKey ||
+                                    authSession?.gmail ||
+                                    authSession?.iwalletIdentityId ||
+                                    '';
+                                  if (!uk) return;
+                                  setStellarBackupBusy(true);
+                                  setStellarBackupError(null);
+                                  setStellarBackupStatus(null);
+                                  try {
+                                    const parsed = JSON.parse(
+                                      await file.text()
+                                    ) as EncryptedStellarBackupFile;
+                                    const res = await importEncryptedStellarBackup({
+                                      backup: parsed,
+                                      passphrase: stellarBackupPassphrase,
+                                      userKey: uk,
+                                    });
+                                    setDeviceVaultPreview(null);
+                                    stellarVault.reloadDeviceOwner();
+                                    setStellarBackupStatus(
+                                      `Imported Stellar signing key ${shortAddr(res.ownerAddress)}. Verify the active vault before sending.`
+                                    );
+                                  } catch (err) {
+                                    setStellarBackupError(
+                                      err instanceof Error ? err.message : String(err)
+                                    );
+                                  } finally {
+                                    setStellarBackupBusy(false);
+                                  }
+                                }}
+                              />
+                            </label>
+                          </div>
+                          {stellarBackupStatus && (
+                            <div style={{ fontSize: 12, color: 'var(--hig-green)' }}>{stellarBackupStatus}</div>
+                          )}
+                          {stellarBackupError && (
+                            <div style={{ fontSize: 12, color: 'var(--hig-red)' }}>{stellarBackupError}</div>
+                          )}
                         </div>
                       </>
                     ) : (
@@ -19119,8 +21444,8 @@ export default function TransactStudio({
                     {/* All Sui Vault Balances */}
                     <div
                       style={{
-                        background: 'rgba(14, 14, 14, 0.9)',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                        background: 'var(--hig-surface)',
+                        border: '1px solid var(--hig-separator)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 22,
                         display: 'flex',
@@ -19129,7 +21454,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                           Your Balances ({allProfileBalances.length})
                         </span>
                         <button
@@ -19137,9 +21462,9 @@ export default function TransactStudio({
                           disabled={profileHoldingsLoading}
                           onClick={() => void refreshProfileVaultData()}
                           style={{
-                            background: 'rgba(251, 52, 1, 0.14)',
-                            border: '1px solid rgba(251, 52, 1, 0.42)',
-                            color: '#ff8d69',
+                            background: 'var(--hig-tint-soft)',
+                            border: '1px solid var(--hig-tint-border)',
+                            color: 'var(--hig-tint)',
                             borderRadius: 8,
                             padding: '5px 11px',
                             fontSize: 11.5,
@@ -19233,11 +21558,11 @@ export default function TransactStudio({
                                 alignItems: 'center',
                                 gap: 10,
                                 background: isRowSelected
-                                  ? 'rgba(251, 52, 1, 0.14)'
-                                  : 'rgba(0, 0, 0, 0.32)',
+                                  ? 'var(--hig-tint-soft)'
+                                  : 'var(--hig-surface-secondary)',
                                 border: isRowSelected
-                                  ? '1px solid rgba(251, 52, 1, 0.62)'
-                                  : '1px solid rgba(255, 255, 255, 0.08)',
+                                  ? '1px solid var(--hig-tint-border)'
+                                  : '1px solid var(--hig-separator)',
                                 borderRadius: 12,
                                 padding: '10px 14px',
                                 fontSize: 13,
@@ -19247,8 +21572,8 @@ export default function TransactStudio({
                             >
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                                  <span style={{ fontWeight: 700, color: '#fff7ed' }}>{bal.symbol}</span>
-                                  <span style={{ fontSize: 11.5, color: '#94a3b8' }}>{bal.name}</span>
+                                  <span style={{ fontWeight: 700, color: 'var(--hig-label)' }}>{bal.symbol}</span>
+                                  <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>{bal.name}</span>
                                   <span
                                     style={{
                                       fontSize: 10,
@@ -19258,11 +21583,11 @@ export default function TransactStudio({
                                       borderRadius: 999,
                                       background:
                                         isRowSui || rowCoinPolicy
-                                          ? 'rgba(16, 185, 129, 0.15)'
+                                          ? 'var(--hig-green-soft)'
                                           : 'rgba(148, 163, 184, 0.12)',
                                       border:
                                         isRowSui || rowCoinPolicy
-                                          ? '1px solid rgba(52, 211, 153, 0.35)'
+                                          ? '1px solid var(--hig-green-border)'
                                           : '1px solid rgba(148, 163, 184, 0.24)',
                                       color: isRowSui || rowCoinPolicy ? '#6ee7b7' : '#94a3b8',
                                     }}
@@ -19276,18 +21601,18 @@ export default function TransactStudio({
                                         fontWeight: 700,
                                         padding: '2px 7px',
                                         borderRadius: 999,
-                                        background: 'rgba(251, 52, 1, 0.18)',
-                                        border: '1px solid rgba(251, 52, 1, 0.45)',
-                                        color: '#ffddd1',
+                                        background: 'var(--hig-tint-soft)',
+                                        border: '1px solid var(--hig-tint-border)',
+                                        color: 'var(--hig-tint)',
                                       }}
                                     >
-                                      Incoming
+                                      Auto-crediting…
                                     </span>
                                   )}
                                 </div>
                               </div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 13.5 }}>
+                                <span style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--hig-green)', fontSize: 13.5 }}>
                                   {bal.formattedBalance}
                                 </span>
                                 <span
@@ -19311,8 +21636,8 @@ export default function TransactStudio({
                     {isSuiNonDefaultNetwork ? (
                       <div
                         style={{
-                          background: 'rgba(14, 14, 14, 0.9)',
-                          border: '1px solid rgba(255, 255, 255, 0.1)',
+                          background: 'var(--hig-surface)',
+                          border: '1px solid var(--hig-separator)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 22,
                           display: 'flex',
@@ -19321,7 +21646,7 @@ export default function TransactStudio({
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                          <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                             Spending Limit ({formatSuiNetworkLabel(chainNetworks.sui)})
                           </span>
                           <span
@@ -19338,9 +21663,9 @@ export default function TransactStudio({
                             No Vault on {formatSuiNetworkLabel(chainNetworks.sui)}
                           </span>
                         </div>
-                        <p style={{ fontSize: 12.5, color: '#94a3b8', margin: 0, lineHeight: 1.5 }}>
+                        <p style={{ fontSize: 12.5, color: 'var(--hig-label-tertiary)', margin: 0, lineHeight: 1.5 }}>
                           Your Passkey-governed iWallet Vault is currently deployed on{' '}
-                          <strong style={{ color: '#e2e8f0' }}>
+                          <strong style={{ color: 'var(--hig-label)' }}>
                             Sui {formatSuiNetworkLabel(suiServerDefaultNetwork)}
                           </strong>
                           . Balances above reflect your live {formatSuiNetworkLabel(chainNetworks.sui)} address
@@ -19353,9 +21678,9 @@ export default function TransactStudio({
                             style={{
                               padding: '7px 14px',
                               borderRadius: 10,
-                              border: '1px solid rgba(251, 52, 1, 0.45)',
-                              background: 'rgba(251, 52, 1, 0.14)',
-                              color: '#ffb9a1',
+                              border: '1px solid var(--hig-tint-border)',
+                              background: 'var(--hig-tint-soft)',
+                              color: 'var(--hig-tint)',
                               fontSize: 12,
                               fontWeight: 600,
                               cursor: 'pointer',
@@ -19368,8 +21693,8 @@ export default function TransactStudio({
                     ) : (
                     <div
                       style={{
-                        background: 'rgba(14, 14, 14, 0.9)',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                        background: 'var(--hig-surface)',
+                        border: '1px solid var(--hig-separator)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 22,
                         display: 'flex',
@@ -19378,7 +21703,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                           Spending Limit
                         </span>
                         <span
@@ -19390,13 +21715,13 @@ export default function TransactStudio({
                             background: isPolicyExpired
                               ? 'rgba(244, 63, 94, 0.18)'
                               : hasSelectedCoinDedicatedPolicy
-                              ? 'rgba(16, 185, 129, 0.16)'
-                              : 'rgba(251, 52, 1, 0.16)',
+                              ? 'var(--hig-green-soft)'
+                              : 'var(--hig-tint-soft)',
                             border: isPolicyExpired
                               ? '1px solid rgba(244, 63, 94, 0.4)'
                               : hasSelectedCoinDedicatedPolicy
-                              ? '1px solid rgba(52, 211, 153, 0.35)'
-                              : '1px solid rgba(251, 52, 1, 0.42)',
+                              ? '1px solid var(--hig-green-border)'
+                              : '1px solid var(--hig-tint-border)',
                             color: isPolicyExpired
                               ? '#fda4af'
                               : hasSelectedCoinDedicatedPolicy
@@ -19434,7 +21759,7 @@ export default function TransactStudio({
                               padding: 6,
                               borderRadius: 12,
                               background: 'rgba(0, 0, 0, 0.3)',
-                              border: '1px solid rgba(255, 255, 255, 0.08)',
+                              border: '1px solid var(--hig-separator)',
                             }}
                           >
                             {pillCoins.map((coin) => {
@@ -19461,9 +21786,9 @@ export default function TransactStudio({
                                       ? '1px solid rgba(251, 52, 1, 0.72)'
                                       : coin.hasDedicatedPolicy
                                       ? '1px solid rgba(255, 141, 105, 0.32)'
-                                      : '1px solid rgba(255, 255, 255, 0.12)',
+                                      : '1px solid var(--hig-separator)',
                                     background: isActive
-                                      ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
+                                      ? 'var(--hig-tint-soft)'
                                       : 'rgba(255, 255, 255, 0.05)',
                                     color: isActive ? '#fff1ec' : '#cbd5e1',
                                     boxShadow: isActive ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
@@ -19500,9 +21825,9 @@ export default function TransactStudio({
                                   fontSize: 11.5,
                                   fontWeight: 700,
                                   fontFamily: 'monospace',
-                                  background: 'rgba(15, 23, 42, 0.9)',
+                                  background: 'var(--hig-surface)',
                                   border: '1px solid rgba(148, 163, 184, 0.28)',
-                                  color: '#cbd5e1',
+                                  color: 'var(--hig-label-secondary)',
                                   cursor: 'pointer',
                                   outline: 'none',
                                 }}
@@ -19540,7 +21865,7 @@ export default function TransactStudio({
                         <div
                           style={{
                             fontSize: 12,
-                            color: '#fda4af',
+                            color: 'var(--hig-red)',
                             background: 'rgba(244, 63, 94, 0.12)',
                             border: '1px solid rgba(244, 63, 94, 0.35)',
                             borderRadius: 10,
@@ -19555,9 +21880,9 @@ export default function TransactStudio({
                         <div
                           style={{
                             fontSize: 12,
-                            color: '#6ee7b7',
-                            background: 'rgba(16, 185, 129, 0.14)',
-                            border: '1px solid rgba(52, 211, 153, 0.38)',
+                            color: 'var(--hig-green)',
+                            background: 'var(--hig-green-soft)',
+                            border: '1px solid var(--hig-green-border)',
                             borderRadius: 10,
                             padding: '8px 12px',
                           }}
@@ -19612,8 +21937,8 @@ export default function TransactStudio({
                       <div
                         id="iw-beneficiaries-section"
                         style={{
-                          background: 'rgba(14, 14, 14, 0.9)',
-                          border: '1px solid rgba(52, 211, 153, 0.22)',
+                          background: 'var(--hig-surface)',
+                          border: '1px solid var(--hig-green-border)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 22,
                           display: 'flex',
@@ -19631,10 +21956,10 @@ export default function TransactStudio({
                           }}
                         >
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                            <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                               Beneficiaries (Trusted Allowlist)
                             </span>
-                            <span style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.4 }}>
+                            <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)', lineHeight: 1.4 }}>
                               On-chain cap-exempt recipients: your AI executes transfers of any size
                               to these addresses via ZK proof with zero Passkey prompts.
                             </span>
@@ -19645,9 +21970,9 @@ export default function TransactStudio({
                               fontFamily: 'monospace',
                               padding: '3px 10px',
                               borderRadius: 999,
-                              background: 'rgba(16, 185, 129, 0.16)',
-                              border: '1px solid rgba(52, 211, 153, 0.35)',
-                              color: '#6ee7b7',
+                              background: 'var(--hig-green-soft)',
+                              border: '1px solid var(--hig-green-border)',
+                              color: 'var(--hig-green)',
                             }}
                           >
                             {trustedRecipients.filter((r) => !r.isExpired).length} trusted
@@ -19665,11 +21990,11 @@ export default function TransactStudio({
                               flex: '1 1 210px',
                               minWidth: 0,
                               background: 'rgba(0, 0, 0, 0.4)',
-                              border: '1px solid rgba(255, 255, 255, 0.14)',
+                              border: '1px solid var(--hig-separator)',
                               borderRadius: 11,
                               padding: '9px 12px',
                               fontSize: 12.5,
-                              color: '#f8fafc',
+                              color: 'var(--hig-label)',
                               outline: 'none',
                               fontFamily: 'monospace',
                             }}
@@ -19693,7 +22018,7 @@ export default function TransactStudio({
                                 authSession.passkeyPublicKey
                                   ? '#059669'
                                   : 'rgba(255, 255, 255, 0.08)',
-                              border: '1px solid rgba(52, 211, 153, 0.42)',
+                              border: '1px solid var(--hig-green-border)',
                               color: '#ffffff',
                               fontSize: 12.5,
                               fontWeight: 700,
@@ -19724,9 +22049,9 @@ export default function TransactStudio({
                                 style={{
                                   padding: '5px 11px',
                                   borderRadius: 999,
-                                  background: 'rgba(16, 185, 129, 0.12)',
-                                  border: '1px solid rgba(52, 211, 153, 0.34)',
-                                  color: '#a7f3d0',
+                                  background: 'var(--hig-green-soft)',
+                                  border: '1px solid var(--hig-green-border)',
+                                  color: 'var(--hig-green)',
                                   fontSize: 11.5,
                                   fontWeight: 600,
                                   cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
@@ -19741,7 +22066,7 @@ export default function TransactStudio({
                           <div
                             style={{
                               fontSize: 12,
-                              color: '#fda4af',
+                              color: 'var(--hig-red)',
                               background: 'rgba(244, 63, 94, 0.14)',
                               border: '1px solid rgba(244, 63, 94, 0.35)',
                               borderRadius: 10,
@@ -19756,9 +22081,9 @@ export default function TransactStudio({
                           <div
                             style={{
                               fontSize: 12,
-                              color: '#6ee7b7',
-                              background: 'rgba(16, 185, 129, 0.14)',
-                              border: '1px solid rgba(52, 211, 153, 0.38)',
+                              color: 'var(--hig-green)',
+                              background: 'var(--hig-green-soft)',
+                              border: '1px solid var(--hig-green-border)',
                               borderRadius: 10,
                               padding: '8px 12px',
                             }}
@@ -19784,8 +22109,8 @@ export default function TransactStudio({
                                   gap: 8,
                                   padding: '8px 11px',
                                   borderRadius: 11,
-                                  background: 'rgba(255, 255, 255, 0.04)',
-                                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
                                 }}
                               >
                                 <div
@@ -19801,7 +22126,7 @@ export default function TransactStudio({
                                     style={{
                                       fontSize: 12,
                                       fontFamily: 'monospace',
-                                      color: '#e2e8f0',
+                                      color: 'var(--hig-label)',
                                     }}
                                   >
                                     {shortAddr(entry.recipient)}
@@ -19812,8 +22137,8 @@ export default function TransactStudio({
                                         fontSize: 10,
                                         padding: '2px 7px',
                                         borderRadius: 999,
-                                        background: 'rgba(251, 52, 1, 0.16)',
-                                        color: '#ffb9a1',
+                                        background: 'var(--hig-tint-soft)',
+                                        color: 'var(--hig-tint)',
                                         fontWeight: 600,
                                       }}
                                     >
@@ -19827,7 +22152,7 @@ export default function TransactStudio({
                                       borderRadius: 999,
                                       background: entry.isExpired
                                         ? 'rgba(244, 63, 94, 0.16)'
-                                        : 'rgba(16, 185, 129, 0.16)',
+                                        : 'var(--hig-green-soft)',
                                       color: entry.isExpired ? '#fda4af' : '#6ee7b7',
                                       fontWeight: 600,
                                     }}
@@ -19849,7 +22174,7 @@ export default function TransactStudio({
                                     borderRadius: 8,
                                     background: 'rgba(244, 63, 94, 0.12)',
                                     border: '1px solid rgba(244, 63, 94, 0.3)',
-                                    color: '#fda4af',
+                                    color: 'var(--hig-red)',
                                     fontSize: 11,
                                     fontWeight: 600,
                                     cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
@@ -19897,12 +22222,36 @@ export default function TransactStudio({
                       />
                     )}
 
+                    {/* Cash Out Sui USDC (or Stellar USDC/XLM) to ₦ Nigerian Bank (Linq Offramp) */}
+                    {authSession.iwalletIdentityId && (
+                      <NairaOfframpCard
+                        defaultChain="sui"
+                        suiRefundAddress={authSession.iwalletIdentityId || null}
+                        stellarRefundAddress={
+                          stellarVault.ownerAddress ||
+                          stellarVault.deviceOwner?.ownerAddress ||
+                          null
+                        }
+                        userHandle={authSession.iwalletSuinsName || null}
+                        userEmail={authSession.gmail || null}
+                        userDisplayName={
+                          authSession.agentCallName || authSession.googleName || null
+                        }
+                        isMobile={isMobile}
+                        onQuickVaultSend={handleQuickOfframpVaultSend}
+                        onOrderCompleted={() => {
+                          void refreshProfileVaultData();
+                          void fetchAgentPortfolio();
+                        }}
+                      />
+                    )}
+
                     {/* Add Money */}
                     {authSession.iwalletIdentityId && (
                       <div
                         style={{
-                          background: 'rgba(14, 14, 14, 0.9)',
-                          border: '1px solid rgba(255, 255, 255, 0.1)',
+                          background: 'var(--hig-surface)',
+                          border: '1px solid var(--hig-separator)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 22,
                           display: 'flex',
@@ -19910,16 +22259,17 @@ export default function TransactStudio({
                           gap: 10,
                         }}
                       >
-                        <div style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
                           Add Money to Your Balance
                         </div>
-                        <div style={{ fontSize: 12, color: 'rgba(255, 241, 236, 0.7)', lineHeight: 1.5 }}>
+                        <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                           Send SUI or USDC from any wallet directly to{' '}
                           <strong>
                             {authSession.iwalletSuinsName ||
                               shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')}
                           </strong>
-                          , then tap <strong>Refresh Incoming</strong> if it hasn&apos;t appeared yet:
+                          . Incoming deposits are automatically credited to your spendable balance
+                          with 0 gas.
                         </div>
                         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                           <button
@@ -19959,9 +22309,9 @@ export default function TransactStudio({
                             disabled={stagingReceived}
                             onClick={() => handleStageReceivedCoins()}
                             style={{
-                              background: 'rgba(255, 255, 255, 0.08)',
-                              border: '1px solid rgba(255, 255, 255, 0.18)',
-                              color: '#fff7ed',
+                              background: 'var(--hig-fill-tertiary)',
+                              border: '1px solid var(--hig-separator)',
+                              color: 'var(--hig-label)',
                               borderRadius: 11,
                               padding: '10px 14px',
                               fontWeight: 600,
@@ -19969,8 +22319,65 @@ export default function TransactStudio({
                               cursor: 'pointer',
                             }}
                           >
-                            {stagingReceived ? 'Checking…' : 'Refresh Incoming'}
+                            {stagingReceived ? 'Syncing…' : 'Sync Balance'}
                           </button>
+                          {authSession.iwalletSuinsName && (() => {
+                            const payHandle = authSession.iwalletSuinsName
+                              .replace(/\.iwallet\.sui$/i, '')
+                              .replace(/^@+/, '')
+                              .trim()
+                              .toLowerCase();
+                            const payPath = `/pay/@${payHandle}`;
+                            const payUrl =
+                              typeof window !== 'undefined'
+                                ? `${window.location.origin}${payPath}`
+                                : `https://iwallet.finance${payPath}`;
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(payUrl);
+                                    setCopiedReceiptField(payUrl);
+                                    setTimeout(() => setCopiedReceiptField(''), 1500);
+                                  }}
+                                  style={{
+                                    background: 'var(--hig-green-soft)',
+                                    border: '1px solid var(--hig-green-border)',
+                                    color: 'var(--hig-green)',
+                                    borderRadius: 11,
+                                    padding: '10px 14px',
+                                    fontWeight: 650,
+                                    fontSize: 12,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {copiedReceiptField === payUrl
+                                    ? '✓ Copied Pay Link'
+                                    : `Copy /pay/@${payHandle}`}
+                                </button>
+                                <a
+                                  href={payPath}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    background: 'var(--hig-surface-secondary)',
+                                    border: '1px solid var(--hig-separator)',
+                                    color: 'var(--hig-label)',
+                                    borderRadius: 11,
+                                    padding: '10px 14px',
+                                    fontWeight: 600,
+                                    fontSize: 12,
+                                    textDecoration: 'none',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                  }}
+                                >
+                                  Create Invoice ↗
+                                </a>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     )}
@@ -20043,7 +22450,7 @@ export default function TransactStudio({
                               color: active ? studioTheme.textPrimary : studioTheme.textMuted,
                               boxShadow: active
                                 ? studioTheme.isDark
-                                  ? '0 1px 4px rgba(0,0,0,0.45)'
+                                  ? '0 1px 4px var(--hig-surface-secondary)'
                                   : '0 1px 3px rgba(15,23,42,0.08)'
                                 : 'none',
                             }}
@@ -20093,8 +22500,8 @@ export default function TransactStudio({
                     />
                     <div
                       style={{
-                        background: 'rgba(14, 14, 14, 0.88)',
-                        border: '1px solid rgba(255, 186, 120, 0.22)',
+                        background: 'var(--hig-surface)',
+                        border: '1px solid var(--hig-separator)',
                         borderRadius: 20,
                         padding: isMobile ? 16 : 22,
                         backdropFilter: 'blur(18px)',
@@ -20105,10 +22512,10 @@ export default function TransactStudio({
                       }}
                     >
                       <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--hig-label)' }}>
                           What Your Assistant Remembers
                         </div>
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
+                        <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', marginTop: 2 }}>
                           View, search, or edit saved contacts, preferences, and notes.
                         </div>
                       </div>
@@ -20138,11 +22545,11 @@ export default function TransactStudio({
                       key="import-zk-card"
                       style={{
                         background: !hasLocalKey && !isLegacySeal
-                          ? 'rgba(251, 52, 1, 0.09)'
-                          : 'rgba(14, 14, 14, 0.88)',
+                          ? 'var(--hig-tint-soft)'
+                          : 'var(--hig-surface)',
                         border: !hasLocalKey && !isLegacySeal
-                          ? '1px solid rgba(251, 52, 1, 0.45)'
-                          : '1px solid rgba(255, 255, 255, 0.12)',
+                          ? '1px solid var(--hig-tint-border)'
+                          : '1px solid var(--hig-separator)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
                         display: 'flex',
@@ -20161,15 +22568,15 @@ export default function TransactStudio({
                             fontWeight: 700,
                             padding: '3px 9px',
                             borderRadius: 999,
-                            background: 'rgba(251, 52, 1, 0.16)',
-                            border: '1px solid rgba(251, 52, 1, 0.4)',
-                            color: '#ff8d69',
+                            background: 'var(--hig-tint-soft)',
+                            border: '1px solid var(--hig-tint-border)',
+                            color: 'var(--hig-tint)',
                           }}
                         >
                           1-Click Local Verify
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.5 }}>
+                      <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                         {hasLocalKey
                           ? 'Need to restore or import your ZK secret file? Select your .iwallet-key.json file or paste an iwallet-secret-v1:... string below — no password needed.'
                           : 'Import the .iwallet-key.json file or iwallet-secret-v1:... string exported from your original device. No password is needed — your browser verifies the Poseidon hash locally and saves the key in WebCrypto IndexedDB.'}
@@ -20184,8 +22591,8 @@ export default function TransactStudio({
                               justifyContent: 'center',
                               minHeight: 38,
                               background: 'rgba(16, 185, 129, 0.2)',
-                              border: '1px solid rgba(52, 211, 153, 0.45)',
-                              color: '#6ee7b7',
+                              border: '1px solid var(--hig-green-border)',
+                              color: 'var(--hig-green)',
                               borderRadius: 10,
                               padding: '8px 14px',
                               fontSize: 12,
@@ -20219,9 +22626,9 @@ export default function TransactStudio({
                               alignItems: 'center',
                               justifyContent: 'center',
                               minHeight: 38,
-                              background: 'rgba(251, 52, 1, 0.14)',
-                              border: '1px solid rgba(251, 52, 1, 0.42)',
-                              color: '#ff8d69',
+                              background: 'var(--hig-tint-soft)',
+                              border: '1px solid var(--hig-tint-border)',
+                              color: 'var(--hig-tint)',
                               borderRadius: 10,
                               padding: '8px 14px',
                               fontSize: 12,
@@ -20244,11 +22651,11 @@ export default function TransactStudio({
                               style={{
                                 width: '100%',
                                 boxSizing: 'border-box',
-                                background: 'rgba(0, 0, 0, 0.38)',
-                                border: '1px solid rgba(255, 255, 255, 0.18)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
                                 borderRadius: 10,
                                 padding: '9px 11px',
-                                color: '#fff7ed',
+                                color: 'var(--hig-label)',
                                 fontSize: 12,
                                 fontFamily: 'monospace',
                                 resize: 'vertical',
@@ -20270,8 +22677,8 @@ export default function TransactStudio({
                                 justifyContent: 'center',
                                 minHeight: 40,
                                 background: 'rgba(16, 185, 129, 0.26)',
-                                border: '1px solid rgba(52, 211, 153, 0.52)',
-                                color: '#6ee7b7',
+                                border: '1px solid var(--hig-green-border)',
+                                color: 'var(--hig-green)',
                                 borderRadius: 10,
                                 padding: '9px 16px',
                                 fontSize: 12,
@@ -20302,7 +22709,7 @@ export default function TransactStudio({
                                 borderRadius: 10,
                                 padding: '8px 11px',
                                 fontSize: 12,
-                                color: '#fde68a',
+                                color: 'var(--hig-orange)',
                               }}
                             >
                               <span style={{ overflowWrap: 'anywhere' }}>
@@ -20319,7 +22726,7 @@ export default function TransactStudio({
                                 style={{
                                   background: 'transparent',
                                   border: 'none',
-                                  color: 'rgba(255,247,237,0.75)',
+                                  color: 'var(--hig-label-secondary)',
                                   fontSize: 11.5,
                                   fontWeight: 600,
                                   cursor: 'pointer',
@@ -20334,8 +22741,8 @@ export default function TransactStudio({
                                   flex: isMobile ? '1 1 100%' : '1 1 220px',
                                   display: 'flex',
                                   alignItems: 'center',
-                                  background: 'rgba(0, 0, 0, 0.38)',
-                                  border: '1px solid rgba(255, 255, 255, 0.18)',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 10,
                                   paddingRight: 6,
                                   minWidth: 0,
@@ -20362,7 +22769,7 @@ export default function TransactStudio({
                                     background: 'transparent',
                                     border: 'none',
                                     padding: '9px 12px',
-                                    color: '#fff7ed',
+                                    color: 'var(--hig-label)',
                                     fontSize: 12.5,
                                     outline: 'none',
                                   }}
@@ -20373,7 +22780,7 @@ export default function TransactStudio({
                                   style={{
                                     background: 'transparent',
                                     border: 'none',
-                                    color: 'rgba(255, 247, 237, 0.65)',
+                                    color: 'var(--hig-label-secondary)',
                                     fontSize: 11,
                                     fontWeight: 600,
                                     padding: '4px 8px',
@@ -20400,8 +22807,8 @@ export default function TransactStudio({
                                   justifyContent: 'center',
                                   minHeight: 40,
                                   background: 'rgba(16, 185, 129, 0.26)',
-                                  border: '1px solid rgba(52, 211, 153, 0.52)',
-                                  color: '#6ee7b7',
+                                  border: '1px solid var(--hig-green-border)',
+                                  color: 'var(--hig-green)',
                                   borderRadius: 10,
                                   padding: '9px 16px',
                                   fontSize: 12,
@@ -20424,7 +22831,7 @@ export default function TransactStudio({
                           style={{
                             fontSize: 11.5,
                             lineHeight: 1.45,
-                            color: backupStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                            color: backupStatusMsg.startsWith('✓') ? 'var(--hig-green)' : 'var(--hig-red)',
                             overflowWrap: 'anywhere',
                           }}
                         >
@@ -20438,10 +22845,10 @@ export default function TransactStudio({
                     <div
                       key="export-zk-card"
                       style={{
-                        background: 'rgba(14, 14, 14, 0.88)',
+                        background: 'var(--hig-surface)',
                         border: hasLocalKey
-                          ? '1px solid rgba(52, 211, 153, 0.34)'
-                          : '1px solid rgba(255, 255, 255, 0.1)',
+                          ? '1px solid var(--hig-green-border)'
+                          : '1px solid var(--hig-separator)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
                         display: 'flex',
@@ -20451,7 +22858,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                        <span style={{ color: 'var(--hig-label)', fontWeight: 700, fontSize: 15 }}>
                           Export ZK Secret for Another Device
                         </span>
                         <span
@@ -20460,9 +22867,9 @@ export default function TransactStudio({
                             fontWeight: 700,
                             padding: '3px 9px',
                             borderRadius: 999,
-                            background: 'rgba(16, 185, 129, 0.14)',
-                            border: '1px solid rgba(52, 211, 153, 0.34)',
-                            color: '#6ee7b7',
+                            background: 'var(--hig-green-soft)',
+                            border: '1px solid var(--hig-green-border)',
+                            color: 'var(--hig-green)',
                           }}
                         >
                           1-Click • No Password
@@ -20474,7 +22881,7 @@ export default function TransactStudio({
                           <div
                             style={{
                               fontSize: 12,
-                              color: '#fde68a',
+                              color: 'var(--hig-orange)',
                               lineHeight: 1.5,
                               background: 'rgba(245, 158, 11, 0.09)',
                               border: '1px solid rgba(251, 191, 36, 0.32)',
@@ -20496,9 +22903,9 @@ export default function TransactStudio({
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 minHeight: 38,
-                                background: 'rgba(16, 185, 129, 0.22)',
-                                border: '1px solid rgba(52, 211, 153, 0.48)',
-                                color: '#6ee7b7',
+                                background: 'var(--hig-green-soft)',
+                                border: '1px solid var(--hig-green-border)',
+                                color: 'var(--hig-green)',
                                 borderRadius: 10,
                                 padding: '8px 14px',
                                 fontSize: 12,
@@ -20519,9 +22926,9 @@ export default function TransactStudio({
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 minHeight: 38,
-                                background: 'rgba(251, 52, 1, 0.16)',
-                                border: '1px solid rgba(251, 52, 1, 0.44)',
-                                color: '#ff8d69',
+                                background: 'var(--hig-tint-soft)',
+                                border: '1px solid var(--hig-tint-border)',
+                                color: 'var(--hig-tint)',
                                 borderRadius: 10,
                                 padding: '8px 14px',
                                 fontSize: 12,
@@ -20545,7 +22952,7 @@ export default function TransactStudio({
                                   minHeight: 38,
                                   background: 'rgba(255, 92, 43, 0.14)',
                                   border: '1px solid rgba(255, 92, 43, 0.4)',
-                                  color: '#ffb9a1',
+                                  color: 'var(--hig-tint)',
                                   borderRadius: 10,
                                   padding: '8px 14px',
                                   fontSize: 12,
@@ -20566,13 +22973,13 @@ export default function TransactStudio({
                                 flexDirection: 'column',
                                 gap: 6,
                                 background: 'rgba(0, 0, 0, 0.3)',
-                                border: '1px solid rgba(251, 52, 1, 0.32)',
+                                border: '1px solid var(--hig-tint-border)',
                                 borderRadius: 10,
                                 padding: '9px 11px',
                               }}
                             >
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                                <span style={{ fontSize: 11, fontWeight: 600, color: '#ffddd1' }}>
+                                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--hig-tint)' }}>
                                   Direct ZK Secret (select &amp; copy if needed)
                                 </span>
                                 <button
@@ -20581,7 +22988,7 @@ export default function TransactStudio({
                                   style={{
                                     background: 'transparent',
                                     border: 'none',
-                                    color: 'rgba(255, 247, 237, 0.6)',
+                                    color: 'var(--hig-label-secondary)',
                                     fontSize: 11,
                                     cursor: 'pointer',
                                   }}
@@ -20597,8 +23004,8 @@ export default function TransactStudio({
                                 style={{
                                   width: '100%',
                                   boxSizing: 'border-box',
-                                  background: 'rgba(0, 0, 0, 0.45)',
-                                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 8,
                                   padding: '7px 9px',
                                   color: '#e0f2fe',
@@ -20615,7 +23022,7 @@ export default function TransactStudio({
                               style={{
                                 fontSize: 11.5,
                                 lineHeight: 1.45,
-                                color: exportStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                                color: exportStatusMsg.startsWith('✓') ? 'var(--hig-green)' : 'var(--hig-red)',
                                 overflowWrap: 'anywhere',
                               }}
                             >
@@ -20626,17 +23033,17 @@ export default function TransactStudio({
                           <div
                             style={{
                               fontSize: 11,
-                              color: 'rgba(255, 247, 237, 0.58)',
+                              color: 'var(--hig-label-tertiary)',
                               lineHeight: 1.5,
                               paddingTop: 6,
-                              borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                              borderTop: '1px solid var(--hig-separator)',
                             }}
                           >
                             <strong>How to transfer:</strong> 1) Download or copy your ZK secret here → 2) Move it privately (AirDrop, Files, or password manager) → 3) Open <strong>Settings → Security</strong> on your other device and import it in 1 click.
                           </div>
                         </>
                       ) : (
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.65)', lineHeight: 1.5 }}>
+                        <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                           Your ZK key is not stored on this device yet. Open <strong>Settings → Security</strong> on the device where you created your wallet to export <code>.iwallet-key.json</code> or copy your ZK secret, then import it above — or reset your key with your Passkey below.
                         </div>
                       )}
@@ -20647,7 +23054,7 @@ export default function TransactStudio({
                     <div
                       key="reset-zk-card"
                       style={{
-                        background: 'rgba(14, 14, 14, 0.88)',
+                        background: 'var(--hig-surface)',
                         border: '1px solid rgba(253, 186, 116, 0.34)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
@@ -20658,7 +23065,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                        <span style={{ color: 'var(--hig-label)', fontWeight: 700, fontSize: 15 }}>
                           Lost Old Device? Reset ZK Key
                         </span>
                         <span
@@ -20669,15 +23076,15 @@ export default function TransactStudio({
                             borderRadius: 999,
                             background: 'rgba(255, 148, 41, 0.16)',
                             border: '1px solid rgba(253, 186, 116, 0.38)',
-                            color: '#fed7aa',
+                            color: 'var(--hig-orange)',
                           }}
                         >
                           Passkey On-Chain Rotation
                         </span>
                       </div>
 
-                      <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.74)', lineHeight: 1.55 }}>
-                        Use your <strong>Passkey</strong> to generate a brand-new ZK secret directly on this device and update your vault on Sui Testnet (<code>rotate_identity_hash_v6</code>). Your <strong>vault ID, SUI/USDC balances, spending caps, and .{SUINS_PARENT_DOMAIN} username</strong> stay completely intact, while the old key is permanently invalidated.
+                      <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.55 }}>
+                        Use your <strong>Passkey</strong> to generate a brand-new ZK secret directly on this device and update your vault on Sui {chainNetworks.sui === 'mainnet' ? 'Mainnet' : chainNetworks.sui === 'devnet' ? 'Devnet' : 'Testnet'} (<code>{chainNetworks.sui === 'mainnet' ? 'rotate_identity_hash' : 'rotate_identity_hash_v6'}</code>). Your <strong>vault ID, SUI/USDC balances, spending caps, and .{SUINS_PARENT_DOMAIN} username</strong> stay completely intact, while the old key is permanently invalidated.
                       </div>
 
                       {!confirmingZkKeyReset && hasLocalKey ? (
@@ -20696,7 +23103,7 @@ export default function TransactStudio({
                             minHeight: 40,
                             background: 'rgba(255, 148, 41, 0.16)',
                             border: '1px solid rgba(253, 186, 116, 0.44)',
-                            color: '#fed7aa',
+                            color: 'var(--hig-orange)',
                             borderRadius: 10,
                             padding: '9px 16px',
                             fontSize: 12,
@@ -20713,7 +23120,7 @@ export default function TransactStudio({
                             <div
                               style={{
                                 fontSize: 11.5,
-                                color: '#fde68a',
+                                color: 'var(--hig-orange)',
                                 background: 'rgba(245, 158, 11, 0.1)',
                                 border: '1px solid rgba(251, 191, 36, 0.35)',
                                 borderRadius: 10,
@@ -20737,7 +23144,7 @@ export default function TransactStudio({
                                 background:
                                   'linear-gradient(135deg, rgba(255, 148, 41, 0.32), rgba(245, 158, 11, 0.24))',
                                 border: '1px solid rgba(253, 186, 116, 0.6)',
-                                color: '#fff7ed',
+                                color: 'var(--hig-label)',
                                 borderRadius: 10,
                                 padding: '9px 16px',
                                 fontSize: 12,
@@ -20760,9 +23167,9 @@ export default function TransactStudio({
                                 style={{
                                   flex: isMobile ? '1 1 100%' : '0 0 auto',
                                   minHeight: 40,
-                                  background: 'rgba(255, 255, 255, 0.06)',
-                                  border: '1px solid rgba(255, 255, 255, 0.16)',
-                                  color: 'rgba(255, 247, 237, 0.75)',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
+                                  color: 'var(--hig-label-secondary)',
                                   borderRadius: 10,
                                   padding: '9px 14px',
                                   fontSize: 12,
@@ -20782,7 +23189,7 @@ export default function TransactStudio({
                           style={{
                             fontSize: 11.5,
                             lineHeight: 1.45,
-                            color: resetZkKeyStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                            color: resetZkKeyStatusMsg.startsWith('✓') ? 'var(--hig-green)' : 'var(--hig-red)',
                             overflowWrap: 'anywhere',
                           }}
                         >
@@ -20794,7 +23201,7 @@ export default function TransactStudio({
                                 href={resetZkKeyTxUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 600 }}
+                                style={{ color: 'var(--hig-tint)', textDecoration: 'underline', fontWeight: 600 }}
                               >
                                 View on Suiscan ↗
                               </a>
@@ -20821,10 +23228,10 @@ export default function TransactStudio({
                         style={{
                           background: domainMismatchDetected
                             ? 'rgba(245, 158, 11, 0.1)'
-                            : 'rgba(14, 14, 14, 0.88)',
+                            : 'var(--hig-surface)',
                           border: domainMismatchDetected
                             ? '1px solid rgba(251, 191, 36, 0.45)'
-                            : '1px solid rgba(255, 255, 255, 0.14)',
+                            : '1px solid var(--hig-separator)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 24,
                           display: 'flex',
@@ -20842,7 +23249,7 @@ export default function TransactStudio({
                             flexWrap: 'wrap',
                           }}
                         >
-                          <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                          <span style={{ color: 'var(--hig-label)', fontWeight: 700, fontSize: 15 }}>
                             Passkey &amp; Domain Recovery
                           </span>
                           <span
@@ -20871,7 +23278,7 @@ export default function TransactStudio({
                           </span>
                         </div>
 
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.76)', lineHeight: 1.55 }}>
+                        <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.55 }}>
                           WebAuthn Passkeys are locked by browsers to the domain where they were created. If you switched domains (e.g. from an older URL to <code>{currentWebAuthnHost}</code>) and your Passkey prompts fail, use your signed-in Google account (<strong>{authSession.gmail}</strong>) to create a fresh Passkey on <code>{currentWebAuthnHost}</code> and re-point <strong>{passkeyRebindStatus?.suinsName || authSession.iwalletSuinsName || 'your @username'}</strong> to a new Vault with <strong>0 gas</strong>.
                         </div>
 
@@ -20882,24 +23289,24 @@ export default function TransactStudio({
                             gap: 8,
                             fontSize: 11,
                             fontFamily: 'monospace',
-                            color: 'rgba(255, 247, 237, 0.72)',
+                            color: 'var(--hig-label-secondary)',
                           }}
                         >
                           <span
                             style={{
-                              background: 'rgba(0, 0, 0, 0.28)',
-                              border: '1px solid rgba(255, 255, 255, 0.1)',
+                              background: 'var(--hig-surface-secondary)',
+                              border: '1px solid var(--hig-separator)',
                               borderRadius: 999,
                               padding: '4px 10px',
                             }}
                           >
-                            Domain: <strong style={{ color: '#fed7aa' }}>{currentWebAuthnHost}</strong>
+                            Domain: <strong style={{ color: 'var(--hig-orange)' }}>{currentWebAuthnHost}</strong>
                           </span>
                           {storedPasskeyHost && (
                             <span
                               style={{
-                                background: 'rgba(0, 0, 0, 0.28)',
-                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
                                 borderRadius: 999,
                                 padding: '4px 10px',
                               }}
@@ -20910,14 +23317,14 @@ export default function TransactStudio({
                           {(passkeyRebindStatus?.oldVaultId || authSession.iwalletIdentityId) && (
                             <span
                               style={{
-                                background: 'rgba(0, 0, 0, 0.28)',
-                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
                                 borderRadius: 999,
                                 padding: '4px 10px',
                               }}
                             >
                               Active Vault:{' '}
-                              <strong style={{ color: '#a7f3d0' }}>
+                              <strong style={{ color: 'var(--hig-green)' }}>
                                 {shortAddr(passkeyRebindStatus?.oldVaultId || authSession.iwalletIdentityId || '')}
                               </strong>
                             </span>
@@ -20935,7 +23342,7 @@ export default function TransactStudio({
                               borderRadius: 12,
                               padding: '10px 12px',
                               fontSize: 11.5,
-                              color: '#fde68a',
+                              color: 'var(--hig-orange)',
                               lineHeight: 1.5,
                             }}
                           >
@@ -20959,11 +23366,11 @@ export default function TransactStudio({
                                 disabled={zkSweepBusy || passkeyRebindBusy}
                                 style={{
                                   flex: '1 1 230px',
-                                  background: 'rgba(0, 0, 0, 0.35)',
+                                  background: 'var(--hig-surface-secondary)',
                                   border: '1px solid rgba(251, 191, 36, 0.45)',
                                   borderRadius: 9,
                                   padding: '7px 10px',
-                                  color: '#fff7ed',
+                                  color: 'var(--hig-label)',
                                   fontSize: 11.5,
                                   outline: 'none',
                                 }}
@@ -20977,8 +23384,8 @@ export default function TransactStudio({
                                     zkSweepBusy || !zkSweepDestination.trim()
                                       ? 'rgba(255, 255, 255, 0.08)'
                                       : 'rgba(16, 185, 129, 0.25)',
-                                  border: '1px solid rgba(52, 211, 153, 0.55)',
-                                  color: '#6ee7b7',
+                                  border: '1px solid var(--hig-green-border)',
+                                  color: 'var(--hig-green)',
                                   borderRadius: 9,
                                   padding: '7px 12px',
                                   fontSize: 11.5,
@@ -21022,7 +23429,7 @@ export default function TransactStudio({
                               </button>
                             </div>
                             {zkSweepStage && (
-                              <div style={{ fontSize: 11, color: '#a7f3d0' }}>{zkSweepStage}</div>
+                              <div style={{ fontSize: 11, color: 'var(--hig-green)' }}>{zkSweepStage}</div>
                             )}
                             <label
                               style={{
@@ -21030,7 +23437,7 @@ export default function TransactStudio({
                                 alignItems: 'flex-start',
                                 gap: 8,
                                 cursor: 'pointer',
-                                color: '#fff7ed',
+                                color: 'var(--hig-label)',
                                 fontSize: 11.5,
                               }}
                             >
@@ -21061,8 +23468,8 @@ export default function TransactStudio({
                                 (Boolean(passkeyRebindStatus?.oldVaultHasFunds) && !acknowledgeOldVaultBalance)
                                   ? 'rgba(255, 255, 255, 0.08)'
                                   : 'linear-gradient(135deg, #fb3401 0%, #c82500 100%)',
-                              border: '1px solid rgba(251, 52, 1, 0.55)',
-                              color: '#fff7ed',
+                              border: '1px solid var(--hig-tint-border)',
+                              color: 'var(--hig-label)',
                               borderRadius: 11,
                               padding: '9px 14px',
                               fontSize: 12.5,
@@ -21088,9 +23495,9 @@ export default function TransactStudio({
                             disabled={passkeyRebindLoadingStatus || passkeyRebindBusy}
                             onClick={() => void refreshPasskeyRebindStatus()}
                             style={{
-                              background: 'rgba(255, 255, 255, 0.06)',
-                              border: '1px solid rgba(255, 255, 255, 0.16)',
-                              color: '#e2e8f0',
+                              background: 'var(--hig-surface-secondary)',
+                              border: '1px solid var(--hig-separator)',
+                              color: 'var(--hig-label)',
                               borderRadius: 9,
                               padding: '7px 11px',
                               fontSize: 11.5,
@@ -21103,15 +23510,15 @@ export default function TransactStudio({
                         </div>
 
                         {passkeyRebindStage && (
-                          <div style={{ fontSize: 11.5, color: '#fed7aa' }}>{passkeyRebindStage}</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--hig-orange)' }}>{passkeyRebindStage}</div>
                         )}
                         {passkeyRebindError && (
-                          <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+                          <div style={{ fontSize: 11.5, color: 'var(--hig-red)', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
                             {passkeyRebindError}
                           </div>
                         )}
                         {passkeyRebindSuccess && (
-                          <div style={{ fontSize: 11.5, color: '#6ee7b7', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+                          <div style={{ fontSize: 11.5, color: 'var(--hig-green)', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
                             {passkeyRebindSuccess}
                             {zkSweepTxUrl && (
                               <>
@@ -21120,7 +23527,7 @@ export default function TransactStudio({
                                   href={zkSweepTxUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 600 }}
+                                  style={{ color: 'var(--hig-tint)', textDecoration: 'underline', fontWeight: 600 }}
                                 >
                                   View on Suiscan ↗
                                 </a>
@@ -21134,11 +23541,11 @@ export default function TransactStudio({
                       <div
                         style={{
                           background: stellarVault.onChainPasskeyEnabled
-                            ? 'rgba(16, 185, 129, 0.08)'
-                            : 'rgba(14, 14, 14, 0.88)',
+                            ? 'var(--hig-green-soft)'
+                            : 'var(--hig-surface)',
                           border: stellarVault.onChainPasskeyEnabled
-                            ? '1px solid rgba(52, 211, 153, 0.36)'
-                            : '1px solid rgba(255, 255, 255, 0.14)',
+                            ? '1px solid var(--hig-green-border)'
+                            : '1px solid var(--hig-separator)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 24,
                           display: 'flex',
@@ -21156,7 +23563,7 @@ export default function TransactStudio({
                             flexWrap: 'wrap',
                           }}
                         >
-                          <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                          <span style={{ color: 'var(--hig-label)', fontWeight: 700, fontSize: 15 }}>
                             Stellar On-Chain Passkey Guardrail (CAP-0051)
                           </span>
                           <span
@@ -21177,7 +23584,7 @@ export default function TransactStudio({
                           </span>
                         </div>
 
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.76)', lineHeight: 1.55 }}>
+                        <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.55 }}>
                           Enforce Stellar Vault spending limits (<code>update_vault_policy</code>,{' '}
                           <code>set_token_policy</code>, pause, and <code>owner_withdraw</code>) directly inside Soroban using your hardware WebAuthn P-256 Passkey (<code>secp256r1_verify</code>). Includes a scoped backup Recovery key so changing domains adds a new Passkey to the <strong>same Stellar Vault</strong> with <strong>zero balance loss</strong>.
                         </div>
@@ -21190,33 +23597,33 @@ export default function TransactStudio({
                               gap: 8,
                               fontSize: 11,
                               fontFamily: 'monospace',
-                              color: 'rgba(255, 247, 237, 0.72)',
+                              color: 'var(--hig-label-secondary)',
                             }}
                           >
                             <span
                               style={{
-                                background: 'rgba(0, 0, 0, 0.28)',
-                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
                                 borderRadius: 999,
                                 padding: '4px 10px',
                               }}
                             >
                               Passkey Account:{' '}
-                              <strong style={{ color: '#a7f3d0' }}>
+                              <strong style={{ color: 'var(--hig-green)' }}>
                                 {shortAddr(stellarVault.passkeyAccountId)}
                               </strong>
                             </span>
                             {stellarVault.vaultContractId && (
                               <span
                                 style={{
-                                  background: 'rgba(0, 0, 0, 0.28)',
-                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 999,
                                   padding: '4px 10px',
                                 }}
                               >
                                 Stellar Vault:{' '}
-                                <strong style={{ color: '#fed7aa' }}>
+                                <strong style={{ color: 'var(--hig-orange)' }}>
                                   {shortAddr(stellarVault.vaultContractId)}
                                 </strong>
                               </span>
@@ -21224,14 +23631,14 @@ export default function TransactStudio({
                             {stellarVault.passkeyRpId && (
                               <span
                                 style={{
-                                  background: 'rgba(0, 0, 0, 0.28)',
-                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
                                   borderRadius: 999,
                                   padding: '4px 10px',
                                 }}
                               >
                                 Bound Domain:{' '}
-                                <strong style={{ color: '#a7f3d0' }}>{stellarVault.passkeyRpId}</strong>
+                                <strong style={{ color: 'var(--hig-green)' }}>{stellarVault.passkeyRpId}</strong>
                               </span>
                             )}
                           </div>
@@ -21253,7 +23660,7 @@ export default function TransactStudio({
                                   ? 'rgba(255, 255, 255, 0.08)'
                                   : 'linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%)',
                                 border: '1px solid rgba(56, 189, 248, 0.55)',
-                                color: '#fff7ed',
+                                color: 'var(--hig-label)',
                                 borderRadius: 11,
                                 padding: '9px 14px',
                                 fontSize: 12.5,
@@ -21276,9 +23683,9 @@ export default function TransactStudio({
                                 )
                               }
                               style={{
-                                background: 'rgba(255, 255, 255, 0.08)',
-                                border: '1px solid rgba(52, 211, 153, 0.48)',
-                                color: '#6ee7b7',
+                                background: 'var(--hig-fill-tertiary)',
+                                border: '1px solid var(--hig-green-border)',
+                                color: 'var(--hig-green)',
                                 borderRadius: 11,
                                 padding: '8px 13px',
                                 fontSize: 12,
@@ -21294,12 +23701,12 @@ export default function TransactStudio({
                         </div>
 
                         {stellarVault.error && (
-                          <div style={{ fontSize: 11.5, color: '#fda4af', overflowWrap: 'anywhere' }}>
+                          <div style={{ fontSize: 11.5, color: 'var(--hig-red)', overflowWrap: 'anywhere' }}>
                             {stellarVault.error}
                           </div>
                         )}
                         {stellarVault.success && (
-                          <div style={{ fontSize: 11.5, color: '#6ee7b7', overflowWrap: 'anywhere' }}>
+                          <div style={{ fontSize: 11.5, color: 'var(--hig-green)', overflowWrap: 'anywhere' }}>
                             {stellarVault.success}
                             {stellarVault.lastTxUrl && (
                               <>
@@ -21324,11 +23731,11 @@ export default function TransactStudio({
                           background:
                             isLegacySeal || !hasLocalKey
                               ? 'rgba(245, 158, 11, 0.09)'
-                              : 'rgba(16, 185, 129, 0.08)',
+                              : 'var(--hig-green-soft)',
                           border:
                             isLegacySeal || !hasLocalKey
                               ? '1px solid rgba(251, 191, 36, 0.38)'
-                              : '1px solid rgba(52, 211, 153, 0.34)',
+                              : '1px solid var(--hig-green-border)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 24,
                           display: 'flex',
@@ -21338,7 +23745,7 @@ export default function TransactStudio({
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                          <span style={{ color: 'var(--hig-label)', fontWeight: 700, fontSize: 15 }}>
                             Device-Only ZK Key Custody
                           </span>
                           <span
@@ -21365,7 +23772,7 @@ export default function TransactStudio({
                           </span>
                         </div>
 
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.74)', lineHeight: 1.5 }}>
+                        <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                           {isLegacySeal ? (
                             <>
                               This vault currently uses legacy <strong>Mysten Seal</strong> server-assisted decryption. Switch to <strong>Device-Only AES-256-GCM</strong> to wipe the Seal ciphertext from the server so zero-knowledge secrets live strictly on your devices.
@@ -21391,15 +23798,15 @@ export default function TransactStudio({
                               alignSelf: 'flex-start',
                               fontSize: 11,
                               fontFamily: 'monospace',
-                              color: 'rgba(255, 247, 237, 0.68)',
-                              background: 'rgba(0, 0, 0, 0.28)',
-                              border: '1px solid rgba(255, 255, 255, 0.1)',
+                              color: 'var(--hig-label-secondary)',
+                              background: 'var(--hig-surface-secondary)',
+                              border: '1px solid var(--hig-separator)',
                               borderRadius: 999,
                               padding: '4px 10px',
                             }}
                           >
                             <span>Identity Commitment:</span>
-                            <strong style={{ color: '#a7f3d0' }}>{shortAddr(activeIdentityHash)}</strong>
+                            <strong style={{ color: 'var(--hig-green)' }}>{shortAddr(activeIdentityHash)}</strong>
                           </div>
                         )}
 
@@ -21409,12 +23816,12 @@ export default function TransactStudio({
                               display: 'flex',
                               flexDirection: 'column',
                               gap: 7,
-                              background: 'rgba(0, 0, 0, 0.26)',
-                              border: '1px solid rgba(255, 255, 255, 0.1)',
+                              background: 'var(--hig-surface-secondary)',
+                              border: '1px solid var(--hig-separator)',
                               borderRadius: 12,
                               padding: '10px 12px',
                               fontSize: 11.5,
-                              color: 'rgba(255, 247, 237, 0.74)',
+                              color: 'var(--hig-label-secondary)',
                             }}
                           >
                             <div
@@ -21426,16 +23833,16 @@ export default function TransactStudio({
                                 flexWrap: 'wrap',
                               }}
                             >
-                              <span style={{ fontWeight: 700, color: '#fed7aa' }}>
+                              <span style={{ fontWeight: 700, color: 'var(--hig-orange)' }}>
                                 Local Key Storage Status
                               </span>
                               <button
                                 type="button"
                                 onClick={() => void refreshLocalZkVaultStatus()}
                                 style={{
-                                  background: 'rgba(255, 255, 255, 0.06)',
-                                  border: '1px solid rgba(255, 255, 255, 0.16)',
-                                  color: '#e2e8f0',
+                                  background: 'var(--hig-surface-secondary)',
+                                  border: '1px solid var(--hig-separator)',
+                                  color: 'var(--hig-label)',
                                   borderRadius: 8,
                                   padding: '3px 9px',
                                   fontSize: 11,
@@ -21489,8 +23896,8 @@ export default function TransactStudio({
                                     alignSelf: isMobile ? 'stretch' : 'flex-start',
                                     marginTop: 2,
                                     background: 'rgba(16, 185, 129, 0.2)',
-                                    border: '1px solid rgba(52, 211, 153, 0.48)',
-                                    color: '#6ee7b7',
+                                    border: '1px solid var(--hig-green-border)',
+                                    color: 'var(--hig-green)',
                                     borderRadius: 9,
                                     padding: '7px 12px',
                                     fontSize: 11.5,
@@ -21508,7 +23915,7 @@ export default function TransactStudio({
                               <div
                                 style={{
                                   fontSize: 11.5,
-                                  color: machineSyncMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                                  color: machineSyncMsg.startsWith('✓') ? 'var(--hig-green)' : 'var(--hig-red)',
                                   overflowWrap: 'anywhere',
                                 }}
                               >
@@ -21526,13 +23933,13 @@ export default function TransactStudio({
                               alignItems: 'center',
                               justifyContent: 'space-between',
                               gap: 10,
-                              background: 'rgba(16, 185, 129, 0.14)',
-                              border: '1px solid rgba(52, 211, 153, 0.48)',
+                              background: 'var(--hig-green-soft)',
+                              border: '1px solid var(--hig-green-border)',
                               borderRadius: 12,
                               padding: '10px 12px',
                             }}
                           >
-                            <span style={{ fontSize: 12, color: '#a7f3d0', fontWeight: 600 }}>
+                            <span style={{ fontSize: 12, color: 'var(--hig-green)', fontWeight: 600 }}>
                               ✓ ZK key ready — {pendingZkIntents.length} pending action
                               {pendingZkIntents.length > 1 ? 's' : ''} waiting in Studio.
                             </span>
@@ -21541,8 +23948,8 @@ export default function TransactStudio({
                               onClick={() => navigateView('hub')}
                               style={{
                                 background: 'rgba(16, 185, 129, 0.28)',
-                                border: '1px solid rgba(52, 211, 153, 0.55)',
-                                color: '#6ee7b7',
+                                border: '1px solid var(--hig-green-border)',
+                                color: 'var(--hig-green)',
                                 borderRadius: 10,
                                 padding: '8px 13px',
                                 fontSize: 12,
@@ -21562,8 +23969,8 @@ export default function TransactStudio({
                               display: 'flex',
                               flexDirection: 'column',
                               gap: 8,
-                              background: 'rgba(0, 0, 0, 0.26)',
-                              border: '1px solid rgba(251, 52, 1, 0.36)',
+                              background: 'var(--hig-surface-secondary)',
+                              border: '1px solid var(--hig-tint-border)',
                               borderRadius: 12,
                               padding: '10px 12px',
                             }}
@@ -21573,9 +23980,9 @@ export default function TransactStudio({
                               disabled={migratingToAes}
                               onClick={() => void handleMigrateVaultToAes()}
                               style={{
-                                background: '#1c0600',
-                                border: '1px solid rgba(251, 52, 1, 0.45)',
-                                color: '#ffefe9',
+                                background: 'var(--hig-tint-soft)',
+                                border: '1px solid var(--hig-tint-border)',
+                                color: 'var(--hig-label)',
                                 borderRadius: 11,
                                 padding: '10px 14px',
                                 fontSize: 12.5,
@@ -21587,14 +23994,14 @@ export default function TransactStudio({
                                 ? 'Migrating to Device-Only Custody…'
                                 : '🔐 Switch to Device-Only AES-256-GCM'}
                             </button>
-                            <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.65)' }}>
+                            <div style={{ fontSize: 11, color: 'var(--hig-label-secondary)' }}>
                               After switching, export your <code>.iwallet-key.json</code> secret below to copy it to other devices.
                             </div>
                             {migrateAesError && (
-                              <div style={{ fontSize: 11.5, color: '#fda4af' }}>{migrateAesError}</div>
+                              <div style={{ fontSize: 11.5, color: 'var(--hig-red)' }}>{migrateAesError}</div>
                             )}
                             {migrateAesSuccess && (
-                              <div style={{ fontSize: 11.5, color: '#6ee7b7' }}>{migrateAesSuccess}</div>
+                              <div style={{ fontSize: 11.5, color: 'var(--hig-green)' }}>{migrateAesSuccess}</div>
                             )}
                           </div>
                         )}
@@ -21617,8 +24024,8 @@ export default function TransactStudio({
                       {/* Sign-In Methods & Account Actions */}
                     <div
                       style={{
-                        background: 'rgba(14, 14, 14, 0.88)',
-                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        background: 'var(--hig-surface)',
+                        border: '1px solid var(--hig-separator)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
                         display: 'flex',
@@ -21626,7 +24033,7 @@ export default function TransactStudio({
                         gap: 14,
                       }}
                     >
-                      <div style={{ fontSize: 15, fontWeight: 700, color: '#fff7ed' }}>
+                      <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                         Sign-In Methods
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -21638,11 +24045,11 @@ export default function TransactStudio({
                             gap: 8,
                             padding: '10px 14px',
                             borderRadius: 12,
-                            background: 'rgba(16, 185, 129, 0.08)',
-                            border: '1px solid rgba(52, 211, 153, 0.28)',
+                            background: 'var(--hig-green-soft)',
+                            border: '1px solid var(--hig-green-border)',
                           }}
                         >
-                          <span style={{ fontSize: 12.5, fontWeight: 600, color: '#fff7ed' }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--hig-label)' }}>
                             Google ({authSession.gmail})
                           </span>
                           <span
@@ -21652,38 +24059,10 @@ export default function TransactStudio({
                               padding: '2px 9px',
                               borderRadius: 999,
                               background: 'rgba(16, 185, 129, 0.2)',
-                              color: '#6ee7b7',
+                              color: 'var(--hig-green)',
                             }}
                           >
                             Connected
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 8,
-                            padding: '10px 14px',
-                            borderRadius: 12,
-                            background: 'rgba(255, 255, 255, 0.03)',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                          }}
-                        >
-                          <span style={{ fontSize: 12.5, color: 'rgba(255, 247, 237, 0.52)' }}>
-                            Apple
-                          </span>
-                          <span
-                            style={{
-                              fontSize: 10.5,
-                              fontWeight: 700,
-                              padding: '2px 9px',
-                              borderRadius: 999,
-                              background: 'rgba(255, 255, 255, 0.08)',
-                              color: 'rgba(254, 215, 170, 0.72)',
-                            }}
-                          >
-                            Soon
                           </span>
                         </div>
                       </div>
@@ -21697,7 +24076,7 @@ export default function TransactStudio({
                             alignItems: 'center',
                             gap: 10,
                             paddingTop: 10,
-                            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderTop: '1px solid var(--hig-separator)',
                           }}
                         >
                           <button
@@ -21706,7 +24085,7 @@ export default function TransactStudio({
                             style={{
                               background: 'rgba(244, 63, 94, 0.08)',
                               border: '1px solid rgba(244, 63, 94, 0.28)',
-                              color: '#fda4af',
+                              color: 'var(--hig-red)',
                               borderRadius: 9,
                               padding: '7px 13px',
                               fontSize: 12,
@@ -21726,6 +24105,73 @@ export default function TransactStudio({
             </div>
               );
             })()}
+          </div>
+        </main>
+      ) : isTransactionsView ? (
+        <main
+          className="iwallet-settings-scroll"
+          style={{
+            position: 'relative',
+            zIndex: 12,
+            flex: 1,
+            width: '100%',
+            maxWidth: '100%',
+            minHeight: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            WebkitOverflowScrolling: 'touch',
+            overscrollBehavior: 'contain',
+            touchAction: 'pan-y',
+            boxSizing: 'border-box',
+            padding: isMobile
+              ? '14px 16px calc(44px + env(safe-area-inset-bottom, 0px))'
+              : '24px 32px 64px',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 600,
+              margin: '0 auto',
+              minWidth: 0,
+            }}
+          >
+            <HistoryRowsPanel
+              pageMode={true}
+              panel={historyPanelData}
+              loading={historyLoading}
+              loadingMore={historyLoadingMore}
+              error={historyError}
+              selectedDigest={selectedHistoryDigest}
+              categoryFilter={historyCategoryFilter}
+              searchQuery={historySearchQuery}
+              aiState={aiState}
+              isLiveActive={isLiveActive}
+              isLiveMuted={isLiveMuted}
+              liveTranscript={liveTranscript}
+              voiceStatus={voiceStatus}
+              latestAgentMessage={
+                [...messages].reverse().find((m) => m.role === 'agent')?.text || ''
+              }
+              onSelectRowSilent={(digest) => setSelectedHistoryDigest(digest)}
+              onCategoryChange={(cat) => setHistoryCategoryFilter(cat)}
+              onSearchChange={(q) => setHistorySearchQuery(q)}
+              onRefresh={() => void loadHistorySilent(historyTargetQuery)}
+              onLoadMore={() => void loadMoreHistorySilent()}
+              onLookupTargetUser={(target) => void loadHistorySilent(target)}
+              onResetToSelf={() => void loadHistorySilent('')}
+              onStartVoice={() => void startLiveSession()}
+              onToggleLiveMute={toggleLiveMute}
+              onStopLive={stopLiveSession}
+              onReadRowAloud={(spoken) => {
+                if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  window.speechSynthesis.cancel();
+                  const u = new SpeechSynthesisUtterance(spoken);
+                  window.speechSynthesis.speak(u);
+                }
+              }}
+              onClose={handleCloseHistoryPanel}
+            />
           </div>
         </main>
       ) : (
@@ -21790,7 +24236,7 @@ export default function TransactStudio({
                     width: 54,
                     height: 54,
                     borderRadius: 16,
-                    background: studioTheme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(251, 52, 1, 0.09)',
+                    background: studioTheme.isDark ? 'rgba(255,255,255,0.08)' : 'var(--hig-tint-soft)',
                     border: `1px solid ${studioTheme.tgGlassBorder}`,
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -21815,11 +24261,13 @@ export default function TransactStudio({
                     style={{
                       margin: 0,
                       fontSize: 13.5,
-                      lineHeight: 1.45,
+                      lineHeight: 1.48,
                       color: studioTheme.textSecondary,
+                      maxWidth: 380,
                     }}
                   >
-                    Send SUI or SOL, swap tokens, audit mints, or talk live — all from one place.
+                    Move ₦ Naira, Sui &amp; Stellar hands-free — track debts, schedule payouts, or
+                    research markets before you trade.
                   </p>
                 </div>
 
@@ -21835,9 +24283,15 @@ export default function TransactStudio({
                   }}
                 >
                   {[
-                    { label: 'Check balance', prompt: 'Check my live wallet balance' },
-                    { label: 'Swap SUI → USDC', prompt: 'Swap 1 SUI to USDC' },
-                    { label: 'Audit JUP', prompt: 'Run a full Solana token due diligence on JUP' },
+                    { label: 'Check balances', prompt: 'Check my live Sui and Stellar vault balances' },
+                    {
+                      label: 'Research SUI & XLM',
+                      prompt: 'Research live price, trend, and risks for SUI and XLM',
+                    },
+                    {
+                      label: 'Schedule a payout',
+                      prompt: 'Help me set up a recurring payout or reminder list when funds arrive',
+                    },
                     { label: 'Recent activity', prompt: 'Show my recent transactions' },
                   ].map((chip) => (
                     <button
@@ -21910,7 +24364,14 @@ export default function TransactStudio({
               />
             </div>
           </>
-        ) : (
+        ) : (() => {
+          // Device-execution states (`awaiting_device`) render their live progress bubble & cards
+          // directly inside the conversation stream — never duplicate them as a floating pill on top
+          // of the composer where they would block the transaction state behind them.
+          const visibleLiveTasks = activeLiveTasks
+            .filter((t) => !t.parentTaskId && t.status !== 'awaiting_device')
+            .slice(-2);
+          return (
           <>
             <div
               className="luma-center-scroll"
@@ -21962,6 +24423,7 @@ export default function TransactStudio({
                     pendingNearIntentsSwap ||
                     pendingZkIntents.length > 0
                 )}
+                hasActiveBottomPill={visibleLiveTasks.length > 0}
                 searchQuery={chatSearchOpen ? chatSearchQuery : ''}
                 matchedTurnKeys={chatSearchOpen ? matchedChatTurnKeys : undefined}
                 activeJumpTurnKey={chatSearchJumpTurnKey}
@@ -21992,22 +24454,22 @@ export default function TransactStudio({
                 zIndex: 40,
               }}
             >
-              {activeLiveTasks.length > 0 && (
+              {visibleLiveTasks.length > 0 && (
                 <div
                   style={{
                     display: 'flex',
-                    flexWrap: 'wrap',
+                    flexWrap: 'nowrap',
                     gap: 6,
                     marginBottom: 8,
                     justifyContent: 'center',
+                    maxWidth: '100%',
+                    overflow: 'hidden',
                   }}
                 >
-                  {activeLiveTasks
-                    .filter((t) => !t.parentTaskId)
-                    .slice(-3)
-                    .map((task) => (
+                  {visibleLiveTasks.map((task) => (
                       <div
                         key={task.taskId}
+                        title={task.narrationText || task.progressLabel || task.status}
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -22018,10 +24480,23 @@ export default function TransactStudio({
                           border: `1px solid ${studioTheme.dividerPillBorder}`,
                           color: studioTheme.textPrimary,
                           fontSize: 12,
+                          maxWidth: '100%',
+                          minWidth: 0,
+                          backdropFilter: 'blur(12px)',
+                          WebkitBackdropFilter: 'blur(12px)',
                         }}
                       >
-                        <span>{task.narrationText || task.progressLabel || task.status}</span>
-                        {task.cancellable && (
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            minWidth: 0,
+                          }}
+                        >
+                          {task.narrationText || task.progressLabel || task.status}
+                        </span>
+                        {task.cancellable ? (
                           <button
                             type="button"
                             onClick={() => cancelLiveTask(task.taskId)}
@@ -22033,9 +24508,29 @@ export default function TransactStudio({
                               cursor: 'pointer',
                               fontSize: 11,
                               padding: '2px 7px',
+                              flexShrink: 0,
                             }}
                           >
                             ✕ Cancel
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label="Dismiss status banner"
+                            onClick={() => dismissLiveTask(task.taskId)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              borderRadius: 999,
+                              color: studioTheme.textSecondary,
+                              cursor: 'pointer',
+                              fontSize: 12,
+                              lineHeight: 1,
+                              padding: '2px 4px',
+                              flexShrink: 0,
+                            }}
+                          >
+                            ✕
                           </button>
                         )}
                       </div>
@@ -22077,7 +24572,8 @@ export default function TransactStudio({
               />
             </div>
           </>
-        )}
+          );
+        })()}
       </main>
       )}
 
@@ -22091,7 +24587,7 @@ export default function TransactStudio({
             right: 32,
             width: 340,
             background: 'rgba(12, 16, 26, 0.92)',
-            border: '1px solid rgba(255,255,255,0.12)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 20,
             padding: 22,
             backdropFilter: 'blur(8px)',
@@ -22108,7 +24604,7 @@ export default function TransactStudio({
               ✕
             </button>
           </div>
-          <p style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5, marginBottom: 16 }}>
+          <p style={{ fontSize: 12, color: 'var(--hig-label-tertiary)', lineHeight: 1.5, marginBottom: 16 }}>
             Updates your on-chain <code>IIdentityV2</code> policy spending cap on Sui Testnet.
           </p>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -22120,9 +24616,9 @@ export default function TransactStudio({
               onChange={(e) => setMaxBudgetSui(e.target.value)}
               style={{
                 width: 80,
-                background: 'rgba(255,255,255,0.05)',
-                border: '1px solid rgba(255,255,255,0.12)',
-                color: '#fff',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-label)',
                 padding: '9px 12px',
                 borderRadius: 12,
                 fontSize: 13,
@@ -22158,7 +24654,7 @@ export default function TransactStudio({
             right: 32,
             width: 380,
             background: 'rgba(12, 16, 26, 0.94)',
-            border: '1px solid rgba(255,255,255,0.12)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 20,
             padding: 22,
             backdropFilter: 'blur(8px)',
@@ -22186,12 +24682,12 @@ export default function TransactStudio({
           {verifiedIdentityId && (
             <div
               style={{
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid rgba(255,255,255,0.08)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
                 borderRadius: 12,
                 padding: '10px 12px',
                 fontSize: 12,
-                color: '#94a3b8',
+                color: 'var(--hig-label-tertiary)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
@@ -22199,12 +24695,12 @@ export default function TransactStudio({
             >
                 <div
                   style={{
-                    background: 'rgba(16, 185, 129, 0.08)',
-                    border: '1px solid rgba(52, 211, 153, 0.28)',
+                    background: 'var(--hig-green-soft)',
+                    border: '1px solid var(--hig-green-border)',
                     borderRadius: 10,
                     padding: '8px 10px',
                     fontSize: 11,
-                    color: '#a7f3d0',
+                    color: 'var(--hig-green)',
                     lineHeight: 1.45,
                   }}
                 >
@@ -22228,7 +24724,7 @@ export default function TransactStudio({
                     flexDirection: 'column',
                     gap: 4,
                     paddingBottom: 8,
-                    borderBottom: '1px solid rgba(255,255,255,0.07)',
+                    borderBottom: '1px solid var(--hig-separator)',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -22249,7 +24745,7 @@ export default function TransactStudio({
                       style={{
                         background: 'rgba(110, 231, 183, 0.14)',
                         border: '1px solid rgba(110, 231, 183, 0.35)',
-                        color: '#6ee7b7',
+                        color: 'var(--hig-green)',
                         borderRadius: 6,
                         padding: '2px 8px',
                         fontSize: 10,
@@ -22267,7 +24763,7 @@ export default function TransactStudio({
                   </div>
                   <div
                     style={{
-                      color: '#6ee7b7',
+                      color: 'var(--hig-green)',
                       fontFamily: 'monospace',
                       fontSize: 12,
                       fontWeight: 600,
@@ -22278,6 +24774,70 @@ export default function TransactStudio({
                       serverStatus?.iwalletSuinsName ||
                       authSession?.iwalletSuinsName}
                   </div>
+                  {(() => {
+                    const rawSuins = String(
+                      agentPortfolio?.suinsName ||
+                        serverStatus?.iwalletSuinsName ||
+                        authSession?.iwalletSuinsName ||
+                        ''
+                    );
+                    const payHandle = rawSuins
+                      .replace(/\.iwallet\.sui$/i, '')
+                      .replace(/^@+/, '')
+                      .trim()
+                      .toLowerCase();
+                    if (!payHandle) return null;
+                    const payPath = `/pay/@${payHandle}`;
+                    const payUrl =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}${payPath}`
+                        : `https://iwallet.finance${payPath}`;
+                    return (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          marginTop: 4,
+                        }}
+                      >
+                        <a
+                          href={payPath}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            color: 'var(--hig-green)',
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            textDecoration: 'underline',
+                          }}
+                        >
+                          iwallet.finance{payPath} ↗
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(payUrl);
+                            setCopiedReceiptField(payUrl);
+                            setTimeout(() => setCopiedReceiptField(''), 1500);
+                          }}
+                          style={{
+                            background: 'var(--hig-green-soft)',
+                            border: '1px solid var(--hig-green-border)',
+                            color: 'var(--hig-green)',
+                            borderRadius: 6,
+                            padding: '2px 8px',
+                            fontSize: 10,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {copiedReceiptField === payUrl ? '✓ Copied Link' : 'Copy Pay Link'}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -22290,9 +24850,9 @@ export default function TransactStudio({
                     setTimeout(() => setCopiedReceiptField(''), 1500);
                   }}
                   style={{
-                    background: 'rgba(251, 52, 1, 0.14)',
-                    border: '1px solid rgba(251, 52, 1, 0.42)',
-                    color: '#ff8d69',
+                    background: 'var(--hig-tint-soft)',
+                    border: '1px solid var(--hig-tint-border)',
+                    color: 'var(--hig-tint)',
                     borderRadius: 6,
                     padding: '2px 8px',
                     fontSize: 10,
@@ -22305,7 +24865,7 @@ export default function TransactStudio({
               </div>
               <div
                 style={{
-                  color: '#e2e8f0',
+                  color: 'var(--hig-label)',
                   fontFamily: 'monospace',
                   fontSize: 11,
                   wordBreak: 'break-all',
@@ -22322,7 +24882,7 @@ export default function TransactStudio({
               onSubmit={handleProvisionNewBot}
               style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
             >
-              <p style={{ fontSize: 12, color: '#cbd5e1', margin: 0, lineHeight: 1.5 }}>
+              <p style={{ fontSize: 12, color: 'var(--hig-label-secondary)', margin: 0, lineHeight: 1.5 }}>
                 This connected wallet does not have its own unique iWallet (`IIdentityV2` ZK Vault)
                 yet. Ask the platform by voice/chat (e.g. <em>&ldquo;Create my iWallet&rdquo;</em>)
                 or click below to mint one isolated to your wallet address.
@@ -22336,11 +24896,11 @@ export default function TransactStudio({
                     : 'Optional custom iWallet name'
                 }
                 style={{
-                  background: 'rgba(255,255,255,0.05)',
-                  border: '1px solid rgba(255,255,255,0.1)',
+                  background: 'var(--hig-surface-secondary)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 12,
                   padding: '10px 12px',
-                  color: '#f8fafc',
+                  color: 'var(--hig-label)',
                   fontSize: 12,
                 }}
               />
@@ -22367,8 +24927,8 @@ export default function TransactStudio({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div
                 style={{
-                  background: 'rgba(251, 52, 1, 0.08)',
-                  border: '1px solid rgba(251, 52, 1, 0.28)',
+                  background: 'var(--hig-tint-soft)',
+                  border: '1px solid var(--hig-tint-border)',
                   borderRadius: 12,
                   padding: '10px 12px',
                   fontSize: 12,
@@ -22378,36 +24938,36 @@ export default function TransactStudio({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#94a3b8' }}>Vault Coins &amp; Activity:</span>
+                  <span style={{ color: 'var(--hig-label-tertiary)' }}>Vault Coins &amp; Activity:</span>
                   <a
                     href={`${getSuiExplorerBaseUrlClient()}/account/${agentPortfolio.identityId}`}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ color: '#ff8d69', fontFamily: 'monospace', textDecoration: 'none' }}
+                    style={{ color: 'var(--hig-tint)', fontFamily: 'monospace', textDecoration: 'none' }}
                   >
                     {shortAddr(agentPortfolio.identityId)} ↗
                   </a>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#94a3b8' }}>Vault Object (IIdentityV2):</span>
+                  <span style={{ color: 'var(--hig-label-tertiary)' }}>Vault Object (IIdentityV2):</span>
                   <a
                     href={`${getSuiExplorerBaseUrlClient()}/object/${agentPortfolio.identityId}`}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ color: '#ffb9a1', fontFamily: 'monospace', textDecoration: 'none' }}
+                    style={{ color: 'var(--hig-tint)', fontFamily: 'monospace', textDecoration: 'none' }}
                   >
                     Inspect Object ↗
                   </a>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#94a3b8' }}>Vault SUI Balance:</span>
-                  <span style={{ color: '#f8fafc', fontWeight: 600 }}>
+                  <span style={{ color: 'var(--hig-label-tertiary)' }}>Vault SUI Balance:</span>
+                  <span style={{ color: 'var(--hig-label)', fontWeight: 600 }}>
                     {(agentPortfolio.sui?.balanceSui ?? 0).toFixed(4)} SUI
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#94a3b8' }}>Vault USDC Balance:</span>
-                  <span style={{ color: '#f8fafc', fontWeight: 600 }}>
+                  <span style={{ color: 'var(--hig-label-tertiary)' }}>Vault USDC Balance:</span>
+                  <span style={{ color: 'var(--hig-label)', fontWeight: 600 }}>
                     {agentPortfolio.usdc?.formattedBalance ?? '0.00 USDC'}
                   </span>
                 </div>
@@ -22422,11 +24982,11 @@ export default function TransactStudio({
                   placeholder="Amount (SUI)"
                   style={{
                     width: 110,
-                    background: 'rgba(255,255,255,0.05)',
-                    border: '1px solid rgba(255,255,255,0.1)',
+                    background: 'var(--hig-surface-secondary)',
+                    border: '1px solid var(--hig-separator)',
                     borderRadius: 10,
                     padding: '9px 10px',
-                    color: '#f8fafc',
+                    color: 'var(--hig-label)',
                     fontSize: 12,
                   }}
                 />
@@ -22438,7 +24998,7 @@ export default function TransactStudio({
                     flex: 1,
                     background: 'rgba(110, 231, 183, 0.14)',
                     border: '1px solid rgba(110, 231, 183, 0.35)',
-                    color: '#6ee7b7',
+                    color: 'var(--hig-green)',
                     borderRadius: 10,
                     padding: '9px 12px',
                     fontWeight: 600,
@@ -22458,10 +25018,10 @@ export default function TransactStudio({
                   flexDirection: 'column',
                   gap: 8,
                   paddingTop: 10,
-                  borderTop: '1px solid rgba(255,255,255,0.08)',
+                  borderTop: '1px solid var(--hig-separator)',
                 }}
               >
-                <span style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1' }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--hig-label-secondary)' }}>
                   Send from iWallet
                 </span>
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -22469,11 +25029,11 @@ export default function TransactStudio({
                     value={transferAsset}
                     onChange={(e) => setTransferAsset(e.target.value)}
                     style={{
-                      background: 'rgba(255,255,255,0.05)',
-                      border: '1px solid rgba(255,255,255,0.1)',
+                      background: 'var(--hig-surface-secondary)',
+                      border: '1px solid var(--hig-separator)',
                       borderRadius: 10,
                       padding: '8px 10px',
-                      color: '#f8fafc',
+                      color: 'var(--hig-label)',
                       fontSize: 12,
                     }}
                   >
@@ -22492,11 +25052,11 @@ export default function TransactStudio({
                     placeholder="Amount (e.g. 0.05 or ALL)"
                     style={{
                       flex: 1,
-                      background: 'rgba(255,255,255,0.05)',
-                      border: '1px solid rgba(255,255,255,0.1)',
+                      background: 'var(--hig-surface-secondary)',
+                      border: '1px solid var(--hig-separator)',
                       borderRadius: 10,
                       padding: '8px 10px',
-                      color: '#f8fafc',
+                      color: 'var(--hig-label)',
                       fontSize: 12,
                     }}
                   />
@@ -22507,11 +25067,11 @@ export default function TransactStudio({
                   onChange={(e) => setTransferRecipient(e.target.value)}
                   placeholder={`Recipient 0x... (default: ${shortAddr(effectiveUserAddress || '')})`}
                   style={{
-                    background: 'rgba(255,255,255,0.05)',
-                    border: '1px solid rgba(255,255,255,0.1)',
+                    background: 'var(--hig-surface-secondary)',
+                    border: '1px solid var(--hig-separator)',
                     borderRadius: 10,
                     padding: '8px 10px',
-                    color: '#f8fafc',
+                    color: 'var(--hig-label)',
                     fontSize: 12,
                     fontFamily: 'monospace',
                   }}
@@ -22548,7 +25108,7 @@ export default function TransactStudio({
             right: 32,
             width: 360,
             background: 'rgba(12, 16, 26, 0.92)',
-            border: '1px solid rgba(255,255,255,0.12)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 20,
             padding: 22,
             backdropFilter: 'blur(8px)',
@@ -22576,9 +25136,9 @@ export default function TransactStudio({
             placeholder="Symbol (e.g. SUIAGENT)"
             required
             style={{
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              color: '#fff',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label)',
               padding: '10px 12px',
               borderRadius: 12,
               fontSize: 13,
@@ -22590,9 +25150,9 @@ export default function TransactStudio({
             placeholder="Token Name"
             required
             style={{
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              color: '#fff',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label)',
               padding: '10px 12px',
               borderRadius: 12,
               fontSize: 13,
@@ -22604,9 +25164,9 @@ export default function TransactStudio({
             placeholder="Description"
             required
             style={{
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              color: '#fff',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label)',
               padding: '10px 12px',
               borderRadius: 12,
               fontSize: 13,
@@ -22618,16 +25178,16 @@ export default function TransactStudio({
             placeholder="Logo URL"
             required
             style={{
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              color: '#fff',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label)',
               padding: '10px 12px',
               borderRadius: 12,
               fontSize: 13,
             }}
           />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>Initial Tunnel Seed (SUI)</span>
+            <span style={{ fontSize: 12, color: 'var(--hig-label-tertiary)' }}>Initial Tunnel Seed (SUI)</span>
             <input
               type="number"
               step="0.05"
@@ -22637,9 +25197,9 @@ export default function TransactStudio({
               required
               style={{
                 width: 96,
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.1)',
-                color: '#fff',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-label)',
                 padding: '8px 12px',
                 borderRadius: 12,
                 fontSize: 13,
@@ -22676,7 +25236,7 @@ export default function TransactStudio({
             width: 460,
             maxHeight: '82vh',
             background: 'rgba(14, 10, 9, 0.96)',
-            border: '1px solid rgba(251, 52, 1, 0.28)',
+            border: '1px solid var(--hig-tint-border)',
             borderRadius: 22,
             padding: 20,
             backdropFilter: 'blur(8px)',
@@ -22734,9 +25294,9 @@ export default function TransactStudio({
                       ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.26), rgba(179, 35, 0, 0.24))'
                       : 'rgba(255,255,255,0.03)',
                     border: isTabActive
-                      ? '1px solid rgba(251, 52, 1, 0.56)'
-                      : '1px solid rgba(255,255,255,0.08)',
-                    color: isTabActive ? '#fff1ec' : '#94a3b8',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
+                    color: isTabActive ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                     padding: '6px 10px',
                     borderRadius: 999,
                     fontSize: 11,
@@ -22795,11 +25355,11 @@ export default function TransactStudio({
                 }}
                 style={{
                   flex: 1,
-                  background: onlyMyAddress ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255,255,255,0.03)',
+                  background: onlyMyAddress ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
                   border: onlyMyAddress
-                    ? '1px solid rgba(251, 52, 1, 0.48)'
-                    : '1px solid rgba(255,255,255,0.08)',
-                  color: onlyMyAddress ? '#ff8d69' : '#94a3b8',
+                    ? '1px solid var(--hig-tint-border)'
+                    : '1px solid var(--hig-separator)',
+                  color: onlyMyAddress ? 'var(--hig-tint)' : 'var(--hig-label-secondary)',
                   padding: '5px 10px',
                   borderRadius: 999,
                   fontSize: 11,
@@ -22817,11 +25377,11 @@ export default function TransactStudio({
                 }}
                 style={{
                   flex: 1,
-                  background: !onlyMyAddress ? 'rgba(251, 52, 1, 0.16)' : 'rgba(255,255,255,0.03)',
+                  background: !onlyMyAddress ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
                   border: !onlyMyAddress
-                    ? '1px solid rgba(251, 52, 1, 0.45)'
-                    : '1px solid rgba(255,255,255,0.08)',
-                  color: !onlyMyAddress ? '#ff8d69' : '#94a3b8',
+                    ? '1px solid var(--hig-tint-border)'
+                    : '1px solid var(--hig-separator)',
+                  color: !onlyMyAddress ? 'var(--hig-tint)' : 'var(--hig-label-secondary)',
                   padding: '5px 10px',
                   borderRadius: 999,
                   fontSize: 11,
@@ -22839,12 +25399,12 @@ export default function TransactStudio({
               style={{
                 padding: '28px 16px',
                 textAlign: 'center',
-                background: 'rgba(255,255,255,0.02)',
+                background: 'var(--hig-surface-secondary)',
                 borderRadius: 16,
                 border: '1px dashed rgba(255,255,255,0.1)',
               }}
             >
-              <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 12 }}>
+              <p style={{ fontSize: 13, color: 'var(--hig-label-tertiary)', marginBottom: 12 }}>
                 {currentAccount?.address
                   ? `No meme coins launched by iWallet ${shortAddr(currentAccount.address)} yet.`
                   : 'Complete Passkey Onboarding to provision your iWallet and launch meme coins.'}
@@ -22883,9 +25443,9 @@ export default function TransactStudio({
                             ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.26))'
                             : 'rgba(255,255,255,0.04)',
                           border: isSel
-                            ? '1px solid rgba(251, 52, 1, 0.56)'
-                            : '1px solid rgba(255,255,255,0.08)',
-                          color: isSel ? '#fff1ec' : '#94a3b8',
+                            ? '1px solid var(--hig-tint-border)'
+                            : '1px solid var(--hig-separator)',
+                          color: isSel ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                           padding: '6px 12px',
                           borderRadius: 999,
                           fontSize: 11,
@@ -22907,8 +25467,8 @@ export default function TransactStudio({
               {/* Token Headline & Live Telemetry KPIs */}
               <div
                 style={{
-                  background: 'rgba(255,255,255,0.03)',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  background: 'var(--hig-surface-secondary)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 16,
                   padding: 14,
                   display: 'flex',
@@ -22918,9 +25478,9 @@ export default function TransactStudio({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--hig-label)' }}>
                       ${activeToken.token_symbol}{' '}
-                      <span style={{ fontSize: 12, fontWeight: 400, color: '#94a3b8' }}>
+                      <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--hig-label-tertiary)' }}>
                         {activeToken.token_name}
                       </span>
                     </div>
@@ -22939,7 +25499,7 @@ export default function TransactStudio({
                           href={`${getSuiExplorerBaseUrlClient()}/object/${activeToken.tunnel_object_id}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#ff8d69', textDecoration: 'underline' }}
+                          style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
                           title={activeToken.tunnel_object_id}
                         >
                           Tunnel: {shortAddr(activeToken.tunnel_object_id)} ↗
@@ -22950,7 +25510,7 @@ export default function TransactStudio({
                           href={`${getSuiExplorerBaseUrlClient()}/tx/${activeToken.publish_digest}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#ffb9a1', textDecoration: 'underline' }}
+                          style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
                           title={`Publish Tx: ${activeToken.publish_digest}`}
                         >
                           Publish Tx ↗
@@ -22972,7 +25532,7 @@ export default function TransactStudio({
                           href={`${getSuiExplorerBaseUrlClient()}/account/${serverStatus.agentAddress}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#cbd5e1', textDecoration: 'underline' }}
+                          style={{ color: 'var(--hig-label-secondary)', textDecoration: 'underline' }}
                           title={`Agent Wallet on Suiscan Testnet: ${serverStatus.agentAddress}`}
                         >
                           Agent: {shortAddr(serverStatus.agentAddress)} ↗
@@ -22983,7 +25543,7 @@ export default function TransactStudio({
                           href={`${getSuiExplorerBaseUrlClient()}/object/${currentAccount.address}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#ffddd1', textDecoration: 'underline' }}
+                          style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
                           title={`Your iWallet (IIdentityV2) on Suiscan Testnet: ${currentAccount.address}`}
                         >
                           iWallet: {shortAddr(currentAccount.address)} ↗
@@ -23001,12 +25561,12 @@ export default function TransactStudio({
                       background:
                         activeToken.status === 'ACTIVE_TUNNEL'
                           ? 'rgba(52, 211, 153, 0.14)'
-                          : 'rgba(251, 52, 1, 0.16)',
+                          : 'var(--hig-tint-soft)',
                       color: activeToken.status === 'ACTIVE_TUNNEL' ? '#34d399' : '#ff8d69',
                       border:
                         activeToken.status === 'ACTIVE_TUNNEL'
-                          ? '1px solid rgba(52, 211, 153, 0.3)'
-                          : '1px solid rgba(251, 52, 1, 0.4)',
+                          ? '1px solid var(--hig-green-border)'
+                          : '1px solid var(--hig-tint-border)',
                     }}
                   >
                     {activeToken.status}
@@ -23024,7 +25584,7 @@ export default function TransactStudio({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b' }}>Spot Price</div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--hig-label)', marginTop: 2 }}>
                       {activeToken.spotPriceSui.toExponential(3)} SUI
                     </div>
                   </div>
@@ -23037,7 +25597,7 @@ export default function TransactStudio({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b' }}>Curve Reserve</div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: '#ff8d69', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--hig-tint)', marginTop: 2 }}>
                       {activeToken.reserveSui.toFixed(3)} SUI
                     </div>
                   </div>
@@ -23050,7 +25610,7 @@ export default function TransactStudio({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b' }}>Implied MCap</div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: '#ffb9a1', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--hig-tint)', marginTop: 2 }}>
                       {activeToken.marketCapSui.toFixed(2)} SUI
                     </div>
                   </div>
@@ -23063,7 +25623,7 @@ export default function TransactStudio({
                       display: 'flex',
                       justifyContent: 'space-between',
                       fontSize: 11,
-                      color: '#94a3b8',
+                      color: 'var(--hig-label-tertiary)',
                       marginBottom: 5,
                     }}
                   >
@@ -23076,7 +25636,7 @@ export default function TransactStudio({
                     style={{
                       height: 7,
                       width: '100%',
-                      background: 'rgba(255,255,255,0.06)',
+                      background: 'var(--hig-surface-secondary)',
                       borderRadius: 999,
                       overflow: 'hidden',
                     }}
@@ -23109,12 +25669,12 @@ export default function TransactStudio({
                     style={{
                       flex: 1,
                       background:
-                        chartTab === tab.id ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255,255,255,0.03)',
+                        chartTab === tab.id ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
                       border:
                         chartTab === tab.id
-                          ? '1px solid rgba(251, 52, 1, 0.5)'
-                          : '1px solid rgba(255,255,255,0.07)',
-                      color: chartTab === tab.id ? '#fff1ec' : '#94a3b8',
+                          ? '1px solid var(--hig-tint-border)'
+                          : '1px solid var(--hig-separator)',
+                      color: chartTab === tab.id ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                       padding: '7px 8px',
                       borderRadius: 10,
                       fontSize: 11,
@@ -23131,7 +25691,7 @@ export default function TransactStudio({
               <div
                 style={{
                   background: '#05070e',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 16,
                   padding: 12,
                 }}
@@ -23147,7 +25707,7 @@ export default function TransactStudio({
                         alignItems: 'center',
                       }}
                     >
-                      <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                      <span style={{ fontSize: 11, color: 'var(--hig-label-tertiary)' }}>
                         Other AI Agents can discover & trade via MCP or REST:
                       </span>
                       <button
@@ -23159,9 +25719,9 @@ export default function TransactStudio({
                           setTimeout(() => setCopiedSpec(false), 1800);
                         }}
                         style={{
-                          background: 'rgba(251, 52, 1, 0.16)',
-                          border: '1px solid rgba(251, 52, 1, 0.42)',
-                          color: '#ff8d69',
+                          background: 'var(--hig-tint-soft)',
+                          border: '1px solid var(--hig-tint-border)',
+                          color: 'var(--hig-tint)',
                           padding: '3px 9px',
                           borderRadius: 8,
                           fontSize: 10,
@@ -23175,8 +25735,8 @@ export default function TransactStudio({
                     <pre
                       style={{
                         fontSize: 10,
-                        color: '#ffb9a1',
-                        background: 'rgba(255,255,255,0.02)',
+                        color: 'var(--hig-tint)',
+                        background: 'var(--hig-surface-secondary)',
                         padding: 10,
                         borderRadius: 10,
                         overflowX: 'auto',
@@ -23201,8 +25761,8 @@ export default function TransactStudio({
               {/* One-Click Autonomous Agent Trade Controls */}
               <div
                 style={{
-                  background: 'rgba(255,255,255,0.03)',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  background: 'var(--hig-surface-secondary)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 16,
                   padding: 12,
                   display: 'flex',
@@ -23217,7 +25777,7 @@ export default function TransactStudio({
                     alignItems: 'center',
                   }}
                 >
-                  <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 500 }}>
+                  <span style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', fontWeight: 500 }}>
                     Instant Tunnel Trade (SUI)
                   </span>
                   <div style={{ display: 'flex', gap: 5 }}>
@@ -23233,8 +25793,8 @@ export default function TransactStudio({
                               : 'rgba(255,255,255,0.05)',
                           border:
                             tradeAmountSui === preset
-                              ? '1px solid rgba(251, 52, 1, 0.5)'
-                              : '1px solid rgba(255,255,255,0.1)',
+                              ? '1px solid var(--hig-tint-border)'
+                              : '1px solid var(--hig-separator)',
                           color: tradeAmountSui === preset ? '#ff8d69' : '#cbd5e1',
                           padding: '3px 8px',
                           borderRadius: 6,
@@ -23258,7 +25818,7 @@ export default function TransactStudio({
                     style={{
                       width: 82,
                       background: 'rgba(5,6,10,0.8)',
-                      border: '1px solid rgba(255,255,255,0.12)',
+                      border: '1px solid var(--hig-separator)',
                       color: '#fff',
                       padding: '8px 10px',
                       borderRadius: 10,
@@ -23291,7 +25851,7 @@ export default function TransactStudio({
                     style={{
                       flex: 1,
                       background: 'rgba(244, 63, 94, 0.16)',
-                      color: '#fda4af',
+                      color: 'var(--hig-red)',
                       border: '1px solid rgba(244, 63, 94, 0.35)',
                       borderRadius: 10,
                       fontWeight: 600,
@@ -23313,9 +25873,9 @@ export default function TransactStudio({
                     onClick={() => handleDirectCurveTrade('BUY', activeToken)}
                     style={{
                       flex: 1,
-                      background: 'rgba(251, 52, 1, 0.14)',
-                      color: '#ff8d69',
-                      border: '1px solid rgba(251, 52, 1, 0.42)',
+                      background: 'var(--hig-tint-soft)',
+                      color: 'var(--hig-tint)',
+                      border: '1px solid var(--hig-tint-border)',
                       borderRadius: 10,
                       fontWeight: 600,
                       fontSize: 11,
@@ -23333,7 +25893,7 @@ export default function TransactStudio({
                     style={{
                       flex: 1,
                       background: 'rgba(179, 35, 0, 0.18)',
-                      color: '#ffb9a1',
+                      color: 'var(--hig-tint)',
                       border: '1px solid rgba(255, 92, 43, 0.36)',
                       borderRadius: 10,
                       fontWeight: 600,
@@ -23354,9 +25914,9 @@ export default function TransactStudio({
                     onClick={() => handleAgentCurveTrade('CLOSE', activeToken)}
                     style={{
                       flex: 1,
-                      background: 'rgba(255,255,255,0.04)',
-                      color: '#94a3b8',
-                      border: '1px solid rgba(255,255,255,0.1)',
+                      background: 'var(--hig-surface-secondary)',
+                      color: 'var(--hig-label-tertiary)',
+                      border: '1px solid var(--hig-separator)',
                       borderRadius: 10,
                       fontSize: 11,
                       padding: '7px 10px',
@@ -23377,7 +25937,7 @@ export default function TransactStudio({
                         ? '#d42b00'
                         : 'rgba(255,255,255,0.03)',
                       color: activeToken.isGraduated ? '#ffffff' : '#475569',
-                      border: '1px solid rgba(255,255,255,0.08)',
+                      border: '1px solid var(--hig-separator)',
                       borderRadius: 10,
                       fontSize: 11,
                       fontWeight: 600,
@@ -23396,7 +25956,7 @@ export default function TransactStudio({
                     style={{
                       marginTop: 4,
                       paddingTop: 8,
-                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      borderTop: '1px solid var(--hig-separator)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 6,
@@ -23407,7 +25967,7 @@ export default function TransactStudio({
                         display: 'flex',
                         justifyContent: 'space-between',
                         fontSize: 10,
-                        color: '#94a3b8',
+                        color: 'var(--hig-label-tertiary)',
                         fontWeight: 600,
                       }}
                     >
@@ -23450,14 +26010,14 @@ export default function TransactStudio({
                                 padding: '4px 8px',
                                 borderRadius: 6,
                                 background: isMyTx
-                                  ? 'rgba(251, 52, 1, 0.12)'
+                                  ? 'var(--hig-tint-soft)'
                                   : 'rgba(255, 255, 255, 0.02)',
                                 border: isMyTx
-                                  ? '1px solid rgba(251, 52, 1, 0.32)'
+                                  ? '1px solid var(--hig-tint-border)'
                                   : '1px solid rgba(255, 255, 255, 0.04)',
                               }}
                             >
-                              <span style={{ color: '#e2e8f0' }}>
+                              <span style={{ color: 'var(--hig-label)' }}>
                                 <strong
                                   style={{
                                     color:
@@ -23471,7 +26031,7 @@ export default function TransactStudio({
                                   {tr.side}
                                 </strong>{' '}
                                 {(Number(tr.sui_amount_mist) / 1_000_000_000).toFixed(3)} SUI •{' '}
-                                <span style={{ color: isMyTx ? '#ff8d69' : '#94a3b8' }}>
+                                <span style={{ color: isMyTx ? 'var(--hig-tint)' : 'var(--hig-label-secondary)' }}>
                                   {isMyTx ? '👛 You' : shortAddr(tr.trader)}
                                 </span>
                               </span>
@@ -23481,7 +26041,7 @@ export default function TransactStudio({
                                   target="_blank"
                                   rel="noreferrer"
                                   style={{
-                                    color: '#ffb9a1',
+                                    color: 'var(--hig-tint)',
                                     fontFamily: 'monospace',
                                     textDecoration: 'underline',
                                   }}
@@ -23514,7 +26074,7 @@ export default function TransactStudio({
             width: 420,
             maxHeight: '72vh',
             background: 'rgba(12, 16, 26, 0.94)',
-            border: '1px solid rgba(255,255,255,0.12)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 20,
             padding: 20,
             backdropFilter: 'blur(8px)',
@@ -23526,7 +26086,7 @@ export default function TransactStudio({
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: '#94a3b8' }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--hig-label-tertiary)' }}>
               MCP Execution Activity
             </span>
             <button
@@ -23547,8 +26107,8 @@ export default function TransactStudio({
                   padding: '10px 12px',
                   borderRadius: 12,
                   background:
-                    m.role === 'user' ? 'rgba(251, 52, 1, 0.12)' : 'rgba(255,255,255,0.03)',
-                  color: '#e2e8f0',
+                    m.role === 'user' ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
+                  color: 'var(--hig-label)',
                   whiteSpace: 'pre-wrap',
                 }}
               >
@@ -23561,8 +26121,8 @@ export default function TransactStudio({
                       marginTop: 8,
                       padding: 10,
                       borderRadius: 10,
-                      background: 'rgba(16, 185, 129, 0.08)',
-                      border: '1px solid rgba(52, 211, 153, 0.3)',
+                      background: 'var(--hig-green-soft)',
+                      border: '1px solid var(--hig-green-border)',
                       cursor: 'pointer',
                     }}
                     title="Click to view full receipt on main stage"
@@ -23571,7 +26131,7 @@ export default function TransactStudio({
                       🧾 {r.title}
                     </div>
                     {r.transactions.map((tx, ti) => (
-                      <div key={ti} style={{ fontSize: 10, color: '#ffb9a1', fontFamily: 'monospace', marginTop: 4 }}>
+                      <div key={ti} style={{ fontSize: 10, color: 'var(--hig-tint)', fontFamily: 'monospace', marginTop: 4 }}>
                         {tx.label}: {tx.digest}
                       </div>
                     ))}
@@ -23586,7 +26146,7 @@ export default function TransactStudio({
                         padding: 8,
                         borderRadius: 8,
                         background: '#05060a',
-                        color: '#94a3b8',
+                        color: 'var(--hig-label-tertiary)',
                         fontSize: 11,
                         overflowX: 'auto',
                       }}
@@ -23621,15 +26181,35 @@ export default function TransactStudio({
             suiDepositAddress={authSession.iwalletIdentityId || null}
             suiNetworkLabel={`Sui ${formatSuiNetworkLabel(chainNetworks.sui)}`}
             stellarDepositAddress={stellarVault.vaultContractId || null}
+            stellarOwnerAddress={
+              stellarVault.ownerAddress || stellarVault.deviceOwner?.ownerAddress || null
+            }
             stellarNetworkLabel={`Stellar ${formatStellarNetworkLabel(
               chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
             )}`}
             stellarComingSoon={portfolioSummary.stellarComingSoon}
-            solanaDepositAddress={
-              solanaVault.vaultData?.treasuryPda || solanaVault.ownerAddress || null
-            }
-            solanaClusterLabel={`Solana ${formatSolanaClusterLabel(chainNetworks.solana)}`}
-            solanaComingSoon={portfolioSummary.solanaComingSoon}
+            solanaDepositAddress={boundSolanaMainnetAddress}
+            solanaClusterLabel="Solana Mainnet"
+            solanaComingSoon={false}
+            payHandle={authSession.iwalletSuinsName || null}
+            evmDepositAddress={boundEvmAddress}
+            cardanoDepositAddress={boundCardanoAddress}
+            onOpenMultiChainBind={() => {
+              setOnboardingFlowOpen(false);
+              setVaultChainTab('evm');
+              openSettings('vault', true);
+            }}
+            onOpenSolanaBind={() => {
+              setOnboardingFlowOpen(false);
+              setVaultChainTab('solana');
+              openSettings('vault', true);
+            }}
+            onOpenCardanoBind={() => {
+              setOnboardingFlowOpen(false);
+              setVaultChainTab('cardano');
+              openSettings('vault', true);
+            }}
+            onQuickVaultSend={handleQuickOfframpVaultSend}
             initialMarketEmailsOptIn={marketUpdateEmailsOptIn}
             initialCashWaitlist={cashOnrampWaitlist}
             isMobile={isMobile}
@@ -23657,13 +26237,18 @@ export default function TransactStudio({
           suiTotalUsd={portfolioSummary.suiTotalUsd}
           stellarTotalUsd={portfolioSummary.stellarTotalUsd}
           solanaTotalUsd={portfolioSummary.solanaTotalUsd}
+          evmTotalUsd={portfolioSummary.evmTotalUsd}
+          cardanoTotalUsd={portfolioSummary.cardanoTotalUsd}
           suiNetworkLabel={formatSuiNetworkLabel(chainNetworks.sui)}
           stellarNetworkLabel={formatStellarNetworkLabel(
             chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
           )}
-          solanaClusterLabel={formatSolanaClusterLabel(chainNetworks.solana)}
+          solanaClusterLabel="Mainnet"
+          solanaBound={Boolean(boundSolanaMainnetAddress)}
+          evmBound={Boolean(boundEvmAddress)}
+          cardanoBound={Boolean(boundCardanoAddress)}
           stellarComingSoon={portfolioSummary.stellarComingSoon}
-          solanaComingSoon={portfolioSummary.solanaComingSoon}
+          solanaComingSoon={false}
           stellarTestingAssets={portfolioSummary.stellarTestingAssets}
           stellarTestingTotalUsd={portfolioSummary.stellarTestingTotalUsd}
           solanaTestingAssets={portfolioSummary.solanaTestingAssets}
@@ -23674,7 +26259,7 @@ export default function TransactStudio({
           onRefresh={() => {
             void refreshProfileVaultData(chainNetworks.sui);
             void stellarVault.refreshStellarVault();
-            void solanaVault.refreshSolVault();
+            refreshZeroDeployPortfolios();
           }}
           onOpenDeposit={() => {
             setOnboardingInitialStep('deposit');
@@ -23697,6 +26282,7 @@ export default function TransactStudio({
         <NearIntentsSwapModal
           open={nearIntentsModalOpen}
           passkeyPublicKey={authSession.passkeyPublicKey || null}
+          passkeyAddress={verifiedPasskeyOwner || authSession.passkeyAddress || null}
           stellarDeviceOwner={stellarVault.deviceOwner || null}
           solanaOwnerAddress={solanaVault.ownerAddress || null}
           isMobile={isMobile}
@@ -23753,13 +26339,13 @@ export default function TransactStudio({
                 alignItems: 'center',
                 gap: 10,
                 textAlign: 'center',
-                color: '#fff7ed',
+                color: 'var(--hig-label)',
               }}
             >
               <div style={{ fontSize: 15, fontWeight: 700 }}>
                 Syncing your iWallet account…
               </div>
-              <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.45 }}>
+              <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
                 Verifying your on-chain vault and reserved .{SUINS_PARENT_DOMAIN} handle on Sui.
               </div>
             </div>
@@ -23811,7 +26397,7 @@ export default function TransactStudio({
               display: 'flex',
               flexDirection: 'column',
               gap: 15,
-              color: '#fff7ed',
+              color: 'var(--hig-label)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
@@ -23824,7 +26410,7 @@ export default function TransactStudio({
                 <div
                   style={{
                     fontSize: 12.5,
-                    color: 'rgba(255, 247, 237, 0.72)',
+                    color: 'var(--hig-label-secondary)',
                     marginTop: 5,
                     lineHeight: 1.48,
                   }}
@@ -23849,8 +26435,8 @@ export default function TransactStudio({
                       gap: 6,
                       padding: '4px 10px',
                       borderRadius: 999,
-                      background: 'rgba(16, 185, 129, 0.14)',
-                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      background: 'var(--hig-green-soft)',
+                      border: '1px solid var(--hig-green-border)',
                       color: '#34d399',
                       fontSize: 11.5,
                       fontWeight: 600,
@@ -23871,7 +26457,7 @@ export default function TransactStudio({
                       flexDirection: 'column',
                       gap: 8,
                       fontSize: 11.5,
-                      color: '#fde68a',
+                      color: 'var(--hig-orange)',
                     }}
                   >
                     <div>
@@ -23894,11 +26480,11 @@ export default function TransactStudio({
                         disabled={zkSweepBusy}
                         style={{
                           flex: '1 1 180px',
-                          background: 'rgba(0, 0, 0, 0.35)',
+                          background: 'var(--hig-surface-secondary)',
                           border: '1px solid rgba(251, 191, 36, 0.45)',
                           borderRadius: 8,
                           padding: '6px 9px',
-                          color: '#fff7ed',
+                          color: 'var(--hig-label)',
                           fontSize: 11.5,
                           outline: 'none',
                         }}
@@ -23930,12 +26516,12 @@ export default function TransactStudio({
                         {zkSweepBusy ? 'Sweeping…' : '🔑 Sweep with Original Passkey (0 Gas)'}
                       </button>
                     </div>
-                    {zkSweepStage && <div style={{ color: '#a7f3d0', fontSize: 11 }}>{zkSweepStage}</div>}
+                    {zkSweepStage && <div style={{ color: 'var(--hig-green)', fontSize: 11 }}>{zkSweepStage}</div>}
                     {passkeyRebindError && (
-                      <div style={{ color: '#fda4af', fontSize: 11 }}>{passkeyRebindError}</div>
+                      <div style={{ color: 'var(--hig-red)', fontSize: 11 }}>{passkeyRebindError}</div>
                     )}
                     {passkeyRebindSuccess && (
-                      <div style={{ color: '#6ee7b7', fontSize: 11 }}>
+                      <div style={{ color: 'var(--hig-green)', fontSize: 11 }}>
                         {passkeyRebindSuccess}
                         {zkSweepTxUrl && (
                           <>
@@ -23944,7 +26530,7 @@ export default function TransactStudio({
                               href={zkSweepTxUrl}
                               target="_blank"
                               rel="noreferrer"
-                              style={{ color: '#ff8d69', textDecoration: 'underline' }}
+                              style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
                             >
                               Suiscan ↗
                             </a>
@@ -23963,9 +26549,9 @@ export default function TransactStudio({
                   type="button"
                   onClick={() => setEditingAgentVoiceModal(false)}
                   style={{
-                    background: 'rgba(255,255,255,0.08)',
-                    border: '1px solid rgba(255,255,255,0.18)',
-                    color: '#fff7ed',
+                    background: 'var(--hig-fill-tertiary)',
+                    border: '1px solid var(--hig-separator)',
+                    color: 'var(--hig-label)',
                     width: 28,
                     height: 28,
                     borderRadius: 999,
@@ -23983,7 +26569,7 @@ export default function TransactStudio({
                   style={{
                     background: 'rgba(244, 63, 94, 0.14)',
                     border: '1px solid rgba(244, 63, 94, 0.35)',
-                    color: '#fda4af',
+                    color: 'var(--hig-red)',
                     borderRadius: 999,
                     padding: '4px 10px',
                     cursor: 'pointer',
@@ -24003,7 +26589,7 @@ export default function TransactStudio({
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--hig-orange)' }}>
                     1. Assistant Name &amp; Username
                   </label>
                   {authSession.iwalletSuinsName && (
@@ -24016,7 +26602,7 @@ export default function TransactStudio({
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    background: 'rgba(255, 255, 255, 0.06)',
+                    background: 'var(--hig-surface-secondary)',
                     border: '1px solid rgba(255, 165, 90, 0.4)',
                     borderRadius: 12,
                     padding: '4px 12px 4px 14px',
@@ -24041,7 +26627,7 @@ export default function TransactStudio({
                       background: 'transparent',
                       border: 'none',
                       padding: '8px 0',
-                      color: '#fff7ed',
+                      color: 'var(--hig-label)',
                       fontSize: 13.5,
                       outline: 'none',
                     }}
@@ -24066,8 +26652,8 @@ export default function TransactStudio({
                         flexWrap: 'wrap',
                         justifyContent: 'space-between',
                         gap: 6,
-                        background: 'rgba(16, 185, 129, 0.08)',
-                        border: '1px solid rgba(52, 211, 153, 0.25)',
+                        background: 'var(--hig-green-soft)',
+                        border: '1px solid var(--hig-green-border)',
                         borderRadius: 10,
                         padding: '7px 10px',
                         fontSize: 11.5,
@@ -24084,7 +26670,7 @@ export default function TransactStudio({
                     {authSession.iwalletSuinsName &&
                       deriveUnifiedSuiNSLabel(agentCallNameInput) ===
                         deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName) && (
-                        <div style={{ fontSize: 11, color: '#a7f3d0', fontWeight: 600 }}>
+                        <div style={{ fontSize: 11, color: 'var(--hig-green)', fontWeight: 600 }}>
                           ✓ Keeping current username (@{deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)}).
                         </div>
                       )}
@@ -24095,20 +26681,20 @@ export default function TransactStudio({
                     )}
                     {nameAvailability.status === 'available' &&
                       nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
-                        <div style={{ fontSize: 11, color: '#6ee7b7', fontWeight: 600 }}>
+                        <div style={{ fontSize: 11, color: 'var(--hig-green)', fontWeight: 600 }}>
                           ✓ @{nameAvailability.checkedLabel} is available
                         </div>
                       )}
                     {nameAvailability.status === 'taken' &&
                       nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, color: '#fda4af', fontWeight: 600 }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--hig-red)', fontWeight: 600 }}>
                           <span>✕ {nameAvailability.reason}</span>
                           {nameAvailability.suinsExplorerUrl && (
                             <a
                               href={nameAvailability.suinsExplorerUrl}
                               target="_blank"
                               rel="noreferrer"
-                              style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 600 }}
+                              style={{ color: 'var(--hig-tint)', textDecoration: 'underline', fontWeight: 600 }}
                             >
                               Verify on Suiscan ↗
                             </a>
@@ -24122,7 +26708,7 @@ export default function TransactStudio({
               {/* 2. How It Is Pronounced (Phonetic Input + Speak & Listen Helpers) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--hig-orange)' }}>
                     2. How It Is Pronounced (Phonetic)
                   </label>
                   <div style={{ display: 'flex', gap: 6 }}>
@@ -24135,7 +26721,7 @@ export default function TransactStudio({
                           ? 'rgba(239, 68, 68, 0.25)'
                           : 'rgba(255, 138, 43, 0.16)',
                         border: '1px solid rgba(255, 165, 90, 0.4)',
-                        color: '#fed7aa',
+                        color: 'var(--hig-orange)',
                         borderRadius: 8,
                         padding: '3px 8px',
                         fontSize: 11,
@@ -24151,9 +26737,9 @@ export default function TransactStudio({
                       onClick={handlePreviewPronunciation}
                       disabled={onboardingBusy}
                       style={{
-                        background: 'rgba(16, 185, 129, 0.16)',
-                        border: '1px solid rgba(52, 211, 153, 0.4)',
-                        color: '#6ee7b7',
+                        background: 'var(--hig-green-soft)',
+                        border: '1px solid var(--hig-green-border)',
+                        color: 'var(--hig-green)',
                         borderRadius: 8,
                         padding: '3px 8px',
                         fontSize: 11,
@@ -24174,11 +26760,11 @@ export default function TransactStudio({
                   onChange={(e) => setAgentPronunciationInput(e.target.value)}
                   placeholder="Phonetic spelling, e.g. Kai-roh, Zoo-ree, Nai-lah"
                   style={{
-                    background: 'rgba(255, 255, 255, 0.06)',
+                    background: 'var(--hig-surface-secondary)',
                     border: '1px solid rgba(255, 165, 90, 0.4)',
                     borderRadius: 12,
                     padding: '10px 14px',
-                    color: '#fff7ed',
+                    color: 'var(--hig-label)',
                     fontSize: 13.5,
                     outline: 'none',
                   }}
@@ -24200,7 +26786,7 @@ export default function TransactStudio({
                     />
                   </div>
                 )}
-                <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.62)', lineHeight: 1.4 }}>
+                <div style={{ fontSize: 11, color: 'var(--hig-label-secondary)', lineHeight: 1.4 }}>
                   {!authSession.iwalletSuinsName ? (
                     <>
                       Call her <strong>&ldquo;{agentCallNameInput.trim() || 'your name'}&rdquo;</strong>{' '}
@@ -24234,10 +26820,10 @@ export default function TransactStudio({
                 <div
                   style={{
                     fontSize: 11,
-                    color: 'rgba(255, 247, 237, 0.64)',
+                    color: 'var(--hig-label-secondary)',
                     lineHeight: 1.45,
-                    background: 'rgba(16, 185, 129, 0.08)',
-                    border: '1px solid rgba(52, 211, 153, 0.25)',
+                    background: 'var(--hig-green-soft)',
+                    border: '1px solid var(--hig-green-border)',
                     borderRadius: 12,
                     padding: '9px 12px',
                   }}
@@ -24247,7 +26833,7 @@ export default function TransactStudio({
               )}
 
               {onboardingError && (
-                <div style={{ fontSize: 12, color: '#fda4af' }}>{onboardingError}</div>
+                <div style={{ fontSize: 12, color: 'var(--hig-red)' }}>{onboardingError}</div>
               )}
 
               {(() => {
@@ -24380,9 +26966,9 @@ export default function TransactStudio({
                             }
                           }}
                           style={{
-                            background: 'rgba(16, 185, 129, 0.16)',
-                            border: '1px solid rgba(52, 211, 153, 0.45)',
-                            color: '#6ee7b7',
+                            background: 'var(--hig-green-soft)',
+                            border: '1px solid var(--hig-green-border)',
+                            color: 'var(--hig-green)',
                             borderRadius: 9,
                             padding: '6px 11px',
                             fontSize: 11,
@@ -24446,7 +27032,7 @@ export default function TransactStudio({
                       style={{
                         fontSize: 11,
                         textAlign: 'center',
-                        color: machineSyncMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                        color: machineSyncMsg.startsWith('✓') ? 'var(--hig-green)' : 'var(--hig-red)',
                         overflowWrap: 'anywhere',
                       }}
                     >
@@ -24503,7 +27089,7 @@ export default function TransactStudio({
               display: 'flex',
               flexDirection: 'column',
               gap: 14,
-              color: '#fff7ed',
+              color: 'var(--hig-label)',
               maxHeight: '90vh',
               overflowY: 'auto',
             }}
@@ -24513,7 +27099,7 @@ export default function TransactStudio({
                 <div style={{ fontSize: 17.5, fontWeight: 700, color: '#fecdd3' }}>
                   Remove Assistant &amp; Move Balance
                 </div>
-                <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.72)', marginTop: 4, lineHeight: 1.45 }}>
+                <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', marginTop: 4, lineHeight: 1.45 }}>
                   Frees up <strong>@{deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName || '') || 'your username'}</strong> so you can pick a fresh name anytime.
                 </div>
               </div>
@@ -24522,9 +27108,9 @@ export default function TransactStudio({
                 disabled={sweepBusy || deleteAgentBusy}
                 onClick={() => setDeleteAgentModalOpen(false)}
                 style={{
-                  background: 'rgba(255,255,255,0.08)',
-                  border: '1px solid rgba(255,255,255,0.18)',
-                  color: '#fff7ed',
+                  background: 'var(--hig-fill-tertiary)',
+                  border: '1px solid var(--hig-separator)',
+                  color: 'var(--hig-label)',
                   width: 28,
                   height: 28,
                   borderRadius: 999,
@@ -24542,11 +27128,11 @@ export default function TransactStudio({
                 background:
                   deleteVaultHoldings.length > 0
                     ? 'rgba(244, 63, 94, 0.1)'
-                    : 'rgba(16, 185, 129, 0.08)',
+                    : 'var(--hig-green-soft)',
                 border:
                   deleteVaultHoldings.length > 0
                     ? '1px solid rgba(253, 164, 175, 0.35)'
-                    : '1px solid rgba(52, 211, 153, 0.32)',
+                    : '1px solid var(--hig-green-border)',
                 borderRadius: 14,
                 padding: '12px 14px',
                 display: 'flex',
@@ -24567,9 +27153,9 @@ export default function TransactStudio({
                   disabled={deleteVaultLoading || sweepBusy || deleteAgentBusy}
                   onClick={() => void refreshDeleteVaultHoldings()}
                   style={{
-                    background: 'rgba(255,255,255,0.08)',
-                    border: '1px solid rgba(255,255,255,0.18)',
-                    color: '#fed7aa',
+                    background: 'var(--hig-fill-tertiary)',
+                    border: '1px solid var(--hig-separator)',
+                    color: 'var(--hig-orange)',
                     borderRadius: 6,
                     padding: '3px 8px',
                     fontSize: 10.5,
@@ -24593,21 +27179,21 @@ export default function TransactStudio({
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        background: 'rgba(0,0,0,0.28)',
+                        background: 'var(--hig-surface-secondary)',
                         borderRadius: 8,
                         padding: '6px 10px',
                         fontSize: 12,
                       }}
                     >
-                      <span style={{ fontWeight: 600, color: '#fff7ed' }}>
+                      <span style={{ fontWeight: 600, color: 'var(--hig-label)' }}>
                         {h.symbol} ({h.name})
                       </span>
-                      <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#fda4af' }}>
+                      <span style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--hig-red)' }}>
                         {h.formattedBalance}
                       </span>
                     </div>
                   ))}
-                  <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.68)', lineHeight: 1.4, marginTop: 2 }}>
+                  <div style={{ fontSize: 11, color: 'var(--hig-label-secondary)', lineHeight: 1.4, marginTop: 2 }}>
                     Agent deletion is blocked until all staged and incoming funds are transferred to your destination address using your Passkey.
                   </div>
                 </div>
@@ -24624,7 +27210,7 @@ export default function TransactStudio({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--hig-orange)' }}>
                       Destination Sui Address or .sui Handle
                     </label>
                     {preparedSweep && (
@@ -24635,7 +27221,7 @@ export default function TransactStudio({
                         style={{
                           background: 'transparent',
                           border: 'none',
-                          color: '#ff8d69',
+                          color: 'var(--hig-tint)',
                           fontSize: 10.5,
                           textDecoration: 'underline',
                           cursor: 'pointer',
@@ -24652,11 +27238,11 @@ export default function TransactStudio({
                     onChange={(e) => setSweepDestinationInput(e.target.value)}
                     placeholder="0x... or yourname.sui"
                     style={{
-                      background: 'rgba(255, 255, 255, 0.06)',
+                      background: 'var(--hig-surface-secondary)',
                       border: '1px solid rgba(255, 165, 90, 0.4)',
                       borderRadius: 12,
                       padding: '10px 12px',
-                      color: '#fff7ed',
+                      color: 'var(--hig-label)',
                       fontSize: 12.5,
                       fontFamily: 'monospace',
                       outline: 'none',
@@ -24686,12 +27272,12 @@ export default function TransactStudio({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div
                       style={{
-                        background: 'rgba(16, 185, 129, 0.09)',
-                        border: '1px solid rgba(52, 211, 153, 0.3)',
+                        background: 'var(--hig-green-soft)',
+                        border: '1px solid var(--hig-green-border)',
                         borderRadius: 10,
                         padding: '8px 10px',
                         fontSize: 11.2,
-                        color: '#a7f3d0',
+                        color: 'var(--hig-green)',
                       }}
                     >
                       Ready to move 100% of vault assets to{' '}
@@ -24721,7 +27307,7 @@ export default function TransactStudio({
 
             {!deleteVaultLoading && deleteVaultHoldings.length === 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: '#fed7aa', cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--hig-orange)', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={resetPasskeyOnDelete}
@@ -24738,7 +27324,7 @@ export default function TransactStudio({
                   style={{
                     background: 'linear-gradient(135deg, #e11d48 0%, #be123c 100%)',
                     border: '1px solid rgba(253, 164, 175, 0.45)',
-                    color: '#fff7ed',
+                    color: 'var(--hig-label)',
                     borderRadius: 12,
                     padding: '12px 16px',
                     fontSize: 13.5,
@@ -24756,7 +27342,7 @@ export default function TransactStudio({
             )}
 
             {deleteAgentError && (
-              <div style={{ fontSize: 12, color: '#fda4af', lineHeight: 1.4 }}>{deleteAgentError}</div>
+              <div style={{ fontSize: 12, color: 'var(--hig-red)', lineHeight: 1.4 }}>{deleteAgentError}</div>
             )}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -24765,9 +27351,9 @@ export default function TransactStudio({
                 disabled={sweepBusy || deleteAgentBusy}
                 onClick={() => setDeleteAgentModalOpen(false)}
                 style={{
-                  background: 'rgba(255,255,255,0.08)',
-                  border: '1px solid rgba(255,255,255,0.18)',
-                  color: '#fff7ed',
+                  background: 'var(--hig-fill-tertiary)',
+                  border: '1px solid var(--hig-separator)',
+                  color: 'var(--hig-label)',
                   borderRadius: 10,
                   padding: '7px 14px',
                   fontSize: 12,
@@ -24784,7 +27370,7 @@ export default function TransactStudio({
       </div>
 
       {/* Desktop Right-Side Live Intelligence Rail (Floating Rounded Liquid-Glass Card) */}
-      {!isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus) && (
+      {!isMobile && !isDedicatedPage && (marketTickerEnabled || liveWireWatcherFocus) && (
         <div
           style={{
             height: '100%',

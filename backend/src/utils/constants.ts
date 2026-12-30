@@ -925,30 +925,173 @@ export function getSuiAlertDeliveryDefaults() {
 // Platform Service / Trading Fee Revenue Configuration (All Chains)
 // ============================================================================
 
-/** Default interim platform service fee: 0.001% (0.1 bps / 10 parts per million). */
-export const DEFAULT_PLATFORM_FEE_PCT = 0.001;
+/** Default Tier-1 base platform service fee: 0.10% (10 bps / 1,000 parts per million). */
+export const DEFAULT_PLATFORM_FEE_PCT = 0.1;
 
-export interface PlatformFeeEnvConfig {
-  enabled: boolean;
-  /** Fee rate as a percentage (0.001 = 0.001% = 0.00001 decimal = 10 ppm = 0.1 bps). */
+export interface PlatformFeeTier {
+  id: string;
+  minUsd: number;
+  maxUsd: number | null;
+  /** Marginal fee rate for this USD slice as a percentage (e.g. 0.1 = 0.10%). */
   ratePct: number;
-  /** Fee rate in basis points (0.001% = 0.1 bps). */
+  /** Marginal fee rate in basis points (e.g. 0.10% = 10 bps). */
   rateBps: number;
-  /** Fee rate in integer parts-per-million for exact BigInt arithmetic (0.001% = 10 ppm). */
+  /** Marginal fee rate in integer parts-per-million for BigInt math (e.g. 0.10% = 1,000 ppm). */
   ratePpm: bigint;
 }
 
+/**
+ * Default Nigeria-tuned progressive USD-notional fee schedule (no cliff exploit).
+ * Overridable via `IWALLET_PLATFORM_FEE_TIERS_JSON`.
+ *
+ * - retail: $0 – $250         @ 0.10% (10 bps / 1,000 ppm) -> $250 = $0.25 (0.100%)
+ * - active: $250 – $2,500     @ 0.05% (5 bps  /   500 ppm) -> $2,500 = $1.375 (0.055%)
+ * - pro:    $2,500 – $25,000  @ 0.02% (2 bps  /   200 ppm) -> $25,000 = $5.875 (0.0235%)
+ * - whale:  $25,000+          @ 0.01% (1 bp   /   100 ppm) -> $100,000 = $13.375 (0.013375%)
+ */
+export const DEFAULT_PLATFORM_FEE_TIERS: readonly PlatformFeeTier[] = Object.freeze([
+  { id: 'retail', minUsd: 0, maxUsd: 250, ratePct: 0.1, rateBps: 10, ratePpm: 1_000n },
+  { id: 'active', minUsd: 250, maxUsd: 2_500, ratePct: 0.05, rateBps: 5, ratePpm: 500n },
+  { id: 'pro', minUsd: 2_500, maxUsd: 25_000, ratePct: 0.02, rateBps: 2, ratePpm: 200n },
+  { id: 'whale', minUsd: 25_000, maxUsd: null, ratePct: 0.01, rateBps: 1, ratePpm: 100n },
+]);
+
+export interface PlatformFeeEnvConfig {
+  enabled: boolean;
+  /** Base / Tier-1 fallback fee rate as a percentage (0.1 = 0.10% = 10 bps = 1,000 ppm). */
+  ratePct: number;
+  /** Base / Tier-1 fallback fee rate in basis points (0.10% = 10 bps). */
+  rateBps: number;
+  /** Base / Tier-1 fallback fee rate in integer parts-per-million for exact BigInt math (0.10% = 1,000 ppm). */
+  ratePpm: bigint;
+  /** Progressive USD-notional brackets sorted ascending by `minUsd`, contiguous from `0`. */
+  tiers: PlatformFeeTier[];
+  /** Optional hard USD cap per transaction (`IWALLET_PLATFORM_FEE_MAX_USD`). */
+  maxFeeUsd: number | null;
+  /** Optional per-service flat rate percentage overrides (`IWALLET_PLATFORM_FEE_SERVICE_OVERRIDES_JSON`). */
+  serviceOverrides: Record<string, number>;
+}
+
+function buildPlatformFeeTier(
+  id: string,
+  minUsd: number,
+  maxUsd: number | null,
+  rawRatePct: number
+): PlatformFeeTier {
+  const ratePct = Number(Math.max(0, Math.min(5, rawRatePct)).toFixed(6));
+  const ratePpm = BigInt(Math.round(ratePct * 10_000));
+  const rateBps = Number((ratePct * 100).toFixed(4));
+  return { id, minUsd, maxUsd, ratePct, rateBps, ratePpm };
+}
+
+function parsePlatformFeeTiersJson(rawJson: string): PlatformFeeTier[] | null {
+  const trimmed = String(rawJson || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+
+    const normalized: PlatformFeeTier[] = [];
+    for (let i = 0; i < parsed.length; i += 1) {
+      const item = parsed[i];
+      if (!item || typeof item !== 'object') return null;
+      const id = String((item as any).id || `tier_${i + 1}`).trim();
+      const minUsd = Number((item as any).minUsd);
+      const rawMax = (item as any).maxUsd;
+      const maxUsd = rawMax === null || rawMax === undefined || rawMax === '' ? null : Number(rawMax);
+      const ratePct = Number((item as any).ratePct);
+      if (!id || !Number.isFinite(minUsd) || minUsd < 0) return null;
+      if (maxUsd !== null && (!Number.isFinite(maxUsd) || maxUsd <= minUsd)) return null;
+      if (!Number.isFinite(ratePct)) return null;
+      normalized.push(buildPlatformFeeTier(id, minUsd, maxUsd, ratePct));
+    }
+
+    normalized.sort((a, b) => a.minUsd - b.minUsd);
+    // Must start at 0, be contiguous, and end with an open upper bound (maxUsd === null)
+    if (normalized[0]!.minUsd !== 0) return null;
+    for (let i = 0; i < normalized.length; i += 1) {
+      const cur = normalized[i]!;
+      const isLast = i === normalized.length - 1;
+      if (isLast) {
+        cur.maxUsd = null;
+      } else {
+        const next = normalized[i + 1]!;
+        if (cur.maxUsd === null || Math.abs(cur.maxUsd - next.minUsd) > 1e-6) {
+          return null;
+        }
+      }
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+function parsePlatformFeeServiceOverridesJson(rawJson: string): Record<string, number> {
+  const trimmed = String(rawJson || '').trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const key = String(k || '').trim();
+      const num = Number(v);
+      if (!key || !Number.isFinite(num)) continue;
+      out[key] = Number(Math.max(0, Math.min(5, num)).toFixed(6));
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export function getPlatformFeeConfig(): PlatformFeeEnvConfig {
-  const enabled = readEnvBool('IWALLET_PLATFORM_FEE_ENABLED', true);
-  const rawPct = readEnvNumber('IWALLET_PLATFORM_FEE_PCT', DEFAULT_PLATFORM_FEE_PCT);
-  const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(5, rawPct)) : DEFAULT_PLATFORM_FEE_PCT;
-  const ratePpm = BigInt(Math.round(clampedPct * 10_000));
-  const rateBps = Number((clampedPct * 100).toFixed(4));
+  const rawEnabled = readEnvBool('IWALLET_PLATFORM_FEE_ENABLED', true);
+  const rawPctStr = readEnv('IWALLET_PLATFORM_FEE_PCT');
+  const hasExplicitPct = rawPctStr.length > 0 && Number.isFinite(Number(rawPctStr));
+  const parsedTiers = parsePlatformFeeTiersJson(readEnv('IWALLET_PLATFORM_FEE_TIERS_JSON'));
+
+  let tiers: PlatformFeeTier[];
+  if (parsedTiers) {
+    tiers = parsedTiers;
+  } else if (hasExplicitPct) {
+    const clampedBase = Math.max(0, Math.min(5, Number(rawPctStr)));
+    const scale = DEFAULT_PLATFORM_FEE_PCT > 0 ? clampedBase / DEFAULT_PLATFORM_FEE_PCT : 0;
+    tiers = DEFAULT_PLATFORM_FEE_TIERS.map((t) =>
+      buildPlatformFeeTier(t.id, t.minUsd, t.maxUsd, t.ratePct * scale)
+    );
+  } else {
+    tiers = DEFAULT_PLATFORM_FEE_TIERS.map((t) => ({ ...t }));
+  }
+
+  const basePct = hasExplicitPct
+    ? Number(Math.max(0, Math.min(5, Number(rawPctStr))).toFixed(6))
+    : tiers[0]?.ratePct ?? DEFAULT_PLATFORM_FEE_PCT;
+  const ratePpm = BigInt(Math.round(basePct * 10_000));
+  const rateBps = Number((basePct * 100).toFixed(4));
+
+  const rawMaxUsdStr = readEnv('IWALLET_PLATFORM_FEE_MAX_USD');
+  const rawMaxUsd = rawMaxUsdStr ? Number(rawMaxUsdStr) : NaN;
+  const maxFeeUsd = Number.isFinite(rawMaxUsd) && rawMaxUsd > 0 ? rawMaxUsd : null;
+
+  const serviceOverrides = parsePlatformFeeServiceOverridesJson(
+    readEnv('IWALLET_PLATFORM_FEE_SERVICE_OVERRIDES_JSON')
+  );
+
+  const hasAnyPositiveRate =
+    ratePpm > 0n ||
+    tiers.some((t) => t.ratePpm > 0n) ||
+    Object.values(serviceOverrides).some((pct) => pct > 0);
+
   return {
-    enabled: enabled && ratePpm > 0n,
-    ratePct: clampedPct,
+    enabled: rawEnabled && hasAnyPositiveRate,
+    ratePct: basePct,
     rateBps,
     ratePpm,
+    tiers,
+    maxFeeUsd,
+    serviceOverrides,
   };
 }
 
@@ -987,6 +1130,19 @@ export function getEvmFeeTreasuryAddress(): string | null {
   return /^0x[0-9a-fA-F]{40}$/.test(candidate) ? candidate : null;
 }
 
+export function getCardanoFeeTreasuryAddress(): string | null {
+  const candidate = readEnv('IWALLET_FEE_TREASURY_ADDRESS_CARDANO').trim().toLowerCase();
+  return /^addr1[0-9a-z]{50,120}$/.test(candidate) ? candidate : null;
+}
+
+export function getCardanoKoiosBaseUrl(): string {
+  return readEnv('CARDANO_KOIOS_URL', 'https://api.koios.rest/api/v1').replace(/\/+$/, '');
+}
+
+export function getCardanoBlockfrostProjectId(): string {
+  return readEnv('CARDANO_BLOCKFROST_PROJECT_ID');
+}
+
 // ============================================================================
 // Stellar Soroban Rail — Per-Environment RPCs, SAC IDs, Factory & Relayer
 // Strictly driven by backend/.env — zero hardcoded network/contract constants.
@@ -1012,6 +1168,12 @@ export function getStellarRpcUrl(network: StellarNetworkId = getStellarNetwork()
   return readEnvForEnvironment('STELLAR_RPC_URL', suffix, network === getStellarNetwork());
 }
 
+const DEFAULT_STELLAR_MAINNET_FALLBACK_RPC_URLS = [
+  'https://soroban-rpc.mainnet.stellar.gateway.fm',
+  'https://soroban-rpc.creit.tech',
+  'https://rpc.lightsail.network',
+] as const;
+
 export function getStellarFallbackRpcUrls(network: StellarNetworkId = getStellarNetwork()): string[] {
   const suffix = getStellarNetworkEnvSuffix(network);
   const configured = readEnvListForEnvironment(
@@ -1020,9 +1182,11 @@ export function getStellarFallbackRpcUrls(network: StellarNetworkId = getStellar
     network === getStellarNetwork()
   );
   const primary = getStellarRpcUrl(network);
+  const builtinFallbacks =
+    network === 'mainnet' ? [...DEFAULT_STELLAR_MAINNET_FALLBACK_RPC_URLS] : [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const url of [primary, ...configured]) {
+  for (const url of [primary, ...configured, ...builtinFallbacks]) {
     if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
     seen.add(url);
     out.push(url);
@@ -1333,4 +1497,51 @@ export function getNearIntentsAppFees(): Array<{ recipient: string; fee: number 
   const bps = Math.trunc(readEnvNumber('NEAR_INTENTS_APP_FEE_BPS', 0));
   if (!recipient || !Number.isFinite(bps) || bps <= 0 || bps > 500) return [];
   return [{ recipient, fee: bps }];
+}
+
+// ============================================================================
+// Linq B2B Onramp API (Nigeria NGN -> XLM / Stellar USDC / Sui USDC)
+// ============================================================================
+
+export const DEFAULT_LINQ_API_BASE_URL =
+  'https://confidential-brianna-uselinq-52e2b233.koyeb.app';
+
+export function getLinqApiBaseUrl(): string {
+  return (readEnv('LINQ_API_BASE_URL') || DEFAULT_LINQ_API_BASE_URL).replace(/\/+$/, '');
+}
+
+export function getLinqApiKey(): string {
+  return readEnv('LINQ_API_KEY');
+}
+
+export function getLinqWebhookSecret(): string {
+  return readEnv('LINQ_WEBHOOK_SECRET');
+}
+
+export function getLinqDefaultCurrency(): string {
+  return (readEnv('LINQ_DEFAULT_CURRENCY') || 'NGN').toUpperCase();
+}
+
+// ============================================================================
+// Sign in with Apple & Personal Email OTP Auth Configuration
+// ============================================================================
+
+export function getAppleClientId(): string {
+  return readEnv('APPLE_CLIENT_ID');
+}
+
+export function getResendApiKey(): string {
+  return readEnv('RESEND_API_KEY');
+}
+
+export function getBrevoApiKey(): string {
+  return readEnv('BREVO_API_KEY');
+}
+
+export function getAuthEmailFrom(): string {
+  return readEnv('EMAIL_FROM') || 'iWallet <no-reply@iwallet.finance>';
+}
+
+export function getEmailDevReturnCode(): boolean {
+  return readEnvBool('EMAIL_DEV_RETURN_CODE', true);
 }

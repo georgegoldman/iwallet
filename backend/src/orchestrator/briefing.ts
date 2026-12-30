@@ -12,13 +12,18 @@ const INTERNAL_ARCHITECTURE_WORD_RE =
 const INTERNAL_TOOL_CALL_PHRASE_RE =
   /\b(?:(?:executing|calling|running|invoking|using|via)\s+(?:the\s+)?)?(?:execute[_ ]?iwallet[_ ]?action|delegate[_ ]?market[_ ]?research|user[_ ]?decision|check[_ ]?task[_ ]?status|task[_ ]?status|navigate[_ ]?history[_ ]?panel|launch[_ ]?nft[_ ]?collection|browse[_ ]?nft[_ ]?art[_ ]?styles|mint[_ ]?nft)(?:\s+(?:function|tool))?\b/gi;
 
+const LEAKED_EMOTION_TAG_RE =
+  /(?:^|(?<=[\s\[])|(?<=[a-z]))emotion_(?:user|model)\s*[:=]?\s*[a-z_-]+?(?=emotion_(?:user|model)|[\s\].,!?;:]|$)/gi;
+
 /**
- * Strips leaked internal tool/function identifiers from live voice transcripts without
- * distorting natural conversational phrasing.
+ * Strips leaked internal tool/function identifiers and Gemini Live affective emotion tags
+ * from live voice transcripts without distorting natural conversational phrasing.
  */
 export function stripInternalToolNames(raw?: string | null): string {
   return String(raw || '')
     .trim()
+    .replace(LEAKED_EMOTION_TAG_RE, ' ')
+    .replace(/(?:^|(?<=[\s\[])|(?<=[a-z]))emotion_(?:user|model)\b\s*[:=]?/gi, ' ')
     .replace(INTERNAL_TOOL_CALL_PHRASE_RE, '')
     .replace(/\bI'm\s+to\b/gi, "I'm about to")
     .replace(/\s{2,}/g, ' ')
@@ -159,6 +164,18 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   }
   if (cap === 'solana_execute_atomic_ptb') {
     return "I'm composing, simulating, and optimizing your atomic multi-step Solana PTB now.";
+  }
+  if (cap === 'stellar_prepare_zk_transfer') {
+    return "I'm verifying the Stellar recipient and preparing your XLM transfer now.";
+  }
+  if (cap === 'stellar_get_zk_vault') {
+    return "I'm checking your live Stellar ZK Vault balances now.";
+  }
+  if (cap === 'solana_prepare_zk_transfer') {
+    return "I'm verifying the Solana recipient and preparing your transfer now.";
+  }
+  if (cap === 'near_intents_prepare_swap' || cap === 'near_intents_quote_swap') {
+    return "I'm finding the best cross-chain NEAR Intents route right now.";
   }
   if (cap === 'coingecko_mcp_execute' || cap === 'coingecko_mcp_search_docs') {
     return "I'm querying live cross-chain crypto market data via CoinGecko MCP now.";
@@ -436,6 +453,18 @@ export function formatToolProgressLabel(
       return "I'm locking your live NEAR Intents cross-chain swap route now.";
     case 'near_intents_swap_status':
       return "I'm checking your live NEAR Intents cross-chain swap settlement status now.";
+    case 'naira_onramp_quote':
+      return "I'm fetching the live Nigerian Naira exchange rate and progressive fee now.";
+    case 'naira_onramp_create':
+      return "I'm generating your one-time Nigerian bank account for this Naira deposit now.";
+    case 'naira_onramp_status':
+      return "I'm checking your Naira bank deposit settlement status now.";
+    case 'naira_offramp_quote':
+      return "I'm checking the live Naira cash-out rate and progressive fee now.";
+    case 'naira_offramp_create':
+      return "I'm locking your live Naira bank cash-out order via Linq now.";
+    case 'naira_offramp_status':
+      return "I'm checking your Nigerian bank payout status now.";
     case 'stellar_coingecko_market':
       return "I'm fetching live Stellar market metrics from CoinGecko now.";
     case 'stellar_testnet_faucet':

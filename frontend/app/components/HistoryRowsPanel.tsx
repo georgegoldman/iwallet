@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import VoiceBarcodeWave from './VoiceBarcodeWave';
 import { ShimmerListRows } from './ShimmerSkeleton';
 import {
   filterHistoryRows,
@@ -9,10 +8,15 @@ import {
   type HistoryPanelData,
   type HistoryRowEntry,
 } from '../lib/historyVoiceCommands';
-import { formatRelativeDateTime } from '../lib/chatTimestamps';
+import {
+  downloadProfessionalReceipt,
+  printProfessionalReceipt,
+  type ProfessionalReceiptData,
+} from '../lib/professionalReceipt';
 
 export interface HistoryRowsPanelProps {
   panel: HistoryPanelData | null;
+  pageMode?: boolean;
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
@@ -39,479 +43,589 @@ export interface HistoryRowsPanelProps {
   onClose: () => void;
 }
 
+type VisualFilterKey = 'all' | 'receive' | 'send' | 'cash';
+
 function shortHex(val?: string | null): string {
   const clean = (val || '').trim();
   if (clean.length <= 14) return clean;
   return `${clean.slice(0, 6)}…${clean.slice(-4)}`;
 }
 
-function formatRowTime(iso?: string | null): string {
+function maskAccountTail(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.length >= 4) return `•••• ${digits.slice(-4)}`;
+  return String(raw || '').trim();
+}
+
+function formatCompactDate(iso?: string | null): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}.${mm}.${yyyy}`;
+}
+
+function formatFullTimestamp(iso?: string | null): string {
   if (!iso) return 'Pending timestamp';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  return formatRelativeDateTime(ms, iso);
-}
-
-function formatFullTime(iso?: string | null): string {
-  if (!iso) return 'Timestamp unavailable';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
   return new Date(ms).toLocaleString('en-US', {
-    year: 'numeric',
     month: 'short',
     day: 'numeric',
-    hour: '2-digit',
+    year: 'numeric',
+    hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
   });
 }
 
-function rowBadgePalette(row: HistoryRowEntry): {
-  icon: string;
+function isNairaOrCashRow(row: HistoryRowEntry): boolean {
+  return (
+    row.protocol === 'naira_linq' ||
+    row.action === 'naira_offramp' ||
+    row.action === 'naira_onramp' ||
+    row.protocol === 'pay_link' ||
+    Boolean(row.receiptData?.fiatTotalPaid)
+  );
+}
+
+function isRowFailed(row: HistoryRowEntry): boolean {
+  const raw = String(row.receiptData?.status || row.status || '').toUpperCase();
+  if (
+    raw === 'PAID' ||
+    raw === 'SUCCESS' ||
+    raw === 'COMPLETED' ||
+    raw === 'SETTLED IN TREASURY' ||
+    raw === 'SETTLED'
+  ) {
+    return false;
+  }
+  return /REFUND|FAIL|EXPIRE|TIMEOUT|CANCEL/i.test(raw);
+}
+
+function resolveStatusChip(row: HistoryRowEntry): {
+  label: string;
   bg: string;
-  border: string;
   color: string;
 } {
-  if (row.category === 'send' || row.direction === 'OUT') {
+  const raw = String(row.receiptData?.status || row.status || 'SUCCESS').toUpperCase();
+  if (
+    raw === 'PAID' ||
+    raw === 'SUCCESS' ||
+    raw === 'COMPLETED' ||
+    raw === 'SETTLED IN TREASURY' ||
+    raw === 'SETTLED'
+  ) {
     return {
-      icon: '↗',
-      bg: 'rgba(251, 52, 1, 0.16)',
-      border: '1px solid rgba(251, 52, 1, 0.45)',
-      color: '#ff8d69',
+      label: row.action === 'naira_offramp' ? 'Delivered' : 'Successful',
+      bg: 'rgba(16, 185, 129, 0.14)',
+      color: '#10b981',
     };
   }
-  if (row.category === 'receive' || row.direction === 'IN') {
+  if (/REFUND|FAIL|EXPIRE|TIMEOUT|CANCEL/i.test(raw)) {
     return {
-      icon: '↙',
-      bg: 'rgba(16, 185, 129, 0.16)',
-      border: '1px solid rgba(52, 211, 153, 0.42)',
-      color: '#6ee7b7',
-    };
-  }
-  if (row.category === 'launchpad') {
-    return {
-      icon: '◈',
-      bg: 'rgba(220, 44, 0, 0.18)',
-      border: '1px solid rgba(251, 52, 1, 0.48)',
-      color: '#ffddd1',
-    };
-  }
-  if (row.category === 'policy' || row.category === 'identity') {
-    return {
-      icon: '✓',
-      bg: 'rgba(179, 35, 0, 0.18)',
-      border: '1px solid rgba(255, 141, 105, 0.42)',
-      color: '#ffb9a1',
+      label: /REFUND/i.test(raw) ? 'Refunded' : /TIMEOUT|EXPIRE/i.test(raw) ? 'Expired' : 'Failed',
+      bg: 'rgba(239, 68, 68, 0.12)',
+      color: '#ef4444',
     };
   }
   return {
-    icon: '•',
-    bg: 'rgba(255, 255, 255, 0.08)',
-    border: '1px solid rgba(255, 255, 255, 0.18)',
-    color: '#cbd5e1',
+    label: 'Processing',
+    bg: 'rgba(245, 158, 11, 0.14)',
+    color: '#d97706',
   };
+}
+
+function resolveCardTitle(row: HistoryRowEntry): string {
+  const rd = row.receiptData;
+  if (row.action === 'naira_offramp') {
+    return (
+      rd?.virtualAccountName ||
+      rd?.payerBankName ||
+      row.counterpartyHandle?.split('·')[0]?.trim() ||
+      '₦ Naira Cash-Out'
+    );
+  }
+  if (row.action === 'naira_onramp') {
+    return rd?.payerBankName || '₦ Naira Bank Deposit';
+  }
+  if (row.counterpartyHandle && !row.counterpartyHandle.startsWith('0x')) {
+    return row.counterpartyHandle;
+  }
+  return (row.title || 'Vault Transaction')
+    .replace(/^₦ Naira Cash-Out ·\s*/i, '')
+    .replace(/^₦ Naira Deposit ·\s*/i, '');
+}
+
+function resolveCardRailLabel(row: HistoryRowEntry): {
+  badgeText: string;
+  badgeColor: string;
+  badgeBg: string;
+  detail: string;
+} {
+  const rd = row.receiptData;
+  if (row.action === 'naira_offramp') {
+    const bank = rd?.payerBankName || 'Bank';
+    const tail = rd?.virtualAccountNumber ? maskAccountTail(rd.virtualAccountNumber) : '';
+    const shortBank = bank.replace(/\s+Digital Services$/i, '');
+    return {
+      badgeText: '₦',
+      badgeColor: '#059669',
+      badgeBg: 'rgba(16, 185, 129, 0.14)',
+      detail: [shortBank, tail].filter(Boolean).join(' '),
+    };
+  }
+  if (row.action === 'naira_onramp') {
+    const chain = (rd?.settlementChain || 'sui').toUpperCase();
+    return {
+      badgeText: '₦',
+      badgeColor: '#059669',
+      badgeBg: 'rgba(16, 185, 129, 0.14)',
+      detail: `Bank Deposit · ${chain}`,
+    };
+  }
+  if (row.protocol === 'pay_link') {
+    return {
+      badgeText: '@',
+      badgeColor: '#d42b00',
+      badgeBg: 'rgba(212, 43, 0, 0.12)',
+      detail: row.reference || 'iWallet Pay Link',
+    };
+  }
+  const chainLabel =
+    row.protocol === 'stellar'
+      ? 'Stellar'
+      : row.protocol === 'near_intents'
+        ? 'NEAR Intents'
+        : 'Sui Vault';
+  const tail =
+    row.counterpartyAddress && row.counterpartyAddress.startsWith('0x')
+      ? `•••• ${row.counterpartyAddress.slice(-4)}`
+      : '';
+  return {
+    badgeText: row.protocol === 'stellar' ? '✦' : '◈',
+    badgeColor: '#2563eb',
+    badgeBg: 'rgba(37, 99, 235, 0.12)',
+    detail: [chainLabel, tail].filter(Boolean).join(' '),
+  };
+}
+
+function resolveAmountParts(row: HistoryRowEntry): {
+  signedText: string;
+  secondary?: string;
+  isIncoming: boolean;
+} {
+  const rd = row.receiptData;
+  if (row.action === 'naira_offramp' && typeof rd?.fiatTotalPaid === 'number' && rd.fiatTotalPaid > 0) {
+    return {
+      signedText: `− ₦${rd.fiatTotalPaid.toLocaleString('en-NG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`,
+      secondary: row.amountFormatted || undefined,
+      isIncoming: false,
+    };
+  }
+  if (row.action === 'naira_onramp') {
+    const rawAmt = (row.amountFormatted || '').replace(/^[+-]\s*/, '');
+    return {
+      signedText: rawAmt ? `+ ${rawAmt}` : '—',
+      secondary:
+        typeof rd?.fiatTotalPaid === 'number' && rd.fiatTotalPaid > 0
+          ? `₦${rd.fiatTotalPaid.toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
+          : undefined,
+      isIncoming: true,
+    };
+  }
+  const raw = (row.amountFormatted || '').trim();
+  if (!raw) return { signedText: '—', isIncoming: false };
+  const isIncoming = row.direction === 'IN' || raw.startsWith('+');
+  const clean = raw.replace(/^[+-]\s*/, '');
+  return {
+    signedText: isIncoming ? `+ ${clean}` : `− ${clean}`,
+    isIncoming,
+  };
+}
+
+function FloatingStatusIcon({ row }: { row: HistoryRowEntry }) {
+  const failed = isRowFailed(row);
+  const incoming = row.direction === 'IN' || row.category === 'receive';
+
+  if (failed) {
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: 40,
+          height: 40,
+          borderRadius: '50%',
+          background: 'rgba(239, 68, 68, 0.11)',
+          color: '#ef4444',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+        }}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </span>
+    );
+  }
+
+  if (incoming) {
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: 40,
+          height: 40,
+          borderRadius: '50%',
+          background: 'rgba(16, 185, 129, 0.13)',
+          color: '#10b981',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+        }}
+      >
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4v11" />
+          <polyline points="8 11 12 15 16 11" />
+          <path d="M5 18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2" />
+        </svg>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        width: 40,
+        height: 40,
+        borderRadius: '50%',
+        background: 'var(--hig-fill-tertiary)',
+        color: 'var(--hig-label-secondary)',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 15V4" />
+        <polyline points="8 8 12 4 16 8" />
+        <path d="M5 18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2" />
+      </svg>
+    </span>
+  );
 }
 
 export default function HistoryRowsPanel({
   panel,
+  pageMode = false,
   loading,
   loadingMore,
   error,
   selectedDigest,
   categoryFilter,
   searchQuery,
-  aiState,
-  isLiveActive,
-  isLiveMuted,
-  liveTranscript,
-  voiceStatus,
-  latestAgentMessage,
   onSelectRowSilent,
   onCategoryChange,
   onSearchChange,
   onRefresh,
   onLoadMore,
-  onLookupTargetUser,
-  onResetToSelf,
-  onStartVoice,
-  onToggleLiveMute,
-  onStopLive,
-  onReadRowAloud,
   onClose,
 }: HistoryRowsPanelProps) {
-  const [showUserLookup, setShowUserLookup] = useState(false);
-  const [targetUserInput, setTargetUserInput] = useState('');
+  const [cashOnly, setCashOnly] = useState(false);
+  const [showTechDetails, setShowTechDetails] = useState(false);
   const [copiedValue, setCopiedValue] = useState('');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const allRows = panel?.transactions || [];
 
-  const filteredRows = useMemo(
-    () => filterHistoryRows(allRows, categoryFilter, searchQuery),
-    [allRows, categoryFilter, searchQuery]
-  );
+  const activeVisualTab: VisualFilterKey = cashOnly
+    ? 'cash'
+    : categoryFilter === 'receive'
+      ? 'receive'
+      : categoryFilter === 'send'
+        ? 'send'
+        : 'all';
+
+  const filteredRows = useMemo(() => {
+    const base = filterHistoryRows(allRows, cashOnly ? 'all' : categoryFilter, searchQuery);
+    if (!cashOnly) return base;
+    return base.filter(isNairaOrCashRow);
+  }, [allRows, cashOnly, categoryFilter, searchQuery]);
 
   const selectedRow = useMemo(
     () => (selectedDigest ? allRows.find((r) => r.digest === selectedDigest) || null : null),
     [allRows, selectedDigest]
   );
 
-  const selectedIndexInVisible = useMemo(() => {
-    if (!selectedRow) return -1;
-    return filteredRows.findIndex((r) => r.digest === selectedRow.digest);
-  }, [filteredRows, selectedRow]);
-
-  const counts = useMemo(() => {
-    let send = 0;
-    let receive = 0;
-    let guardrails = 0;
-    let launchpad = 0;
-    for (const r of allRows) {
-      if (r.category === 'send') send++;
-      else if (r.category === 'receive') receive++;
-      else if (r.category === 'policy' || r.category === 'identity') guardrails++;
-      else if (r.category === 'launchpad') launchpad++;
-    }
-    return { all: allRows.length, send, receive, guardrails, launchpad };
-  }, [allRows]);
+  const buildReceiptForRow = (row: HistoryRowEntry): ProfessionalReceiptData => {
+    if (row.receiptData) return row.receiptData;
+    const rawAmt = String(row.amountFormatted || '').trim().replace(/^[+-]/, '');
+    const parts = rawAmt.split(/\s+/);
+    return {
+      receiptNumber: row.reference || `IW-${row.digest.slice(0, 8).toUpperCase()}`,
+      invoiceCode: row.reference || null,
+      status: row.status || 'SUCCESS',
+      title: resolveCardTitle(row),
+      settledAtIso: row.timestamp || new Date().toISOString(),
+      recipientHandle: panel?.handle || null,
+      recipientDomain: panel?.suinsName || null,
+      recipientAddress: panel?.identityId || row.counterpartyAddress || null,
+      payerName: row.counterpartyHandle || row.senderHandle || row.sender || null,
+      settledAmount: parts[0] || row.amountFormatted || '—',
+      settledAsset: parts[1] || '',
+      settlementChain: row.protocol === 'naira_linq' ? 'sui' : row.protocol || 'sui',
+      paymentRailLabel:
+        row.protocol === 'naira_linq'
+          ? '₦ Naira Bank Transfer (Linq)'
+          : row.protocol === 'pay_link'
+            ? 'iWallet Pay Link'
+            : `On-Chain (${row.protocol || 'Sui'})`,
+      memo: row.summary || null,
+      txHash:
+        row.digest.startsWith('pay:') ||
+        row.digest.startsWith('linq:') ||
+        row.digest.startsWith('linq_off:')
+          ? null
+          : row.digest,
+      explorerUrl: row.suiscanUrl && /^https?:\/\//i.test(row.suiscanUrl) ? row.suiscanUrl : null,
+      receiptPageUrl: row.receiptUrl || null,
+    };
+  };
 
   const handleCopy = (val: string) => {
     if (!val) return;
     navigator.clipboard.writeText(val);
     setCopiedValue(val);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setCopiedValue(''), 1500);
+    copyTimerRef.current = setTimeout(() => setCopiedValue(''), 1600);
   };
 
-  const subjectTitle = panel
-    ? panel.isSelf
-      ? `My History${panel.handle ? ` • ${panel.handle}` : ''}`
-      : `User History • ${panel.handle || panel.suinsName || shortHex(panel.identityId)}`
-    : 'Transaction History';
+  const selectVisualTab = (tab: VisualFilterKey) => {
+    if (tab === 'cash') {
+      setCashOnly(true);
+      onCategoryChange('all');
+    } else {
+      setCashOnly(false);
+      onCategoryChange(tab);
+    }
+  };
 
   return (
     <section
-      aria-label="Scrollable User History Rows"
+      aria-label="My Transactions"
       style={{
         width: '100%',
-        maxWidth: 620,
-        flex: 1,
+        height: pageMode ? 'auto' : '100%',
+        flex: pageMode ? 'none' : 1,
         minHeight: 0,
         boxSizing: 'border-box',
-        background: 'linear-gradient(180deg, rgba(20, 10, 4, 0.95) 0%, rgba(9, 4, 2, 0.98) 100%)',
-        border: '1px solid rgba(255, 148, 41, 0.38)',
-        borderRadius: 22,
-        padding: '14px 16px',
-        boxShadow: '0 22px 58px rgba(0, 0, 0, 0.72)',
+        background: pageMode ? 'transparent' : 'var(--hig-surface-secondary)',
+        color: 'var(--hig-label)',
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        overflow: pageMode ? 'visible' : 'hidden',
         textAlign: 'left',
-        overflow: 'hidden',
       }}
     >
-      {/* Top Header Bar */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-          <span
-            style={{
-              fontSize: 13.5,
-              fontWeight: 700,
-              color: '#fff7ed',
-              letterSpacing: '-0.01em',
-            }}
-          >
-            {subjectTitle}
-          </span>
-          {panel && (
-            <span
-              style={{
-                fontSize: 10.5,
-                fontWeight: 700,
-                fontFamily: 'monospace',
-                padding: '2px 8px',
-                borderRadius: 999,
-                background: 'rgba(251, 52, 1, 0.16)',
-                border: '1px solid rgba(251, 52, 1, 0.42)',
-                color: '#ff8d69',
-              }}
-            >
-              {allRows.length} {allRows.length === 1 ? 'row' : 'rows'}
-            </span>
-          )}
-          {panel?.suinsName && (
-            <span
-              style={{
-                fontSize: 10.5,
-                fontFamily: 'monospace',
-                color: '#6ee7b7',
-              }}
-            >
-              {panel.suinsName}
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {panel && !panel.isSelf && (
-            <button
-              type="button"
-              onClick={onResetToSelf}
-              style={{
-                background: 'rgba(16, 185, 129, 0.16)',
-                border: '1px solid rgba(52, 211, 153, 0.4)',
-                color: '#6ee7b7',
-                borderRadius: 999,
-                padding: '4px 9px',
-                fontSize: 10.5,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-              title="Switch back to your own iWallet history"
-            >
-              My History
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowUserLookup((v) => !v)}
-            style={{
-              background: showUserLookup
-                ? 'rgba(251, 52, 1, 0.22)'
-                : 'rgba(255, 255, 255, 0.06)',
-              border: showUserLookup
-                ? '1px solid rgba(251, 52, 1, 0.52)'
-                : '1px solid rgba(255, 255, 255, 0.14)',
-              color: showUserLookup ? '#ffddd1' : '#cbd5e1',
-              borderRadius: 999,
-              padding: '4px 9px',
-              fontSize: 10.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-            title="Pull up any @username's on-chain history"
-          >
-            @User
-          </button>
-          {isLiveActive ? (
-            <>
-              <button
-                type="button"
-                onClick={onToggleLiveMute}
-                style={{
-                  background: isLiveMuted
-                    ? 'rgba(179, 35, 0, 0.24)'
-                    : 'rgba(251, 52, 1, 0.22)',
-                  border: isLiveMuted
-                    ? '1px solid rgba(255, 141, 105, 0.48)'
-                    : '1px solid rgba(251, 52, 1, 0.58)',
-                  color: isLiveMuted ? '#ffb9a1' : '#fff1ec',
-                  borderRadius: 999,
-                  padding: '4px 9px',
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-                title={isLiveMuted ? 'Unmute Live microphone' : 'Mute Live microphone'}
-              >
-                {isLiveMuted ? '🔇 Muted' : '● LIVE'}
-              </button>
-              <button
-                type="button"
-                onClick={onStopLive}
-                style={{
-                  background: 'rgba(239, 68, 68, 0.2)',
-                  border: '1px solid rgba(248, 113, 113, 0.5)',
-                  color: '#fecaca',
-                  borderRadius: 999,
-                  padding: '4px 9px',
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-                title="End continuous Gemini Live voice session"
-              >
-                End Live
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={onStartVoice}
-              style={{
-                background:
-                  aiState === 'listening'
-                    ? 'rgba(251, 52, 1, 0.28)'
-                    : 'rgba(251, 52, 1, 0.16)',
-                border:
-                  aiState === 'listening'
-                    ? '1px solid rgba(251, 52, 1, 0.62)'
-                    : '1px solid rgba(251, 52, 1, 0.44)',
-                color: aiState === 'listening' ? '#fff1ec' : '#ffddd1',
-                borderRadius: 999,
-                padding: '4px 10px',
-                fontSize: 10.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-              title='Start Gemini Live voice (e.g. "Open row 3" or "Back to rows")'
-            >
-              {aiState === 'listening' ? '🔴 Listening...' : '🎙️ Live Voice'}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            style={{
-              background: 'rgba(255, 255, 255, 0.06)',
-              border: '1px solid rgba(255, 255, 255, 0.14)',
-              color: '#e2e8f0',
-              borderRadius: 999,
-              padding: '4px 8px',
-              fontSize: 11,
-              cursor: loading ? 'wait' : 'pointer',
-            }}
-            title="Refresh history rows"
-          >
-            {loading ? '…' : '↻'}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              background: 'rgba(255, 255, 255, 0.07)',
-              border: '1px solid rgba(255, 255, 255, 0.15)',
-              color: 'rgba(255, 247, 237, 0.78)',
-              width: 26,
-              height: 26,
-              borderRadius: 999,
-              fontSize: 11.5,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            title="Close History & return to 3D orb"
-          >
-            ✕
-          </button>
-        </div>
-      </div>
-
-      {/* Optional @username History Lookup Bar */}
-      {showUserLookup && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!targetUserInput.trim()) return;
-            onLookupTargetUser(targetUserInput.trim());
-            setShowUserLookup(false);
-            setTargetUserInput('');
-          }}
-          style={{
-            display: 'flex',
-            gap: 6,
-            flexShrink: 0,
-          }}
-        >
-          <input
-            type="text"
-            value={targetUserInput}
-            onChange={(e) => setTargetUserInput(e.target.value)}
-            placeholder="Enter @username, name.iwallet.sui, or 0x... vault ID"
-            style={{
-              flex: 1,
-              background: 'rgba(0, 0, 0, 0.42)',
-              border: '1px solid rgba(251, 52, 1, 0.4)',
-              borderRadius: 10,
-              padding: '6px 10px',
-              color: '#fff1ec',
-              fontSize: 11.5,
-              outline: 'none',
-            }}
-          />
-          <button
-            type="submit"
-            disabled={!targetUserInput.trim() || loading}
-            style={{
-              background: '#d42b00',
-              border: '1px solid #d42b00',
-              color: '#ffffff',
-              borderRadius: 10,
-              padding: '6px 12px',
-              fontSize: 11.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            Load Rows
-          </button>
-        </form>
-      )}
-
-      {/* Live Voice Activity Strip (Replaces Orb Visual Feedback While History Is Open) */}
-      {aiState !== 'idle' && (
+      {/* Clean Minimalist Header */}
+      {pageMode && !selectedRow ? (
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 10,
-            background: 'rgba(251, 52, 1, 0.12)',
-            border: '1px solid rgba(251, 52, 1, 0.36)',
-            borderRadius: 12,
-            padding: '6px 11px',
+            gap: 12,
+            padding: '2px 0 14px',
             flexShrink: 0,
           }}
         >
-          <div
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: 24,
+                fontWeight: 720,
+                letterSpacing: '-0.03em',
+                color: 'var(--hig-label)',
+              }}
+            >
+              My Transactions
+            </h1>
+            {allRows.length > 0 && (
+              <span
+                style={{
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: 'var(--hig-label-tertiary)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {allRows.length}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onRefresh}
+            aria-label="Refresh transactions"
+            title="Refresh"
             style={{
-              fontSize: 11.5,
-              color: '#fff7ed',
-              minWidth: 0,
-              flex: 1,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
+              height: 34,
+              padding: '0 13px',
+              borderRadius: 9999,
+              border: '1px solid var(--hig-separator)',
+              background: 'var(--hig-surface)',
+              color: 'var(--hig-label-secondary)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 12.5,
+              fontWeight: 600,
+              boxShadow: '0 1px 4px rgba(0, 0, 0, 0.04)',
+              cursor: loading ? 'wait' : 'pointer',
             }}
           >
-            {aiState === 'listening'
-              ? liveTranscript || 'Listening — say e.g. "Open row 2" or "Back to rows"...'
-              : aiState === 'thinking'
-                ? voiceStatus || 'Processing command...'
-                : latestAgentMessage || 'Speaking...'}
-          </div>
-          {(aiState === 'listening' || aiState === 'speaking') && (
-            <VoiceBarcodeWave
-              mode={aiState === 'listening' ? 'listening' : 'speaking'}
-              width={96}
-              height={26}
-              compact
-            />
-          )}
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+            <span>{loading ? 'Refreshing…' : 'Refresh'}</span>
+          </button>
         </div>
+      ) : (
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '40px 1fr 40px',
+          alignItems: 'center',
+          gap: 8,
+          padding: pageMode ? '4px 0 14px' : '16px 18px 10px',
+          flexShrink: 0,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            if (selectedRow) {
+              setShowTechDetails(false);
+              onSelectRowSilent(null);
+            } else {
+              onClose();
+            }
+          }}
+          aria-label={selectedRow ? 'Back to My Transactions' : 'Close My Transactions'}
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: '50%',
+            border: '1px solid var(--hig-separator)',
+            background: 'var(--hig-surface)',
+            color: 'var(--hig-label)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
+            cursor: 'pointer',
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+
+        <h2
+          style={{
+            margin: 0,
+            textAlign: 'center',
+            fontSize: 16.5,
+            fontWeight: 680,
+            letterSpacing: '-0.02em',
+            color: 'var(--hig-label)',
+          }}
+        >
+          {selectedRow ? 'Transaction Receipt' : 'My Transactions'}
+        </h2>
+
+        {!selectedRow ? (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onRefresh}
+            aria-label="Refresh transactions"
+            title="Refresh"
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: '50%',
+              border: '1px solid var(--hig-separator)',
+              background: 'var(--hig-surface)',
+              color: 'var(--hig-label-secondary)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
+              cursor: loading ? 'wait' : 'pointer',
+              justifySelf: 'end',
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: '50%',
+              border: '1px solid var(--hig-separator)',
+              background: 'var(--hig-surface)',
+              color: 'var(--hig-label-secondary)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 18,
+              lineHeight: 1,
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
+              cursor: 'pointer',
+              justifySelf: 'end',
+            }}
+          >
+            ×
+          </button>
+        )}
+      </div>
       )}
 
-      {/* Error State */}
       {error && (
         <div
+          role="alert"
           style={{
-            background: 'rgba(244, 63, 94, 0.14)',
-            border: '1px solid rgba(244, 63, 94, 0.38)',
-            borderRadius: 12,
-            padding: '9px 12px',
-            fontSize: 12,
-            color: '#fda4af',
+            margin: '4px 18px 8px',
+            padding: '10px 14px',
+            borderRadius: 14,
+            background: 'rgba(239, 68, 68, 0.1)',
+            border: '1px solid rgba(239, 68, 68, 0.25)',
+            color: '#ef4444',
+            fontSize: 12.5,
+            lineHeight: 1.45,
             flexShrink: 0,
           }}
         >
@@ -519,843 +633,601 @@ export default function HistoryRowsPanel({
         </div>
       )}
 
-      {/* Loading Skeleton */}
-      {loading && !panel ? (
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-            padding: '10px 4px',
-          }}
-        >
-          <ShimmerListRows count={5} dark label="Loading on-chain history rows" />
+      {loading && allRows.length === 0 ? (
+        <div style={{ padding: '16px 18px' }}>
+          <ShimmerListRows count={6} />
         </div>
       ) : selectedRow ? (
         /* =========================================================
-           ROW DETAIL VIEW (Opened via Silent Click or Spoken Voice)
+           RECEIPT DETAIL VIEW
            ========================================================= */
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-            overflow: 'hidden',
-          }}
-        >
-          {/* Detail Sub-Header: Back to All Rows + Prev/Next + Read Aloud */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-              paddingBottom: 6,
-              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-              flexShrink: 0,
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => onSelectRowSilent(null)}
-              style={{
-                background: 'rgba(255, 255, 255, 0.07)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                color: '#fff7ed',
-                borderRadius: 999,
-                padding: '5px 11px',
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              ← All Rows ({filteredRows.length})
-            </button>
+        (() => {
+          const rd = selectedRow.receiptData;
+          const chip = resolveStatusChip(selectedRow);
+          const amt = resolveAmountParts(selectedRow);
+          const receiptPayload = buildReceiptForRow(selectedRow);
+          const hasExplorer =
+            Boolean(selectedRow.suiscanUrl) && /^https?:\/\//i.test(selectedRow.suiscanUrl);
+          const hasRealHash =
+            Boolean(selectedRow.digest) &&
+            !selectedRow.digest.startsWith('pay:') &&
+            !selectedRow.digest.startsWith('linq:') &&
+            !selectedRow.digest.startsWith('linq_off:');
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                onClick={() => onReadRowAloud(selectedRow.spokenDetail)}
-                style={{
-                  background: 'rgba(16, 185, 129, 0.15)',
-                  border: '1px solid rgba(52, 211, 153, 0.38)',
-                  color: '#6ee7b7',
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-                title="Read this row's details aloud"
-              >
-                🔊 Read
-              </button>
-              <button
-                type="button"
-                disabled={selectedIndexInVisible <= 0}
-                onClick={() => {
-                  const prev = filteredRows[selectedIndexInVisible - 1];
-                  if (prev) onSelectRowSilent(prev.digest);
-                }}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.06)',
-                  border: '1px solid rgba(255, 255, 255, 0.14)',
-                  color: selectedIndexInVisible > 0 ? '#fff7ed' : '#64748b',
-                  borderRadius: 8,
-                  padding: '4px 8px',
-                  fontSize: 11,
-                  cursor: selectedIndexInVisible > 0 ? 'pointer' : 'not-allowed',
-                }}
-                title="Previous row"
-              >
-                ‹ Prev
-              </button>
-              <button
-                type="button"
-                disabled={
-                  selectedIndexInVisible < 0 || selectedIndexInVisible >= filteredRows.length - 1
-                }
-                onClick={() => {
-                  const next = filteredRows[selectedIndexInVisible + 1];
-                  if (next) onSelectRowSilent(next.digest);
-                }}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.06)',
-                  border: '1px solid rgba(255, 255, 255, 0.14)',
-                  color:
-                    selectedIndexInVisible >= 0 &&
-                    selectedIndexInVisible < filteredRows.length - 1
-                      ? '#fff7ed'
-                      : '#64748b',
-                  borderRadius: 8,
-                  padding: '4px 8px',
-                  fontSize: 11,
-                  cursor:
-                    selectedIndexInVisible >= 0 &&
-                    selectedIndexInVisible < filteredRows.length - 1
-                      ? 'pointer'
-                      : 'not-allowed',
-                }}
-                title="Next row"
-              >
-                Next ›
-              </button>
-            </div>
-          </div>
+          const detailPairs: Array<{
+            label: string;
+            value: string;
+            copyValue?: string;
+            mono?: boolean;
+          }> = [];
+          if (rd?.payerBankName) {
+            detailPairs.push({ label: 'Bank', value: rd.payerBankName });
+          }
+          if (rd?.virtualAccountNumber) {
+            detailPairs.push({
+              label: 'Account Number',
+              value: rd.virtualAccountNumber,
+              copyValue: rd.virtualAccountNumber,
+              mono: true,
+            });
+          }
+          if (rd?.virtualAccountName) {
+            detailPairs.push({ label: 'Account Name', value: rd.virtualAccountName });
+          }
+          if (rd?.settledAmount && rd?.settledAsset) {
+            detailPairs.push({
+              label: 'Crypto Amount',
+              value: `${rd.settledAmount} ${rd.settledAsset}${rd.settlementChain ? ` (${rd.settlementChain.toUpperCase()})` : ''}`,
+              mono: true,
+            });
+          }
+          if (typeof rd?.fxRateNgn === 'number' && rd.fxRateNgn > 0) {
+            detailPairs.push({
+              label: 'Exchange Rate',
+              value: `₦${rd.fxRateNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })}`,
+              mono: true,
+            });
+          }
+          if (typeof rd?.iwalletFeeNgn === 'number' && rd.iwalletFeeNgn > 0) {
+            detailPairs.push({
+              label: 'iWallet Fee',
+              value: `₦${rd.iwalletFeeNgn.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${rd.iwalletFeeRatePct ? ` (${rd.iwalletFeeRatePct}%)` : ''}`,
+              mono: true,
+            });
+          }
+          if (!rd && selectedRow.counterpartyHandle) {
+            detailPairs.push({ label: 'Counterparty', value: selectedRow.counterpartyHandle });
+          } else if (!rd && selectedRow.counterpartyAddress) {
+            detailPairs.push({
+              label: 'Counterparty',
+              value: shortHex(selectedRow.counterpartyAddress),
+              copyValue: selectedRow.counterpartyAddress,
+              mono: true,
+            });
+          }
+          detailPairs.push({ label: 'Rail', value: receiptPayload.paymentRailLabel });
+          if (selectedRow.reference) {
+            detailPairs.push({
+              label: 'Reference',
+              value:
+                selectedRow.reference.length > 22
+                  ? shortHex(selectedRow.reference)
+                  : selectedRow.reference,
+              copyValue: selectedRow.reference,
+              mono: true,
+            });
+          }
+          if (hasRealHash) {
+            detailPairs.push({
+              label: 'Tx Hash',
+              value: shortHex(selectedRow.digest),
+              copyValue: selectedRow.digest,
+              mono: true,
+            });
+          }
 
-          {/* Scrollable Detail Content */}
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-              paddingRight: 4,
-            }}
-          >
+          return (
             <div
               style={{
-                background: 'rgba(0, 0, 0, 0.36)',
-                border: '1px solid rgba(251, 52, 1, 0.34)',
-                borderRadius: 14,
-                padding: '12px 14px',
+                flex: pageMode ? 'none' : 1,
+                minHeight: 0,
+                overflowY: pageMode ? 'visible' : 'auto',
+                padding: pageMode ? '4px 0 24px' : '8px 18px 20px',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 6,
+                gap: 14,
               }}
             >
+              {/* Floating Hero Summary Card */}
               <div
                 style={{
+                  borderRadius: 20,
+                  background: 'var(--hig-surface)',
+                  boxShadow: '0 2px 12px rgba(0, 0, 0, 0.04)',
+                  padding: '20px 16px 18px',
                   display: 'flex',
-                  justifyContent: 'space-between',
+                  flexDirection: 'column',
                   alignItems: 'center',
-                  gap: 8,
-                  flexWrap: 'wrap',
+                  textAlign: 'center',
+                  gap: 6,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 800,
-                      fontFamily: 'monospace',
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: 'rgba(251, 52, 1, 0.22)',
-                      border: '1px solid rgba(251, 52, 1, 0.52)',
-                      color: '#ffddd1',
-                    }}
-                  >
-                    ROW #{selectedRow.rowNumber}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background:
-                        selectedRow.status === 'SUCCESS'
-                          ? 'rgba(16, 185, 129, 0.18)'
-                          : 'rgba(244, 63, 94, 0.18)',
-                      border:
-                        selectedRow.status === 'SUCCESS'
-                          ? '1px solid rgba(52, 211, 153, 0.42)'
-                          : '1px solid rgba(244, 63, 94, 0.42)',
-                      color: selectedRow.status === 'SUCCESS' ? '#6ee7b7' : '#fda4af',
-                    }}
-                  >
-                    ✓ {selectedRow.status}
-                  </span>
-                </div>
-                <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#94a3b8' }}>
-                  {formatFullTime(selectedRow.timestamp)}
-                </span>
-              </div>
-
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#fff7ed', marginTop: 2 }}>
-                {selectedRow.title}
-              </div>
-              <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.68)' }}>
-                {selectedRow.subtitle}
-              </div>
-            </div>
-
-            {/* Digest & Suiscan Bar */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-                background: 'rgba(251, 52, 1, 0.1)',
-                border: '1px solid rgba(251, 52, 1, 0.32)',
-                borderRadius: 11,
-                padding: '8px 11px',
-                fontSize: 11.5,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
-                <span style={{ color: '#ff8d69', fontWeight: 700, flexShrink: 0 }}>Tx Digest:</span>
-                <code
-                  style={{
-                    color: '#fff7ed',
-                    fontFamily: 'monospace',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                  title={selectedRow.digest}
-                >
-                  {selectedRow.digest}
-                </code>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(selectedRow.digest)}
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.09)',
-                    border: '1px solid rgba(255, 255, 255, 0.16)',
-                    color: '#fff7ed',
-                    borderRadius: 6,
-                    padding: '3px 8px',
-                    fontSize: 10.5,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {copiedValue === selectedRow.digest ? '✓ Copied' : 'Copy'}
-                </button>
-                <a
-                  href={selectedRow.suiscanUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    color: '#ff8d69',
-                    fontWeight: 700,
-                    textDecoration: 'underline',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  Suiscan ↗
-                </a>
-              </div>
-            </div>
-
-            {/* KPI Metrics Grid */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                gap: 8,
-              }}
-            >
-              {selectedRow.amountFormatted && (
+                <FloatingStatusIcon row={selectedRow} />
                 <div
                   style={{
-                    background: 'rgba(0, 0, 0, 0.42)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: 10,
-                    padding: '8px 10px',
+                    fontSize: 27,
+                    fontWeight: 750,
+                    letterSpacing: '-0.03em',
+                    fontVariantNumeric: 'tabular-nums',
+                    color: amt.isIncoming ? '#10b981' : 'var(--hig-label)',
+                    marginTop: 4,
                   }}
                 >
-                  <div style={{ fontSize: 10, color: '#94a3b8' }}>Amount / Impact</div>
+                  {amt.signedText}
+                </div>
+                {amt.secondary && (
                   <div
                     style={{
                       fontSize: 13,
-                      fontWeight: 700,
-                      fontFamily: 'monospace',
-                      color:
-                        selectedRow.direction === 'IN'
-                          ? '#6ee7b7'
-                          : selectedRow.direction === 'OUT'
-                            ? '#ffb366'
-                            : '#fff7ed',
-                      marginTop: 2,
+                      color: 'var(--hig-label-secondary)',
+                      fontVariantNumeric: 'tabular-nums',
                     }}
                   >
-                    {selectedRow.amountFormatted}
+                    {amt.secondary}
                   </div>
+                )}
+                <div style={{ fontSize: 14, fontWeight: 620, color: 'var(--hig-label)' }}>
+                  {resolveCardTitle(selectedRow)}
                 </div>
-              )}
-
-              <div
-                style={{
-                  background: 'rgba(0, 0, 0, 0.42)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: 10,
-                  padding: '8px 10px',
-                }}
-              >
-                <div style={{ fontSize: 10, color: '#94a3b8' }}>Protocol & Action</div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 600,
-                    fontFamily: 'monospace',
-                    color: '#fff7ed',
-                    marginTop: 2,
-                  }}
-                >
-                  {selectedRow.protocol} :: {selectedRow.action}
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 650,
+                      padding: '3px 10px',
+                      borderRadius: 999,
+                      background: chip.bg,
+                      color: chip.color,
+                    }}
+                  >
+                    {chip.label}
+                  </span>
+                  <span style={{ fontSize: 12, color: 'var(--hig-label-tertiary)' }}>
+                    {formatFullTimestamp(selectedRow.timestamp)}
+                  </span>
                 </div>
               </div>
 
-              {(selectedRow.counterpartyHandle || selectedRow.counterpartyAddress) && (
-                <div
-                  style={{
-                    background: 'rgba(0, 0, 0, 0.42)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: 10,
-                    padding: '8px 10px',
-                  }}
-                >
-                  <div style={{ fontSize: 10, color: '#94a3b8' }}>Counterparty</div>
+              {/* Floating Details Card */}
+              <div
+                style={{
+                  borderRadius: 18,
+                  background: 'var(--hig-surface)',
+                  boxShadow: '0 2px 12px rgba(0, 0, 0, 0.04)',
+                  overflow: 'hidden',
+                }}
+              >
+                {detailPairs.map((item, idx) => (
                   <div
+                    key={item.label}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      gap: 6,
-                      marginTop: 2,
+                      gap: 12,
+                      padding: '12px 16px',
+                      borderTop: idx === 0 ? 'none' : '1px solid var(--hig-separator)',
                     }}
                   >
-                    <span
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 700,
-                        color: selectedRow.counterpartyHandle ? '#6ee7b7' : '#e2e8f0',
-                        fontFamily: 'monospace',
-                      }}
-                      title={selectedRow.counterpartyAddress || ''}
-                    >
-                      {selectedRow.counterpartyHandle
-                        ? `${selectedRow.counterpartyHandle} (${selectedRow.counterpartyDomain || ''})`
-                        : shortHex(selectedRow.counterpartyAddress)}
+                    <span style={{ fontSize: 12.5, color: 'var(--hig-label-secondary)', flexShrink: 0 }}>
+                      {item.label}
                     </span>
-                    {selectedRow.counterpartyAddress && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(selectedRow.counterpartyAddress!)}
-                        style={{
-                          background: 'rgba(255,255,255,0.08)',
-                          border: '1px solid rgba(255,255,255,0.15)',
-                          color: '#fff7ed',
-                          borderRadius: 5,
-                          padding: '1px 6px',
-                          fontSize: 9.5,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {copiedValue === selectedRow.counterpartyAddress ? '✓' : 'Copy'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {selectedRow.checkpoint !== null && (
-                <div
-                  style={{
-                    background: 'rgba(0, 0, 0, 0.42)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: 10,
-                    padding: '8px 10px',
-                  }}
-                >
-                  <div style={{ fontSize: 10, color: '#94a3b8' }}>Sui Checkpoint</div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 600,
-                      fontFamily: 'monospace',
-                      color: '#cbd5e1',
-                      marginTop: 2,
-                    }}
-                  >
-                    #{selectedRow.checkpoint.toLocaleString('en-US')}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Balance Changes */}
-            {selectedRow.balanceChanges.length > 0 && (
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: 12,
-                  padding: '9px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: '#fdba74' }}>
-                  On-Chain Balance Changes ({selectedRow.balanceChanges.length})
-                </div>
-                {selectedRow.balanceChanges.map((bc, idx) => {
-                  const isNeg = bc.amount.startsWith('-');
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                        fontSize: 11.5,
-                        fontFamily: 'monospace',
-                        padding: '4px 8px',
-                        borderRadius: 8,
-                        background: 'rgba(0, 0, 0, 0.32)',
-                      }}
-                    >
-                      <span style={{ color: '#cbd5e1' }} title={bc.owner}>
-                        {bc.ownerHandle
-                          ? `${bc.ownerHandle} (${shortHex(bc.owner)})`
-                          : shortHex(bc.owner)}
-                      </span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                       <span
                         style={{
-                          fontWeight: 700,
-                          color: isNeg ? '#fda4af' : '#6ee7b7',
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: 'var(--hig-label)',
+                          fontFamily: item.mono ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : undefined,
+                          textAlign: 'right',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        {bc.formattedAmount}
+                        {item.value}
                       </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Move Calls & Emitted Events */}
-            {(selectedRow.moveCalls.length > 0 || selectedRow.events.length > 0) && (
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.025)',
-                  border: '1px solid rgba(255, 255, 255, 0.07)',
-                  borderRadius: 12,
-                  padding: '9px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                {selectedRow.moveCalls.length > 0 && (
-                  <>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, color: '#ff8d69' }}>
-                      Move Calls ({selectedRow.moveCalls.length})
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                      {selectedRow.moveCalls.map((mc, idx) => (
-                        <span
-                          key={idx}
+                      {item.copyValue && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(item.copyValue!)}
                           style={{
-                            fontSize: 10.5,
-                            fontFamily: 'monospace',
+                            border: 'none',
+                            background: 'var(--hig-fill-tertiary)',
+                            color:
+                              copiedValue === item.copyValue
+                                ? '#10b981'
+                                : 'var(--hig-label-secondary)',
+                            borderRadius: 999,
                             padding: '3px 8px',
-                            borderRadius: 6,
-                            background: 'rgba(251, 52, 1, 0.12)',
-                            border: '1px solid rgba(251, 52, 1, 0.32)',
-                            color: '#ffddd1',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            flexShrink: 0,
                           }}
-                          title={`${mc.packageAddress}::${mc.module}::${mc.function}`}
                         >
-                          {mc.module}::{mc.function}
-                        </span>
-                      ))}
+                          {copiedValue === item.copyValue ? 'Copied' : 'Copy'}
+                        </button>
+                      )}
                     </div>
-                  </>
-                )}
+                  </div>
+                ))}
+              </div>
 
-                {selectedRow.events.length > 0 && (
-                  <>
+              {/* Actions */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => printProfessionalReceipt(receiptPayload)}
+                    style={{
+                      flex: 1,
+                      minHeight: 44,
+                      borderRadius: 9999,
+                      border: 'none',
+                      background: 'var(--hig-label)',
+                      color: 'var(--hig-surface)',
+                      fontSize: 13.5,
+                      fontWeight: 640,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Print / Save PDF Receipt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadProfessionalReceipt(receiptPayload)}
+                    style={{
+                      minHeight: 44,
+                      padding: '0 18px',
+                      borderRadius: 9999,
+                      border: '1px solid var(--hig-separator)',
+                      background: 'var(--hig-surface)',
+                      color: 'var(--hig-label)',
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Download
+                  </button>
+                </div>
+
+                {hasExplorer && (
+                  <a
+                    href={selectedRow.suiscanUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      minHeight: 40,
+                      borderRadius: 9999,
+                      border: '1px solid var(--hig-separator)',
+                      background: 'var(--hig-surface)',
+                      color: 'var(--hig-label-secondary)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    View On-Chain Explorer ↗
+                  </a>
+                )}
+              </div>
+
+              {selectedRow.balanceChanges.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTechDetails((prev) => !prev)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--hig-label-tertiary)',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      padding: '2px 0',
+                    }}
+                  >
+                    {showTechDetails ? 'Hide on-chain breakdown ▴' : 'Show on-chain breakdown ▾'}
+                  </button>
+                  {showTechDetails && (
                     <div
                       style={{
-                        fontSize: 10.5,
-                        fontWeight: 700,
-                        color: '#ffb9a1',
-                        marginTop: selectedRow.moveCalls.length > 0 ? 4 : 0,
+                        marginTop: 8,
+                        borderRadius: 14,
+                        background: 'var(--hig-surface)',
+                        padding: '10px 14px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        fontSize: 11.5,
+                        color: 'var(--hig-label-secondary)',
                       }}
                     >
-                      On-Chain Events ({selectedRow.events.length})
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      {selectedRow.events.map((ev, idx) => (
+                      {selectedRow.balanceChanges.map((bc, idx) => (
                         <div
-                          key={idx}
-                          style={{
-                            fontSize: 10.5,
-                            fontFamily: 'monospace',
-                            padding: '5px 8px',
-                            borderRadius: 7,
-                            background: 'rgba(0, 0, 0, 0.35)',
-                            color: '#e2e8f0',
-                            wordBreak: 'break-all',
-                          }}
+                          key={`${bc.owner}-${idx}`}
+                          style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}
                         >
-                          <strong style={{ color: '#ddd6fe' }}>{ev.shortName}</strong>
-                          {ev.data && Object.keys(ev.data).length > 0 ? (
-                            <span style={{ color: '#94a3b8' }}>
-                              {' '}
-                              — {JSON.stringify(ev.data).slice(0, 200)}
-                            </span>
-                          ) : null}
+                          <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                            {bc.ownerHandle || shortHex(bc.owner)}
+                          </span>
+                          <span
+                            style={{
+                              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                              fontWeight: 650,
+                              color: bc.formattedAmount.startsWith('+')
+                                ? '#10b981'
+                                : 'var(--hig-label)',
+                            }}
+                          >
+                            {bc.formattedAmount}
+                          </span>
                         </div>
                       ))}
                     </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()
       ) : (
         /* =========================================================
-           SCROLLABLE ROWS LIST VIEW (Default View)
+           FLOATING CAPSULE FILTER CHIPS + FLOATING WHITE CARDS LIST
            ========================================================= */
         <div
           style={{
-            flex: 1,
+            flex: pageMode ? 'none' : 1,
             minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
-            overflow: 'hidden',
+            overflow: pageMode ? 'visible' : 'hidden',
           }}
         >
-          {/* Filter Pills + Search Input */}
+          {/* Floating Horizontal Filter Pills (Reference Style: solid ink active, white capsules inactive) */}
           <div
+            role="tablist"
+            aria-label="Filter transactions"
             style={{
               display: 'flex',
-              flexDirection: 'column',
-              gap: 7,
+              alignItems: 'center',
+              gap: 8,
+              padding: pageMode ? '2px 0 14px' : '6px 18px 12px',
+              overflowX: 'auto',
+              scrollbarWidth: 'none',
               flexShrink: 0,
             }}
           >
-            <div style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 2 }}>
-              {(
-                [
-                  { id: 'all', label: `All (${counts.all})` },
-                  { id: 'send', label: `Sent ↗ (${counts.send})` },
-                  { id: 'receive', label: `Received ↙ (${counts.receive})` },
-                  { id: 'guardrails', label: `Guardrails (${counts.guardrails})` },
-                  { id: 'launchpad', label: `Launchpad (${counts.launchpad})` },
-                ] as Array<{ id: HistoryFilterTab; label: string }>
-              ).map((tab) => {
-                const active = categoryFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => onCategoryChange(tab.id)}
-                    style={{
-                      background: active
-                        ? 'rgba(255, 148, 41, 0.22)'
-                        : 'rgba(255, 255, 255, 0.04)',
-                      border: active
-                        ? '1px solid rgba(255, 148, 41, 0.55)'
-                        : '1px solid rgba(255, 255, 255, 0.1)',
-                      color: active ? '#fff7ed' : '#94a3b8',
-                      borderRadius: 999,
-                      padding: '4px 10px',
-                      fontSize: 10.8,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search rows by @user, token, action, #row, or digest..."
-                style={{
-                  flex: 1,
-                  background: 'rgba(0, 0, 0, 0.36)',
-                  border: '1px solid rgba(255, 255, 255, 0.12)',
-                  borderRadius: 10,
-                  padding: '6px 10px',
-                  color: '#fff7ed',
-                  fontSize: 11.5,
-                  outline: 'none',
-                }}
-              />
-              {searchQuery && (
+            {(
+              [
+                { id: 'all' as const, label: 'All' },
+                { id: 'receive' as const, label: 'Deposit of funds' },
+                { id: 'send' as const, label: 'Withdrawal of funds' },
+                { id: 'cash' as const, label: '₦ Bank' },
+              ]
+            ).map((tab) => {
+              const active = activeVisualTab === tab.id;
+              return (
                 <button
+                  key={tab.id}
                   type="button"
-                  onClick={() => onSearchChange('')}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => selectVisualTab(tab.id)}
                   style={{
-                    background: 'rgba(255,255,255,0.06)',
-                    border: '1px solid rgba(255,255,255,0.12)',
-                    color: '#cbd5e1',
-                    borderRadius: 8,
-                    padding: '5px 8px',
-                    fontSize: 10.5,
+                    border: active ? '1px solid transparent' : '1px solid var(--hig-separator)',
+                    borderRadius: 9999,
+                    padding: '8px 16px',
+                    background: active ? 'var(--hig-label)' : 'var(--hig-surface)',
+                    color: active ? 'var(--hig-surface)' : 'var(--hig-label-secondary)',
+                    fontSize: 13,
+                    fontWeight: active ? 620 : 520,
+                    boxShadow: active ? '0 3px 10px rgba(0,0,0,0.12)' : '0 1px 4px rgba(0,0,0,0.04)',
                     cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'all 0.16s ease',
                   }}
                 >
-                  Clear
+                  {tab.label}
                 </button>
-              )}
-            </div>
-
-            <div
-              style={{
-                fontSize: 10.8,
-                color: 'rgba(255, 216, 176, 0.72)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span>🎙️ Tap mic &amp; say &ldquo;Open row 2&rdquo; — or click any row for details</span>
-              {filteredRows.length !== allRows.length && (
-                <span style={{ fontFamily: 'monospace' }}>
-                  Showing {filteredRows.length} of {allRows.length}
-                </span>
-              )}
-            </div>
+              );
+            })}
           </div>
 
-          {/* Scrollable Rows Viewport */}
+          {/* Floating Individual Transaction Cards */}
           <div
             role="list"
-            aria-label="History rows"
+            aria-label="Transactions"
             style={{
-              flex: 1,
+              flex: pageMode ? 'none' : 1,
               minHeight: 0,
-              overflowY: 'auto',
+              overflowY: pageMode ? 'visible' : 'auto',
+              padding: pageMode ? '2px 0 28px' : '2px 18px 20px',
               display: 'flex',
               flexDirection: 'column',
-              gap: 6,
-              paddingRight: 4,
+              gap: 10,
             }}
           >
             {filteredRows.length === 0 ? (
               <div
                 style={{
-                  padding: '28px 14px',
+                  padding: '44px 20px',
                   textAlign: 'center',
-                  color: '#94a3b8',
-                  fontSize: 12.5,
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  border: '1px dashed rgba(255, 255, 255, 0.1)',
-                  borderRadius: 14,
+                  color: 'var(--hig-label-tertiary)',
+                  fontSize: 13.5,
+                  lineHeight: 1.55,
+                  borderRadius: 18,
+                  background: 'var(--hig-surface)',
                 }}
               >
                 {allRows.length === 0
-                  ? 'No on-chain transactions recorded for this iWallet yet.'
-                  : 'No history rows match the current filter.'}
+                  ? 'No transactions yet. Your deposits, transfers, and ₦ Naira bank cash-outs will appear here automatically.'
+                  : 'No transactions in this category yet.'}
               </div>
             ) : (
               filteredRows.map((row) => {
-                const badge = rowBadgePalette(row);
+                const amt = resolveAmountParts(row);
+                const rail = resolveCardRailLabel(row);
+                const failed = isRowFailed(row);
                 return (
                   <button
                     key={row.digest || row.rowNumber}
                     type="button"
                     role="listitem"
-                    onClick={() => onSelectRowSilent(row.digest)}
+                    onClick={() => {
+                      setShowTechDetails(false);
+                      onSelectRowSilent(row.digest);
+                    }}
                     style={{
                       width: '100%',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      gap: 10,
-                      padding: '9px 11px',
-                      borderRadius: 13,
-                      background: 'rgba(255, 255, 255, 0.03)',
-                      border: '1px solid rgba(255, 255, 255, 0.09)',
-                      color: '#fff7ed',
+                      gap: 12,
+                      padding: '13px 15px',
+                      borderRadius: 18,
+                      border: '1px solid var(--hig-separator)',
+                      background: 'var(--hig-surface)',
+                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.035)',
+                      color: 'var(--hig-label)',
                       cursor: 'pointer',
                       textAlign: 'left',
-                      transition: 'border-color 0.14s ease, background 0.14s ease',
                       flexShrink: 0,
+                      transition: 'transform 0.14s ease, box-shadow 0.14s ease',
                     }}
                     onMouseEnter={(e) => {
-                      e.currentTarget.style.borderColor = 'rgba(255, 148, 41, 0.48)';
-                      e.currentTarget.style.background = 'rgba(255, 148, 41, 0.09)';
+                      e.currentTarget.style.transform = 'translateY(-1px)';
+                      e.currentTarget.style.boxShadow = '0 6px 18px rgba(0, 0, 0, 0.07)';
                     }}
                     onMouseLeave={(e) => {
-                      e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.09)';
-                      e.currentTarget.style.background = 'rgba(255, 255, 255, 0.03)';
+                      e.currentTarget.style.transform = 'translateY(0)';
+                      e.currentTarget.style.boxShadow = '0 2px 10px rgba(0, 0, 0, 0.035)';
                     }}
                   >
+                    {/* Left: Circular Status Icon + Name & Rail Subtitle */}
                     <div
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 10,
+                        gap: 12,
                         minWidth: 0,
                         flex: 1,
                       }}
                     >
-                      {/* Row Number + Direction Icon */}
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          flexShrink: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            minWidth: 28,
-                            textAlign: 'center',
-                            fontSize: 10.5,
-                            fontWeight: 700,
-                            fontFamily: 'monospace',
-                            padding: '3px 6px',
-                            borderRadius: 7,
-                            background: 'rgba(0, 0, 0, 0.48)',
-                            border: '1px solid rgba(255, 255, 255, 0.12)',
-                            color: '#fed7aa',
-                          }}
-                        >
-                          #{row.rowNumber}
-                        </span>
-                        <span
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 8,
-                            background: badge.bg,
-                            border: badge.border,
-                            color: badge.color,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontSize: 12.5,
-                            fontWeight: 800,
-                          }}
-                        >
-                          {badge.icon}
-                        </span>
-                      </div>
-
-                      {/* Title + Subtitle + Timestamp */}
+                      <FloatingStatusIcon row={row} />
                       <div
                         style={{
                           display: 'flex',
                           flexDirection: 'column',
-                          gap: 2,
+                          gap: 3,
                           minWidth: 0,
                           flex: 1,
                         }}
                       >
                         <div
                           style={{
-                            fontSize: 12.8,
-                            fontWeight: 700,
-                            color: '#fff7ed',
+                            fontSize: 14.5,
+                            fontWeight: 620,
+                            letterSpacing: '-0.015em',
+                            color: 'var(--hig-label)',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {row.title}
+                          {resolveCardTitle(row)}
                         </div>
                         <div
                           style={{
-                            fontSize: 10.8,
-                            color: '#94a3b8',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 12,
+                            color: 'var(--hig-label-secondary)',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {formatRowTime(row.timestamp)} • {row.subtitle}
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 16,
+                              height: 16,
+                              borderRadius: '50%',
+                              background: rail.badgeBg,
+                              color: rail.badgeColor,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: 10,
+                              fontWeight: 800,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {rail.badgeText}
+                          </span>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {rail.detail}
+                            {failed ? ' · Refunded' : ''}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Right Side: Amount Pill + Chevron */}
+                    {/* Right: Bold Signed Amount + Crisp Date */}
                     <div
                       style={{
                         display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
+                        flexDirection: 'column',
+                        alignItems: 'flex-end',
+                        gap: 3,
                         flexShrink: 0,
                       }}
                     >
-                      {row.amountFormatted && (
-                        <span
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: 700,
-                            fontFamily: 'monospace',
-                            color:
-                              row.direction === 'IN'
-                                ? '#6ee7b7'
-                                : row.direction === 'OUT'
-                                  ? '#ffb366'
-                                  : '#cbd5e1',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {row.amountFormatted}
-                        </span>
-                      )}
-                      <span style={{ color: '#fdba74', fontSize: 15, fontWeight: 700 }}>›</span>
+                      <span
+                        style={{
+                          fontSize: 14.5,
+                          fontWeight: 700,
+                          letterSpacing: '-0.015em',
+                          fontVariantNumeric: 'tabular-nums',
+                          color: failed
+                            ? 'var(--hig-label-tertiary)'
+                            : amt.isIncoming
+                              ? '#10b981'
+                              : 'var(--hig-label)',
+                          textDecoration: failed ? 'line-through' : 'none',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {amt.signedText}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          color: 'var(--hig-label-tertiary)',
+                          fontVariantNumeric: 'tabular-nums',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {formatCompactDate(row.timestamp)}
+                      </span>
                     </div>
                   </button>
                 );
@@ -1368,19 +1240,19 @@ export default function HistoryRowsPanel({
                 disabled={loadingMore}
                 onClick={onLoadMore}
                 style={{
-                  marginTop: 4,
-                  background: 'rgba(255, 138, 43, 0.14)',
-                  border: '1px solid rgba(255, 148, 41, 0.36)',
-                  color: '#ffb366',
-                  borderRadius: 11,
-                  padding: '8px 12px',
-                  fontSize: 11.5,
-                  fontWeight: 700,
+                  minHeight: 42,
+                  borderRadius: 9999,
+                  border: '1px solid var(--hig-separator)',
+                  background: 'var(--hig-surface)',
+                  color: 'var(--hig-label)',
+                  fontSize: 13,
+                  fontWeight: 600,
                   cursor: loadingMore ? 'wait' : 'pointer',
                   flexShrink: 0,
+                  marginTop: 2,
                 }}
               >
-                {loadingMore ? 'Loading older rows…' : 'Load older on-chain history rows ↓'}
+                {loadingMore ? 'Loading older transactions…' : 'Load older transactions'}
               </button>
             )}
           </div>

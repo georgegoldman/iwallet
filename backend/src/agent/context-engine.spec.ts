@@ -5,11 +5,13 @@ import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
   classifyTurnDomains,
+  groundCrossChainIntent,
   groundEntitiesFromMemory,
   isDirectWalletBalanceQuery,
   isPlatformBuyDiscoveryQuery,
   isPureLiveBalanceFastPathEligible,
   parseBrowseNftMarketplaceFastPath,
+  selectNearIntentsSubIntentTools,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
   tryDeterministicToolReply,
@@ -23,6 +25,7 @@ import { normalizeUserVoicePersona } from '../live-voice/voice-persona.js';
 import { sanitizeSelectedNftArtwork } from './agent.service.js';
 import { advanceSharedMemory, createInitialSharedMemory } from './shared-memory.js';
 import { MCP_TOOLS } from '../mcp/tools/index.js';
+import { classifyMcpError } from '../mcp/tools/envelope.js';
 import { executeTransferCoin } from '../mcp/tools/transfer-coin.tool.js';
 import { resolvePlatformRecipient } from '../suins_match.js';
 import type { AgentUserFact } from '../memory/memory.types.js';
@@ -762,5 +765,269 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
         `Must NOT hijack "${nonMarket}" with Marketplace Browser fast-path`
       );
     }
+  });
+
+  it('routes breaking-news headline impact queries with wallet + market tools and never maps MARKET_NOT_FOUND to INTERNAL_ERROR', () => {
+    const prompt =
+      'Analyze how this headline impacts the market and my trades: "Protocol exploit reported: Kai Finance (Sui) $448,000 drained"';
+    const domains = classifyTurnDomains(prompt);
+    assert.ok(domains.has('wallet_balance'), 'Expected wallet_balance for "my trades"');
+    assert.ok(domains.has('market_intel'), 'Expected market_intel for exploit headline');
+    assert.ok(domains.has('market_forecast'), 'Expected market_forecast for headline impact');
+
+    assert.equal(classifyMcpError(new Error('MARKET_NOT_FOUND')).code, 'NOT_FOUND');
+    assert.equal(
+      classifyMcpError(new Error('No active market matched: MARKET_NOT_FOUND')).code,
+      'NOT_FOUND'
+    );
+  });
+
+  it('routes Stellar/XLM sends (even mentioning Sui funding) to stellar_rail and Stellar/cross-chain swaps to near_intents', () => {
+    const catalog = buildFullOpenAIToolCatalog();
+
+    for (const sendPrompt of [
+      'send 1 xlm to @test2',
+      'send 1xlm to @test2',
+      'I want to send one X L M to test two.',
+      'send 1 xlm from my sui balance to @test2',
+      'send 5 xlm to GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+    ]) {
+      const domains = classifyTurnDomains(sendPrompt);
+      assert.deepEqual([...domains], ['stellar_rail'], `Expected pure stellar_rail for "${sendPrompt}"`);
+      const tools = selectScopedToolsForTurn(catalog, domains, sendPrompt).map(
+        (t: any) => t.function.name
+      );
+      assert.ok(
+        tools.includes('stellar_prepare_zk_transfer'),
+        `Expected stellar_prepare_zk_transfer for "${sendPrompt}"`
+      );
+      assert.equal(
+        tools.includes('send_asset'),
+        false,
+        `Must NOT mount Sui send_asset for "${sendPrompt}"`
+      );
+    }
+
+    for (const swapPrompt of ['swap 5 xlm to usdc', 'swap 1 sui to xlm', 'swap 5xlm to usdc']) {
+      const domains = classifyTurnDomains(swapPrompt);
+      assert.deepEqual([...domains], ['near_intents'], `Expected pure near_intents for "${swapPrompt}"`);
+      const tools = selectScopedToolsForTurn(catalog, domains, swapPrompt).map(
+        (t: any) => t.function.name
+      );
+      assert.ok(
+        tools.includes('near_intents_prepare_swap'),
+        `Expected near_intents_prepare_swap for "${swapPrompt}"`
+      );
+    }
+
+    const persona = normalizeUserVoicePersona({
+      gender: 'feminine',
+      voiceName: 'Aoede',
+      dictionStyle: 'natural',
+      accentLocale: 'en-US',
+    });
+    const livePrompt = assembleLiveVoiceContextPacket({
+      callName: 'iWallet',
+      pronunciation: 'iWallet',
+      suinsName: 'test.iwallet.sui',
+      voicePersona: persona,
+      memoryPromptBlock: '',
+      recentHistory: [],
+    });
+    assert.match(livePrompt, /Stellar\/XLM/i);
+    assert.match(livePrompt, /NEAR Intents/i);
+  });
+
+  it('normalizes spoken XLM/handle ASR transcripts and strips Gemini Live emotion metadata tags', async () => {
+    const {
+      normalizeVoiceAsrTranscript,
+      sanitizeEnglishTranscript,
+      stripAffectiveEmotionMetadata,
+    } = await import('../live-voice/live-voice.service.js');
+    const { stripInternalToolNames } = await import('../orchestrator/briefing.js');
+
+    assert.equal(
+      normalizeVoiceAsrTranscript('I want to send one X L M to test two.'),
+      'I want to send 1 XLM to test2.'
+    );
+    assert.equal(
+      normalizeVoiceAsrTranscript('send 1xlm to @test2'),
+      'send 1 XLM to @test2'
+    );
+    assert.equal(
+      normalizeVoiceAsrTranscript('transfer two point five X L M to alice three'),
+      'transfer 2.5 XLM to alice3'
+    );
+
+    const leaked =
+      'emotion_user calmemotion_model disappointment\nThere was a problem completing your request.';
+    assert.equal(
+      sanitizeEnglishTranscript(leaked).trim(),
+      'There was a problem completing your request.'
+    );
+    assert.equal(
+      stripAffectiveEmotionMetadata('emotion_user neutral emotion_model helpful Sending 1 XLM now.').trim(),
+      'Sending 1 XLM now.'
+    );
+    assert.equal(
+      stripInternalToolNames('emotion_user calmemotion_model disappointment Sending 1 XLM now.'),
+      'Sending 1 XLM now.'
+    );
+    // Must not touch ordinary English sentences containing "emotion"
+    assert.equal(
+      sanitizeEnglishTranscript('Keep your emotion calm while trading.'),
+      'Keep your emotion calm while trading.'
+    );
+  });
+
+  it('grounds cross-chain intents structurally, scopes NEAR Intents to 1 sub-intent tool, and keeps Context Packets ultra-compact without prompt bloat', () => {
+    const catalog = buildFullOpenAIToolCatalog();
+
+    // 1. Exact equivalent-value send ("send SUI equivalent to 1 XLM to @test")
+    const suiFromXlm = groundCrossChainIntent('send SUI equivalent to 1 XLM to @test');
+    assert.deepEqual(suiFromXlm, {
+      action: 'prepare_swap',
+      kind: 'equivalent_send',
+      originAsset: 'XLM',
+      originChain: 'stellar',
+      destinationAsset: 'SUI',
+      destinationChain: 'sui',
+      amount: 1,
+      swapType: 'EXACT_INPUT',
+      recipient: '@test',
+      confidence: 'exact',
+    });
+
+    // 2. "worth of" phrasing & Stellar -> Solana equivalent send
+    const worthOf = groundCrossChainIntent('send 1 XLM worth of SUI to @test');
+    assert.equal(worthOf?.confidence, 'exact');
+    assert.equal(worthOf?.originAsset, 'XLM');
+    assert.equal(worthOf?.destinationAsset, 'SUI');
+    assert.equal(worthOf?.swapType, 'EXACT_INPUT');
+    assert.equal(worthOf?.recipient, '@test');
+
+    const solFromXlm = groundCrossChainIntent('send SOL equivalent to 2 XLM to @test');
+    assert.equal(solFromXlm?.confidence, 'exact');
+    assert.equal(solFromXlm?.originAsset, 'XLM');
+    assert.equal(solFromXlm?.originChain, 'stellar');
+    assert.equal(solFromXlm?.destinationAsset, 'SOL');
+    assert.equal(solFromXlm?.destinationChain, 'sol');
+    assert.equal(solFromXlm?.amount, 2);
+    assert.equal(solFromXlm?.swapType, 'EXACT_INPUT');
+    assert.equal(solFromXlm?.recipient, '@test');
+
+    // 3. EXACT_OUTPUT source-funded send ("send 0.5 SUI from my XLM to @test")
+    const fundedSend = groundCrossChainIntent('send 0.5 SUI from my XLM to @test');
+    assert.equal(fundedSend?.confidence, 'exact');
+    assert.equal(fundedSend?.originAsset, 'XLM');
+    assert.equal(fundedSend?.originChain, 'stellar');
+    assert.equal(fundedSend?.destinationAsset, 'SUI');
+    assert.equal(fundedSend?.destinationChain, 'sui');
+    assert.equal(fundedSend?.amount, 0.5);
+    assert.equal(fundedSend?.swapType, 'EXACT_OUTPUT');
+    assert.equal(fundedSend?.recipient, '@test');
+
+    // 4. Messy voice ASR Turn 1 without explicit destination asset ("...send wha tever ... equi vale nt to 1 XLM to test.")
+    const messyAsr = groundCrossChainIntent(
+      'How mu ch ex cellen t jo in is to send or or how much I see come ba ck okay send wha tever I want to see the re is equi vale nt to 1 XLM to test.'
+    );
+    assert.equal(messyAsr?.action, 'prepare_swap');
+    assert.equal(messyAsr?.originAsset, 'XLM');
+    assert.equal(messyAsr?.originChain, 'stellar');
+    assert.equal(messyAsr?.destinationAsset, 'SUI');
+    assert.equal(messyAsr?.destinationChain, 'sui');
+    assert.equal(messyAsr?.amount, 1);
+    assert.equal(messyAsr?.swapType, 'EXACT_INPUT');
+    assert.equal(messyAsr?.recipient, '@test');
+    assert.equal(messyAsr?.confidence, 'inferred');
+    assert.deepEqual(
+      [...classifyTurnDomains('okay send wha tever is equi vale nt to 1 XLM to test.')],
+      ['near_intents']
+    );
+
+    // 5. Memory alias substitution + compound turn protection
+    const aliasSend = groundCrossChainIntent('send SUI equivalent to 1 XLM to my brother', {
+      groundedAliases: [
+        { alias: 'brother', category: 'contact', target: 'david.iwallet.sui', rawValue: '@david' },
+      ],
+    });
+    assert.equal(aliasSend?.recipient, 'david.iwallet.sui');
+
+    const compoundSend = groundCrossChainIntent(
+      'Remember @test is my friend and send SUI equivalent to 1 XLM to @test'
+    );
+    assert.equal(compoundSend?.confidence, 'inferred');
+
+    // 6. Preserves standalone Stellar XLM send funded by Sui balance on stellar_rail
+    assert.equal(groundCrossChainIntent('send 1 XLM from my Sui balance to @test2'), null);
+    assert.deepEqual(
+      [...classifyTurnDomains('send 1 XLM from my Sui balance to @test2')],
+      ['stellar_rail']
+    );
+
+    // 7. Swap pair without recipient never treats dest token symbol as a recipient
+    const swapNoRecip = groundCrossChainIntent('swap 5 XLM to BONK');
+    assert.equal(swapNoRecip?.originAsset, 'XLM');
+    assert.equal(swapNoRecip?.destinationAsset, 'BONK');
+    assert.equal(swapNoRecip?.recipient, undefined);
+
+    // 8. Sub-intent tool scoping mounts strictly 1 exact NEAR Intents tool (zero schema bloat)
+    assert.deepEqual(
+      selectNearIntentsSubIntentTools('send SUI equivalent to 1 XLM to @test'),
+      ['near_intents_prepare_swap']
+    );
+    assert.deepEqual(
+      selectNearIntentsSubIntentTools('quote 2 XLM to SUI'),
+      ['near_intents_quote_swap']
+    );
+    assert.deepEqual(
+      selectNearIntentsSubIntentTools('check my bridge status'),
+      ['near_intents_swap_status']
+    );
+    assert.deepEqual(
+      selectNearIntentsSubIntentTools('which cross-chain tokens are supported?'),
+      ['near_intents_list_tokens']
+    );
+
+    const niDomains = classifyTurnDomains('send SUI equivalent to 1 XLM to @test');
+    const niTools = selectScopedToolsForTurn(
+      catalog,
+      niDomains,
+      'send SUI equivalent to 1 XLM to @test'
+    ).map((t: any) => t.function.name);
+    assert.deepEqual(niTools, ['near_intents_prepare_swap']);
+
+    // 9. Context Packet for pure cross-chain turn is ultra-compact (<750 chars), mounts structured
+    //    `bound_rails` + `cross_chain_intent` JSON, and strips Sui-only prompt noise!
+    const persona = normalizeUserVoicePersona({
+      gender: 'masculine',
+      voiceName: 'Charon',
+      dictionStyle: 'natural',
+      accentLocale: 'en-US',
+    });
+    const niPacket = assembleAgentContextPacket({
+      agentCallName: 'test2',
+      agentPronunciation: 'test2',
+      suinsName: 'test2.iwallet.sui',
+      identityId: '0x371866c23e9b73d8548dd6783575557a2711da4fa2d017c27ce70835ef612598',
+      custodyMode: 'user-machine',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: niDomains,
+      groundedAliases: [],
+      memoryPromptBlock: '',
+      boundRails: { sui: true, stellar: true, solana: false },
+      groundedCrossChainIntent: suiFromXlm,
+    });
+    assert.ok(
+      niPacket.length < 750,
+      `Expected ultra-compact cross-chain Context Packet < 750 chars, got ${niPacket.length}`
+    );
+    assert.match(niPacket, /bound_rails: \{"sui":true,"stellar":true,"solana":false\}/);
+    assert.match(niPacket, /cross_chain_intent:/);
+    assert.match(niPacket, /"originAsset":"XLM"/);
+    assert.match(niPacket, /"destinationAsset":"SUI"/);
+    assert.match(niPacket, /"swapType":"EXACT_INPUT"/);
+    assert.doesNotMatch(niPacket, /execute_atomic_ptb|get_agent_wallet_assets|remember_user_fact/);
   });
 });

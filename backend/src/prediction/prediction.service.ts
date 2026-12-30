@@ -34,6 +34,7 @@ import type { ClientProofSubmission } from '../zk/zk-executor.js';
 import {
   appendSuiPlatformFeeSplit,
   recordPlatformFeeEvent,
+  resolveAssetNotionalUsd,
 } from '../fees/platform-fee.js';
 import {
   getSuiNetwork,
@@ -487,9 +488,14 @@ export class PredictionMarketService {
           stagedSuiBagKey = zkRes.resolvedBagKey;
         }
 
+        const stakeNotionalUsd = await resolveAssetNotionalUsd({
+          symbol: 'SUI',
+          amount: Number(stakeMist) / 1e9,
+        });
         const predictionFeeSplit = appendSuiPlatformFeeSplit(tx, {
           coin: stakeCoin,
           grossRaw: stakeMist,
+          notionalUsd: stakeNotionalUsd,
           fallbackTreasuryAddress: gasStationAddress,
           assetSymbol: 'SUI',
           decimals: 9,

@@ -214,6 +214,10 @@ export interface UseGeminiLiveVoiceOptions {
   activeHistoryContext?: ActiveHistoryContextPayload | null;
   pendingConfirmation?: any | null;
   selectedNftArtwork?: SelectedNftArtworkClient | null;
+  solanaOwnerAddress?: string | null;
+  stellarOwnerAddress?: string | null;
+  stellarDeviceOwnerAddress?: string | null;
+  stellarNetwork?: 'testnet' | 'mainnet' | null;
   /** Recent visible text/voice turns from local device chat history to hydrate shared session continuity. */
   recentChatTurns?: Array<{ role: 'user' | 'assistant'; content: string }>;
   onAiStateChange: (state: 'idle' | 'listening' | 'thinking' | 'speaking') => void;
@@ -491,6 +495,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           activeHistoryContext: options.activeHistoryContext || null,
           pendingConfirmation: options.pendingConfirmation || null,
           selectedNftArtwork: options.selectedNftArtwork || null,
+          solanaOwnerAddress: options.solanaOwnerAddress || null,
+          stellarOwnerAddress: options.stellarOwnerAddress || null,
+          stellarDeviceOwnerAddress: options.stellarDeviceOwnerAddress || null,
+          stellarNetwork: options.stellarNetwork || null,
           ...(shouldIncludeTurns
             ? { recentChatTurns: (options.recentChatTurns || []).slice(-12) }
             : {}),
@@ -505,6 +513,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     options.activeHistoryContext,
     options.pendingConfirmation,
     selectedNftArtworkKey,
+    options.solanaOwnerAddress,
+    options.stellarOwnerAddress,
+    options.stellarDeviceOwnerAddress,
+    options.stellarNetwork,
     recentChatTurnsCount,
   ]);
 
@@ -1007,6 +1019,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                   activeHistoryContext: optsRef.current.activeHistoryContext || null,
                   pendingConfirmation: optsRef.current.pendingConfirmation || null,
                   selectedNftArtwork: optsRef.current.selectedNftArtwork || null,
+                  solanaOwnerAddress: optsRef.current.solanaOwnerAddress || null,
+                  stellarOwnerAddress: optsRef.current.stellarOwnerAddress || null,
+                  stellarDeviceOwnerAddress: optsRef.current.stellarDeviceOwnerAddress || null,
+                  stellarNetwork: optsRef.current.stellarNetwork || null,
                   recentChatTurns: Array.isArray(optsRef.current.recentChatTurns)
                     ? optsRef.current.recentChatTurns.slice(-12)
                     : [],
@@ -1114,9 +1130,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
             if (msg.type === 'agent_progress_clear') {
               isWorkerPendingRef.current = false;
-              setActiveTasks((prev) =>
-                prev.filter((t) => t.status === 'awaiting_device' || t.status === 'awaiting_user')
-              );
+              setActiveTasks((prev) => prev.filter((t) => t.status === 'awaiting_user'));
               optsRef.current.onAgentProgressClear?.();
               return;
             }
@@ -2153,6 +2167,14 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     }
   }, []);
 
+  const dismissTask = useCallback((taskId?: string) => {
+    if (taskId) {
+      setActiveTasks((prev) => prev.filter((t) => t.taskId !== taskId));
+    } else {
+      setActiveTasks([]);
+    }
+  }, []);
+
   /**
    * Sends a typed user message directly into the active Gemini Live session so typing and
    * speech share one real-time conversational brain & voice response.
@@ -2255,6 +2277,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     toggleMute,
     cancelLiveTurn,
     cancelTask,
+    dismissTask,
     sendTextTurnToLive,
     syncTextTurnToLive,
     markConversationContextDirty,

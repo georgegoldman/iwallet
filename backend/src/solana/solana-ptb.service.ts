@@ -34,6 +34,8 @@ import {
 import {
   buildPlatformFeeReceipt,
   buildSolanaPlatformFeeTransferIx,
+  estimateAssetNotionalUsdSync,
+  resolveAssetNotionalUsd,
   type PlatformFeeReceipt,
 } from '../fees/platform-fee.js';
 import {
@@ -649,9 +651,14 @@ export class SolanaPtbService {
           throw new Error(`Leg ${i} sol_transfer amountSol must be > 0`);
         }
         const fromPk = leg.from ? new PublicKey(leg.from) : authority;
+        const solNotionalUsd = await resolveAssetNotionalUsd({
+          symbol: 'SOL',
+          amount: Number(leg.amountSol),
+        });
         const feeTransfer = buildSolanaPlatformFeeTransferIx({
           fromPubkey: fromPk,
           grossLamports: lamports,
+          notionalUsd: solNotionalUsd,
           treasuryPubkey: solanaFeeTreasury,
           skipIfRecipientMatches: leg.to,
           cluster,
@@ -847,6 +854,20 @@ export class SolanaPtbService {
           lookupTableAddresses.add(altAddr);
         }
 
+        const swapNotionalUsd =
+          (await resolveAssetNotionalUsd({
+            symbol: guardRes.inputSymbol,
+            amount: leg.amountIn,
+            priceUsdHint: guardRes.coingeckoInputPriceUsd ?? null,
+          })) ??
+          (guardRes.coingeckoOutputPriceUsd && quoteJson?.outAmount
+            ? estimateAssetNotionalUsdSync(
+                guardRes.outputSymbol,
+                Number(quoteJson.outAmount) / 10 ** (guardRes.outputSymbol === 'SOL' ? 9 : 6),
+                guardRes.coingeckoOutputPriceUsd
+              )
+            : null);
+
         const swapFeeReceipt = buildPlatformFeeReceipt({
           chain: 'solana',
           environment: cluster,
@@ -854,6 +875,7 @@ export class SolanaPtbService {
           asset: guardRes.inputSymbol,
           decimals,
           grossAmount: leg.amountIn,
+          notionalUsd: swapNotionalUsd,
           treasuryAddress: solanaFeeTreasury ? solanaFeeTreasury.toBase58() : null,
           collectedOnChain: false,
           reference: `jupiter_swap:${guardRes.inputSymbol}_${guardRes.outputSymbol}`,
@@ -862,6 +884,7 @@ export class SolanaPtbService {
           const solFeeIx = buildSolanaPlatformFeeTransferIx({
             fromPubkey: authority,
             grossLamports: BigInt(rawAmountIn),
+            notionalUsd: swapNotionalUsd,
             treasuryPubkey: solanaFeeTreasury,
             cluster,
             service: 'solana_ptb',

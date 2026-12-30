@@ -40,7 +40,10 @@ import {
 import { saveUserRecordToDb as saveUserRecordForLifecycle } from '../user_data.js';
 import { clearLocalAgentSealedCredentials, isCleanVaultAbi } from '../iwallet_zk.js';
 import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
-import { appendSuiPlatformFeeSplit } from '../fees/platform-fee.js';
+import {
+  appendSuiPlatformFeeSplit,
+  resolveAssetNotionalUsd,
+} from '../fees/platform-fee.js';
 import {
   clearUserRecordAgentFieldsInDb,
   getUserRecordByAddressOrEmail,
@@ -1415,22 +1418,8 @@ export async function prepareIWalletOwnerDirectSend(params: {
     );
     withdrawnCoins.push(withdrawnCoin);
 
-    // Keep any leftover staged remainder visible directly on AddressOwner(identityId) on Suiscan
-    if (isIWalletV4PackageConfigured() && slotTotal > sliceAmt) {
-      tx.moveCall(
-        isCleanVaultAbi()
-          ? {
-              target: `${IWALLET_PACKAGE_ID}::vault::unstage_to_vault_address`,
-              typeArguments: [h.coinType],
-              arguments: [tx.object(ctx.identityId)],
-            }
-          : {
-              target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
-              typeArguments: [h.coinType],
-              arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
-            }
-      );
-    }
+    // Keep any leftover balance safely inside `staged_balances` (automatic staging keeps
+    // everything spendable without ping-pong restaging or false "Vault Deposit Received" alerts).
 
     remainingToWithdraw -= sliceAmt;
   }
@@ -1449,9 +1438,14 @@ export async function prepareIWalletOwnerDirectSend(params: {
   if (withdrawnCoins.length > 1) {
     tx.mergeCoins(primarySendCoin, withdrawnCoins.slice(1));
   }
+  const directSendNotionalUsd = await resolveAssetNotionalUsd({
+    symbol: coinMeta.symbol,
+    amount: Number(requestedRaw) / 10 ** coinMeta.decimals,
+  });
   const directSendFee = appendSuiPlatformFeeSplit(tx, {
     coin: primarySendCoin,
     grossRaw: requestedRaw,
+    notionalUsd: directSendNotionalUsd,
     fallbackTreasuryAddress: gasStationAddress,
     skipIfRecipientMatches: resolved.targetAddress,
     assetSymbol: coinMeta.symbol,
@@ -1697,21 +1691,7 @@ export async function prepareIWalletOwnerBulkSend(params: {
       );
       withdrawnCoins.push(withdrawnCoin);
 
-      if (isIWalletV4PackageConfigured() && slotTotal > sliceAmt) {
-        tx.moveCall(
-          isCleanVaultAbi()
-            ? {
-                target: `${IWALLET_PACKAGE_ID}::vault::unstage_to_vault_address`,
-                typeArguments: [h.coinType],
-                arguments: [tx.object(ctx.identityId)],
-              }
-            : {
-                target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
-                typeArguments: [h.coinType],
-                arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
-              }
-        );
-      }
+      // Keep leftover balance inside `staged_balances` so auto-staging never emits false deposit alerts.
 
       remainingToWithdraw -= sliceAmt;
     }
@@ -1731,14 +1711,23 @@ export async function prepareIWalletOwnerBulkSend(params: {
       tx.mergeCoins(primaryCoin, withdrawnCoins.slice(1));
     }
 
+    const groupUnitPriceUsd = await resolveAssetNotionalUsd({
+      symbol: group.symbol,
+      amount: 1,
+    });
     for (let i = 0; i < group.items.length; i += 1) {
       const targetItem = group.items[i]!;
       const isLast = i === group.items.length - 1;
       const itemRaw = BigInt(targetItem.amountRaw);
+      const itemNotionalUsd =
+        groupUnitPriceUsd !== null
+          ? Number(((Number(itemRaw) / 10 ** group.decimals) * groupUnitPriceUsd).toFixed(6))
+          : null;
       if (isLast) {
         appendSuiPlatformFeeSplit(tx, {
           coin: primaryCoin,
           grossRaw: itemRaw,
+          notionalUsd: itemNotionalUsd,
           fallbackTreasuryAddress: gasStationAddress,
           skipIfRecipientMatches: targetItem.recipientAddress,
           assetSymbol: group.symbol,
@@ -1752,6 +1741,7 @@ export async function prepareIWalletOwnerBulkSend(params: {
         appendSuiPlatformFeeSplit(tx, {
           coin: splitCoin,
           grossRaw: itemRaw,
+          notionalUsd: itemNotionalUsd,
           fallbackTreasuryAddress: gasStationAddress,
           skipIfRecipientMatches: targetItem.recipientAddress,
           assetSymbol: group.symbol,
@@ -2490,7 +2480,6 @@ export async function migrateVaultOffSealToAes(params: {
       .from('iwallet_user_agents')
       .update({
         sealed_credentials_json: null,
-        updated_at: nowIsoLifecycle(),
       })
       .ilike('identity_id', ctx.identityId)
       .select('id'),

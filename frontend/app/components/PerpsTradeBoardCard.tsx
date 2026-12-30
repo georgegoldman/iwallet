@@ -3,7 +3,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useStudioTheme } from '../providers';
 import { getBackendBaseUrl } from '../lib/googleAuth';
-import { IWALLET_PLATFORM_FEE_PCT } from '../utils/constants';
+import { estimateTieredPlatformFee } from '../utils/constants';
 import type { A2UIActionDescriptor } from '../lib/a2ui';
 
 export interface LivePerpMarketClient {
@@ -223,7 +223,7 @@ export default function PerpsTradeBoardCard({
                       fontWeight: 700,
                       padding: '1px 6px',
                       borderRadius: 5,
-                      background: isDark ? 'rgba(16,185,129,0.14)' : '#ecfdf5',
+                      background: isDark ? 'var(--hig-green-soft)' : '#ecfdf5',
                       color: isDark ? '#34d399' : '#047857',
                     }}
                   >
@@ -365,7 +365,10 @@ export default function PerpsTradeBoardCard({
             <span>
               Notional <strong style={{ color: primaryText }}>${notionalUsd.toFixed(0)}</strong>
               {' · '}
-              {IWALLET_PLATFORM_FEE_PCT}% fee (${((notionalUsd * IWALLET_PLATFORM_FEE_PCT) / 100).toFixed(4)})
+              {(() => {
+                const feeEst = estimateTieredPlatformFee(notionalUsd, 'perps');
+                return `${feeEst.formattedRatePct} fee ($${feeEst.feeUsd.toFixed(4)} · ${feeEst.tierLabel} Tier)`;
+              })()}
             </span>
             <span>
               Est. Liq{' '}

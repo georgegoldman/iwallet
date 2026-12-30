@@ -60,9 +60,9 @@ export type A2UICatalogComponent = (
 const baseInputStyle: React.CSSProperties = {
   width: '100%',
   background: '#111111',
-  border: '1px solid rgba(255, 255, 255, 0.09)',
+  border: '1px solid var(--hig-separator)',
   borderRadius: 6,
-  color: '#f5f5f5',
+  color: 'var(--hig-label)',
   fontSize: 12.5,
   padding: '8px 10px',
   outline: 'none',
@@ -107,12 +107,12 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         width: '100%',
         borderRadius: props.variant === 'nested' ? 8 : 12,
         background: props.variant === 'nested' ? 'rgba(255, 255, 255, 0.025)' : '#0d0d0d',
-        border: '1px solid rgba(255, 255, 255, 0.1)',
+        border: '1px solid var(--hig-separator)',
         padding: ctx.isMobile ? 12 : 16,
         display: 'flex',
         flexDirection: 'column',
         gap: 12,
-        color: '#f5f5f5',
+        color: 'var(--hig-label)',
       }}
     >
       {children}
@@ -188,7 +188,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           fontSize: size,
           fontWeight: 600,
           letterSpacing: '-0.015em',
-          color: '#f5f5f5',
+          color: 'var(--hig-label)',
           lineHeight: 1.3,
         }}
       >
@@ -239,13 +239,13 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           background: isBrand
             ? 'var(--iw-p700, #1c0600)'
             : isSuccess
-              ? 'rgba(16, 185, 129, 0.12)'
+              ? 'var(--hig-green-soft)'
               : 'rgba(255, 255, 255, 0.05)',
           border: isBrand
-            ? '1px solid rgba(251, 52, 1, 0.42)'
+            ? '1px solid var(--hig-tint-border)'
             : isSuccess
-              ? '1px solid rgba(16, 185, 129, 0.36)'
-              : '1px solid rgba(255, 255, 255, 0.12)',
+              ? '1px solid var(--hig-green-border)'
+              : '1px solid var(--hig-separator)',
           color: isBrand
             ? 'var(--iw-p100, #ffa88c)'
             : isSuccess
@@ -264,7 +264,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
       style={{
         width: '100%',
         height: 1,
-        background: 'rgba(255, 255, 255, 0.08)',
+        background: 'var(--hig-fill-tertiary)',
       }}
     />
   ),
@@ -311,11 +311,11 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
               gap: 12,
               fontSize: 12,
               paddingBottom: 6,
-              borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+              borderBottom: '1px solid var(--hig-separator)',
             }}
           >
             <span style={{ color: '#8a8a8a' }}>{String(item.label || '')}</span>
-            <span style={{ color: '#f5f5f5', fontWeight: 500, textAlign: 'right' }}>
+            <span style={{ color: 'var(--hig-label)', fontWeight: 500, textAlign: 'right' }}>
               {String(item.value ?? '')}
             </span>
           </div>
@@ -450,7 +450,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           style={{ ...baseInputStyle, cursor: 'pointer' }}
         >
           {options.map((opt) => (
-            <option key={opt.value} value={opt.value} style={{ background: '#0e0e0e', color: '#f5f5f5' }}>
+            <option key={opt.value} value={opt.value} style={{ background: 'var(--hig-surface)', color: 'var(--hig-label)' }}>
               {opt.label}
             </option>
           ))}
@@ -523,7 +523,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           background: isPrimary ? 'var(--iw-p400, #d42b00)' : 'rgba(255, 255, 255, 0.05)',
           border: isPrimary
             ? '1px solid var(--iw-p400, #d42b00)'
-            : '1px solid rgba(255, 255, 255, 0.14)',
+            : '1px solid var(--hig-separator)',
           color: isPrimary ? '#ffffff' : '#e5e5e5',
           transition: 'background 0.15s ease, border-color 0.15s ease',
         }}
@@ -822,10 +822,10 @@ function NftCollectionChooserWidget({
         width: '100%',
         maxWidth: 520,
         borderRadius: 10,
-        background: 'rgba(255, 255, 255, 0.03)',
-        border: '1px solid rgba(255, 255, 255, 0.08)',
+        background: 'var(--hig-surface-secondary)',
+        border: '1px solid var(--hig-separator)',
         overflow: 'hidden',
-        color: '#f5f5f5',
+        color: 'var(--hig-label)',
       }}
     >
       <div
@@ -882,7 +882,7 @@ function NftCollectionChooserWidget({
                 padding: isMobile ? '9px 10px' : '10px 12px',
                 background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
                 border: 'none',
-                borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                borderTop: idx > 0 ? '1px solid var(--hig-separator)' : 'none',
                 cursor: disabledAll || isUnavailable ? 'not-allowed' : 'pointer',
                 opacity: isUnavailable ? 0.5 : disabledAll && !isRowLoading ? 0.6 : 1,
                 textAlign: 'left',
@@ -897,7 +897,7 @@ function NftCollectionChooserWidget({
                     borderRadius: 7,
                     overflow: 'hidden',
                     background: '#111111',
-                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    border: '1px solid var(--hig-separator)',
                     flexShrink: 0,
                     display: 'flex',
                     alignItems: 'center',
@@ -924,7 +924,7 @@ function NftCollectionChooserWidget({
                     style={{
                       fontSize: 13,
                       fontWeight: 500,
-                      color: '#f5f5f5',
+                      color: 'var(--hig-label)',
                       letterSpacing: '-0.01em',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -1021,7 +1021,7 @@ function NftCollectionChooserWidget({
               ? 'rgba(255, 255, 255, 0.04)'
               : 'rgba(255, 255, 255, 0.015)',
           border: 'none',
-          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+          borderTop: '1px solid var(--hig-separator)',
           cursor: disabledAll ? 'not-allowed' : 'pointer',
           opacity:
             disabledAll && !(activeKey === '__new__' && busyAction === 'nft.open_launch_studio')
@@ -1037,7 +1037,7 @@ function NftCollectionChooserWidget({
               width: 34,
               height: 34,
               borderRadius: 7,
-              background: 'rgba(255, 255, 255, 0.02)',
+              background: 'var(--hig-surface-secondary)',
               border: '1px dashed rgba(255, 255, 255, 0.16)',
               flexShrink: 0,
               display: 'flex',
@@ -1067,7 +1067,7 @@ function NftCollectionChooserWidget({
               style={{
                 fontSize: 13,
                 fontWeight: 500,
-                color: '#f5f5f5',
+                color: 'var(--hig-label)',
                 letterSpacing: '-0.01em',
               }}
             >
@@ -1208,9 +1208,9 @@ function NftDropCardWidget({
         maxWidth: 560,
         borderRadius: 12,
         background: 'linear-gradient(180deg, rgba(20, 20, 24, 0.96) 0%, rgba(12, 12, 15, 0.98) 100%)',
-        border: '1px solid rgba(255, 255, 255, 0.11)',
+        border: '1px solid var(--hig-separator)',
         overflow: 'hidden',
-        color: '#f5f5f5',
+        color: 'var(--hig-label)',
       }}
     >
       {/* Hero Header */}
@@ -1221,8 +1221,8 @@ function NftDropCardWidget({
           gap: 12,
           alignItems: 'flex-start',
           background:
-            'radial-gradient(circle at top right, rgba(251, 52, 1, 0.12), transparent 55%)',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+            'radial-gradient(circle at top right, var(--hig-tint-soft), transparent 55%)',
+          borderBottom: '1px solid var(--hig-separator)',
         }}
       >
         <div
@@ -1232,7 +1232,7 @@ function NftDropCardWidget({
             borderRadius: 10,
             overflow: 'hidden',
             background: '#111111',
-            border: '1px solid rgba(251, 52, 1, 0.34)',
+            border: '1px solid var(--hig-tint-border)',
             flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
@@ -1276,9 +1276,9 @@ function NftDropCardWidget({
                   fontWeight: 700,
                   padding: '2px 6px',
                   borderRadius: 999,
-                  background: 'rgba(251, 52, 1, 0.16)',
-                  border: '1px solid rgba(251, 52, 1, 0.42)',
-                  color: '#ffb9a1',
+                  background: 'var(--hig-tint-soft)',
+                  border: '1px solid var(--hig-tint-border)',
+                  color: 'var(--hig-tint)',
                 }}
               >
                 Official Drop
@@ -1292,10 +1292,10 @@ function NftDropCardWidget({
                   padding: '2px 6px',
                   borderRadius: 999,
                   background: drop.blindReveal.revealed
-                    ? 'rgba(16, 185, 129, 0.16)'
+                    ? 'var(--hig-green-soft)'
                     : 'rgba(139, 92, 246, 0.18)',
                   border: drop.blindReveal.revealed
-                    ? '1px solid rgba(16, 185, 129, 0.4)'
+                    ? '1px solid var(--hig-green-border)'
                     : '1px solid rgba(167, 139, 250, 0.42)',
                   color: drop.blindReveal.revealed ? '#6ee7b7' : '#ddd6fe',
                 }}
@@ -1315,7 +1315,7 @@ function NftDropCardWidget({
                 href={suiscanHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ color: '#ff8d69', textDecoration: 'underline' }}
+                style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
               >
                 Suiscan ↗
               </a>
@@ -1344,8 +1344,8 @@ function NftDropCardWidget({
         style={{
           display: 'grid',
           gridTemplateColumns: isMobile ? 'repeat(3, minmax(0, 1fr))' : 'repeat(5, minmax(0, 1fr))',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
-          background: 'rgba(255, 255, 255, 0.02)',
+          borderBottom: '1px solid var(--hig-separator)',
+          background: 'var(--hig-surface-secondary)',
         }}
       >
         {[
@@ -1374,7 +1374,7 @@ function NftDropCardWidget({
             key={stat.label}
             style={{
               padding: '8px 10px',
-              borderLeft: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+              borderLeft: idx > 0 ? '1px solid var(--hig-separator)' : 'none',
               display: 'flex',
               flexDirection: 'column',
               gap: 2,
@@ -1383,7 +1383,7 @@ function NftDropCardWidget({
             <span style={{ fontSize: 9.5, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#737373' }}>
               {stat.label}
             </span>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#f5f5f5' }}>{stat.value}</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--hig-label)' }}>{stat.value}</span>
           </div>
         ))}
       </div>
@@ -1415,7 +1415,7 @@ function NftDropCardWidget({
               width: '100%',
               height: 6,
               borderRadius: 999,
-              background: 'rgba(255, 255, 255, 0.08)',
+              background: 'var(--hig-fill-tertiary)',
               overflow: 'hidden',
             }}
           >
@@ -1460,11 +1460,11 @@ function NftDropCardWidget({
             const isSelected = Boolean(p.isSelected);
             const stateTone =
               p.scheduleState === 'live'
-                ? { label: 'LIVE', bg: 'rgba(16, 185, 129, 0.16)', color: '#6ee7b7' }
+                ? { label: 'LIVE', bg: 'var(--hig-green-soft)', color: 'var(--hig-green)' }
                 : p.scheduleState === 'upcoming'
                   ? { label: 'UPCOMING', bg: 'rgba(245, 158, 11, 0.15)', color: '#fcd34d' }
                   : p.scheduleState === 'sold_out'
-                    ? { label: 'SOLD OUT', bg: 'rgba(148, 163, 184, 0.14)', color: '#94a3b8' }
+                    ? { label: 'SOLD OUT', bg: 'rgba(148, 163, 184, 0.14)', color: 'var(--hig-label-tertiary)' }
                     : { label: 'ENDED', bg: 'rgba(148, 163, 184, 0.12)', color: '#737373' };
             return (
               <div
@@ -1473,11 +1473,11 @@ function NftDropCardWidget({
                   padding: '8px 10px',
                   borderRadius: 8,
                   background: isSelected
-                    ? 'rgba(16, 185, 129, 0.08)'
+                    ? 'var(--hig-green-soft)'
                     : 'rgba(255, 255, 255, 0.025)',
                   border: isSelected
-                    ? '1px solid rgba(16, 185, 129, 0.45)'
-                    : '1px solid rgba(255, 255, 255, 0.07)',
+                    ? '1px solid var(--hig-green-border)'
+                    : '1px solid var(--hig-separator)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -1487,7 +1487,7 @@ function NftDropCardWidget({
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--hig-label)' }}>
                       {idx + 1}. {p.name}
                     </span>
                     <span
@@ -1503,7 +1503,7 @@ function NftDropCardWidget({
                       {stateTone.label}
                     </span>
                     {isLive && p.eligible && (
-                      <span style={{ fontSize: 10, fontWeight: 600, color: '#6ee7b7' }}>
+                      <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--hig-green)' }}>
                         ✓ Eligible
                       </span>
                     )}
@@ -1551,13 +1551,13 @@ function NftDropCardWidget({
                 fontSize: 10,
                 padding: '2px 7px',
                 borderRadius: 6,
-                background: 'rgba(255, 255, 255, 0.04)',
-                border: '1px solid rgba(255, 255, 255, 0.09)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
                 color: '#d4d4d4',
               }}
             >
               <span style={{ color: '#8a8a8a' }}>{t.traitType}:</span> {t.value}{' '}
-              <strong style={{ color: '#ff8d69' }}>{t.rarityPct}%</strong>
+              <strong style={{ color: 'var(--hig-tint)' }}>{t.rarityPct}%</strong>
             </span>
           ))}
         </div>
@@ -1567,8 +1567,8 @@ function NftDropCardWidget({
       <div
         style={{
           padding: isMobile ? 12 : 14,
-          borderTop: '1px solid rgba(255, 255, 255, 0.07)',
-          background: 'rgba(255, 255, 255, 0.02)',
+          borderTop: '1px solid var(--hig-separator)',
+          background: 'var(--hig-surface-secondary)',
           display: 'flex',
           flexDirection: 'column',
           gap: 10,
@@ -1584,14 +1584,14 @@ function NftDropCardWidget({
             background: drop.soldOut
               ? 'rgba(148, 163, 184, 0.1)'
               : drop.isCreator || drop.allowed
-                ? 'rgba(16, 185, 129, 0.12)'
+                ? 'var(--hig-green-soft)'
                 : needsCodePrompt
                   ? 'rgba(139, 92, 246, 0.14)'
                   : 'rgba(245, 158, 11, 0.12)',
             border: drop.soldOut
               ? '1px solid rgba(148, 163, 184, 0.25)'
               : drop.isCreator || drop.allowed
-                ? '1px solid rgba(16, 185, 129, 0.35)'
+                ? '1px solid var(--hig-green-border)'
                 : needsCodePrompt
                   ? '1px solid rgba(167, 139, 250, 0.35)'
                   : '1px solid rgba(245, 158, 11, 0.32)',
@@ -1638,7 +1638,7 @@ function NftDropCardWidget({
                 display: 'inline-flex',
                 alignItems: 'center',
                 borderRadius: 6,
-                border: '1px solid rgba(255, 255, 255, 0.14)',
+                border: '1px solid var(--hig-separator)',
                 background: '#111111',
                 overflow: 'hidden',
               }}
@@ -1713,7 +1713,7 @@ function NftDropCardWidget({
                 borderRadius: 6,
                 border: canInstantMint
                   ? '1px solid var(--iw-p400, #d42b00)'
-                  : '1px solid rgba(255, 255, 255, 0.1)',
+                  : '1px solid var(--hig-separator)',
                 background: canInstantMint
                   ? 'var(--iw-p400, #d42b00)'
                   : 'rgba(255, 255, 255, 0.05)',
@@ -1751,8 +1751,8 @@ function NftDropCardWidget({
                 minHeight: 36,
                 padding: '8px 12px',
                 borderRadius: 6,
-                border: '1px solid rgba(255, 255, 255, 0.14)',
-                background: 'rgba(255, 255, 255, 0.05)',
+                border: '1px solid var(--hig-separator)',
+                background: 'var(--hig-surface-secondary)',
                 color: '#e5e5e5',
                 fontSize: 12,
                 fontWeight: 600,
@@ -1859,10 +1859,10 @@ function NftMarketplaceBrowserWidget({
         width: '100%',
         maxWidth: 560,
         borderRadius: 10,
-        background: 'rgba(255, 255, 255, 0.03)',
-        border: '1px solid rgba(255, 255, 255, 0.08)',
+        background: 'var(--hig-surface-secondary)',
+        border: '1px solid var(--hig-separator)',
         overflow: 'hidden',
-        color: '#f5f5f5',
+        color: 'var(--hig-label)',
       }}
     >
       {/* TradePort-style Filter & Sort Header Bar */}
@@ -1876,7 +1876,7 @@ function NftMarketplaceBrowserWidget({
             flexWrap: 'wrap',
             padding: '7px 10px',
             background: 'rgba(255, 255, 255, 0.025)',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+            borderBottom: '1px solid var(--hig-separator)',
           }}
         >
           <div style={{ display: 'flex', gap: 4 }}>
@@ -1899,9 +1899,9 @@ function NftMarketplaceBrowserWidget({
                     padding: '3px 8px',
                     borderRadius: 6,
                     border: active
-                      ? '1px solid rgba(251, 52, 1, 0.48)'
-                      : '1px solid rgba(255, 255, 255, 0.08)',
-                    background: active ? 'rgba(251, 52, 1, 0.16)' : 'transparent',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
+                    background: active ? 'var(--hig-tint-soft)' : 'transparent',
                     color: active ? '#ffb9a1' : '#a3a3a3',
                     cursor: 'pointer',
                   }}
@@ -1955,8 +1955,8 @@ function NftMarketplaceBrowserWidget({
               letterSpacing: '0.04em',
               textTransform: 'uppercase',
               color: '#86efac',
-              background: 'rgba(16, 185, 129, 0.06)',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+              background: 'var(--hig-green-soft)',
+              borderBottom: '1px solid var(--hig-separator)',
             }}
           >
             Listed to Buy ({sortedListings.length})
@@ -2014,7 +2014,7 @@ function NftMarketplaceBrowserWidget({
                     padding: isMobile ? '9px 10px' : '10px 12px',
                     background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
                     border: 'none',
-                    borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                    borderTop: idx > 0 ? '1px solid var(--hig-separator)' : 'none',
                     cursor: isRowDisabled ? 'not-allowed' : 'pointer',
                     opacity: isRowDisabled && !isRowLoading ? 0.6 : 1,
                     textAlign: 'left',
@@ -2031,7 +2031,7 @@ function NftMarketplaceBrowserWidget({
                         background: '#111111',
                         border: item.isExternal
                           ? '1px solid rgba(56, 189, 248, 0.4)'
-                          : '1px solid rgba(16, 185, 129, 0.25)',
+                          : '1px solid var(--hig-green-border)',
                         flexShrink: 0,
                         display: 'flex',
                         alignItems: 'center',
@@ -2058,7 +2058,7 @@ function NftMarketplaceBrowserWidget({
                           style={{
                             fontSize: 13,
                             fontWeight: 500,
-                            color: '#f5f5f5',
+                            color: 'var(--hig-label)',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -2107,10 +2107,10 @@ function NftMarketplaceBrowserWidget({
                       borderRadius: 7,
                       background: autoBuyBlocked
                         ? 'rgba(148, 163, 184, 0.14)'
-                        : 'rgba(16, 185, 129, 0.16)',
+                        : 'var(--hig-green-soft)',
                       border: autoBuyBlocked
                         ? '1px solid rgba(148, 163, 184, 0.32)'
-                        : '1px solid rgba(16, 185, 129, 0.4)',
+                        : '1px solid var(--hig-green-border)',
                       color: autoBuyBlocked ? '#cbd5e1' : '#6ee7b7',
                       flexShrink: 0,
                     }}
@@ -2128,7 +2128,7 @@ function NftMarketplaceBrowserWidget({
       {showCollections && (
         <div
           style={{
-            borderTop: showListings ? '1px solid rgba(255, 255, 255, 0.08)' : 'none',
+            borderTop: showListings ? '1px solid var(--hig-separator)' : 'none',
           }}
         >
           <div
@@ -2139,8 +2139,8 @@ function NftMarketplaceBrowserWidget({
               letterSpacing: '0.04em',
               textTransform: 'uppercase',
               color: '#a3a3a3',
-              background: 'rgba(255, 255, 255, 0.02)',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+              background: 'var(--hig-surface-secondary)',
+              borderBottom: '1px solid var(--hig-separator)',
             }}
           >
             Launchpad Drops &amp; Collections ({sortedCollections.length})
@@ -2202,9 +2202,9 @@ function NftMarketplaceBrowserWidget({
                 item.activePhaseName
                   ? {
                       label: item.activePhaseName,
-                      bg: 'rgba(16, 185, 129, 0.16)',
+                      bg: 'var(--hig-green-soft)',
                       border: 'rgba(16, 185, 129, 0.42)',
-                      color: '#6ee7b7',
+                      color: 'var(--hig-green)',
                     }
                   : item.mintAccess === 'policy_gated'
                     ? {
@@ -2218,13 +2218,13 @@ function NftMarketplaceBrowserWidget({
                           label: 'Private',
                           bg: 'rgba(148, 163, 184, 0.14)',
                           border: 'rgba(148, 163, 184, 0.32)',
-                          color: '#cbd5e1',
+                          color: 'var(--hig-label-secondary)',
                         }
                       : {
                           label: 'Community',
-                          bg: 'rgba(16, 185, 129, 0.14)',
+                          bg: 'var(--hig-green-soft)',
                           border: 'rgba(16, 185, 129, 0.34)',
-                          color: '#6ee7b7',
+                          color: 'var(--hig-green)',
                         };
 
               const ctaLabel = isRowLoading
@@ -2268,7 +2268,7 @@ function NftMarketplaceBrowserWidget({
                     padding: isMobile ? '9px 10px' : '10px 12px',
                     background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
                     border: 'none',
-                    borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                    borderTop: idx > 0 ? '1px solid var(--hig-separator)' : 'none',
                     cursor: disabledAll ? 'not-allowed' : 'pointer',
                     opacity: disabledAll && !isRowLoading ? 0.6 : 1,
                     textAlign: 'left',
@@ -2283,7 +2283,7 @@ function NftMarketplaceBrowserWidget({
                         borderRadius: 8,
                         overflow: 'hidden',
                         background: '#111111',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                        border: '1px solid var(--hig-separator)',
                         flexShrink: 0,
                         display: 'flex',
                         alignItems: 'center',
@@ -2311,7 +2311,7 @@ function NftMarketplaceBrowserWidget({
                           style={{
                             fontSize: 13,
                             fontWeight: 600,
-                            color: '#f5f5f5',
+                            color: 'var(--hig-label)',
                             letterSpacing: '-0.01em',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
@@ -2340,9 +2340,9 @@ function NftMarketplaceBrowserWidget({
                               fontWeight: 700,
                               padding: '1px 5px',
                               borderRadius: 999,
-                              background: 'rgba(251, 52, 1, 0.14)',
-                              border: '1px solid rgba(251, 52, 1, 0.36)',
-                              color: '#ffb9a1',
+                              background: 'var(--hig-tint-soft)',
+                              border: '1px solid var(--hig-tint-border)',
+                              color: 'var(--hig-tint)',
                             }}
                           >
                             Official
@@ -2383,7 +2383,7 @@ function NftMarketplaceBrowserWidget({
                             maxWidth: 220,
                             height: 4,
                             borderRadius: 999,
-                            background: 'rgba(255, 255, 255, 0.08)',
+                            background: 'var(--hig-fill-tertiary)',
                             overflow: 'hidden',
                           }}
                         >
@@ -2421,7 +2421,7 @@ function NftMarketplaceBrowserWidget({
                           </div>
                         )}
                       {isPolicyBlocked && item.viewerBlockedReason && (
-                        <span style={{ fontSize: 10, color: '#fca5a5' }}>
+                        <span style={{ fontSize: 10, color: 'var(--hig-red)' }}>
                           {item.viewerBlockedReason}
                         </span>
                       )}
@@ -2437,8 +2437,8 @@ function NftMarketplaceBrowserWidget({
                       fontWeight: 600,
                       padding: '4px 8px',
                       borderRadius: 6,
-                      background: isRowLoading || isHovered ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255, 255, 255, 0.05)',
-                      border: isRowLoading || isHovered ? '1px solid rgba(251, 52, 1, 0.45)' : '1px solid rgba(255, 255, 255, 0.1)',
+                      background: isRowLoading || isHovered ? 'var(--hig-tint-soft)' : 'rgba(255, 255, 255, 0.05)',
+                      border: isRowLoading || isHovered ? '1px solid var(--hig-tint-border)' : '1px solid var(--hig-separator)',
                       color: isRowLoading || isHovered ? '#ffb9a1' : '#d4d4d4',
                       flexShrink: 0,
                       transition: 'all 0.14s ease',
@@ -2485,7 +2485,7 @@ function NftMarketplaceBrowserWidget({
               ? 'rgba(255, 255, 255, 0.04)'
               : 'rgba(255, 255, 255, 0.015)',
           border: 'none',
-          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+          borderTop: '1px solid var(--hig-separator)',
           cursor: disabledAll ? 'not-allowed' : 'pointer',
           opacity:
             disabledAll && !(activeKey === '__new__' && busyAction === 'nft.open_launch_studio')
@@ -2501,7 +2501,7 @@ function NftMarketplaceBrowserWidget({
               width: 34,
               height: 34,
               borderRadius: 7,
-              background: 'rgba(255, 255, 255, 0.02)',
+              background: 'var(--hig-surface-secondary)',
               border: '1px dashed rgba(255, 255, 255, 0.16)',
               flexShrink: 0,
               display: 'flex',
@@ -2525,7 +2525,7 @@ function NftMarketplaceBrowserWidget({
             </svg>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-            <span style={{ fontSize: 13, fontWeight: 500, color: '#f5f5f5' }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--hig-label)' }}>
               Launch your own collection
             </span>
             <span style={{ fontSize: 11.5, color: '#737373' }}>
@@ -2570,7 +2570,7 @@ function TradePlanCardWidget({
 
   const tone = isGo
     ? {
-        bg: 'rgba(16, 185, 129, 0.12)',
+        bg: 'var(--hig-green-soft)',
         border: 'rgba(16, 185, 129, 0.42)',
         accent: '#6ee7b7',
         pill: 'GO · A+ SETUP',
@@ -2608,7 +2608,7 @@ function TradePlanCardWidget({
         style={{
           padding: isMobile ? '11px 12px' : '12px 14px',
           background: tone.bg,
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+          borderBottom: '1px solid var(--hig-separator)',
           display: 'flex',
           flexDirection: 'column',
           gap: 5,
@@ -2631,22 +2631,22 @@ function TradePlanCardWidget({
                 letterSpacing: '0.05em',
                 padding: '3px 8px',
                 borderRadius: 999,
-                background: 'rgba(0, 0, 0, 0.35)',
+                background: 'var(--hig-surface-secondary)',
                 border: `1px solid ${tone.border}`,
                 color: tone.accent,
               }}
             >
               {tone.pill}
             </span>
-            <span style={{ fontSize: 13.5, fontWeight: 700, color: '#f8fafc' }}>
+            <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--hig-label)' }}>
               {data.asset} ({data.horizon}) · ${data.spotPriceUsd}
             </span>
           </div>
-          <span style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 600 }}>
+          <span style={{ fontSize: 11, color: 'var(--hig-label-secondary)', fontWeight: 600 }}>
             Target ${plan.dailyGoal.targetUsd}/day · Conf {plan.confidenceScore}%
           </span>
         </div>
-        <div style={{ fontSize: 12, color: '#e2e8f0', lineHeight: 1.45 }}>
+        <div style={{ fontSize: 12, color: 'var(--hig-label)', lineHeight: 1.45 }}>
           {plan.verdictReason}
         </div>
       </div>
@@ -2658,21 +2658,21 @@ function TradePlanCardWidget({
           gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))',
           gap: 8,
           padding: '10px 12px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          borderBottom: '1px solid var(--hig-separator)',
         }}
       >
         <div
           style={{
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '7px 9px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Market Regime (GBDT)
           </div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
             {String(plan.regime).replace(/_/g, ' ')}
           </div>
           <div style={{ fontSize: 10, color: '#64748b', marginTop: 1 }}>
@@ -2689,12 +2689,12 @@ function TradePlanCardWidget({
               : 'rgba(255, 255, 255, 0.03)',
             border: newsSentiment?.shockFlag
               ? '1px solid rgba(239, 68, 68, 0.4)'
-              : '1px solid rgba(255, 255, 255, 0.07)',
+              : '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '7px 9px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             News & Catalysts
           </div>
           <div
@@ -2720,16 +2720,16 @@ function TradePlanCardWidget({
 
         <div
           style={{
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '7px 9px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Pattern Edge
           </div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
             {mlSignal
               ? `${formatSignedPct(mlSignal.predictedPctP15)} / ${formatSignedPct(mlSignal.predictedPctP50)} / ${formatSignedPct(mlSignal.predictedPctP85)}`
               : `${plan.sizing.netRiskRewardRatio}:1 R:R`}
@@ -2743,16 +2743,16 @@ function TradePlanCardWidget({
 
         <div
           style={{
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '7px 9px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Safe Sizing
           </div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#6ee7b7', marginTop: 2 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--hig-green)', marginTop: 2 }}>
             ${plan.sizing.suggestedPositionUsd} ({plan.sizing.suggestedAssetQty} {data.asset})
           </div>
           <div style={{ fontSize: 10, color: '#64748b', marginTop: 1 }}>
@@ -2765,33 +2765,33 @@ function TradePlanCardWidget({
       <div
         style={{
           padding: '9px 12px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          borderBottom: '1px solid var(--hig-separator)',
           display: 'flex',
           flexWrap: 'wrap',
           gap: 10,
           fontSize: 11.5,
-          color: '#cbd5e1',
+          color: 'var(--hig-label-secondary)',
         }}
       >
         <span>
-          Entry: <strong style={{ color: '#f8fafc' }}>${plan.sizing.entryPriceUsd}</strong>
+          Entry: <strong style={{ color: 'var(--hig-label)' }}>${plan.sizing.entryPriceUsd}</strong>
         </span>
         <span>
           Pullback Bid: <strong style={{ color: '#fcd34d' }}>${plan.sizing.pullbackEntryUsd}</strong>
         </span>
         <span>
           Take Profit:{' '}
-          <strong style={{ color: '#6ee7b7' }}>
+          <strong style={{ color: 'var(--hig-green)' }}>
             ${plan.sizing.takeProfitUsd} (+{plan.sizing.netRewardPct}% net)
           </strong>
         </span>
         <span>
           Stop-Loss:{' '}
-          <strong style={{ color: '#fca5a5' }}>
+          <strong style={{ color: 'var(--hig-red)' }}>
             ${plan.sizing.stopLossUsd} (-{plan.sizing.riskPct}%)
           </strong>
         </span>
-        <span style={{ color: '#94a3b8' }}>
+        <span style={{ color: 'var(--hig-label-tertiary)' }}>
           Fees est. {plan.sizing.estimatedRoundTripFeePct}%
         </span>
       </div>
@@ -2800,7 +2800,7 @@ function TradePlanCardWidget({
       <div
         style={{
           padding: '9px 12px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          borderBottom: '1px solid var(--hig-separator)',
           display: 'flex',
           flexDirection: 'column',
           gap: 5,
@@ -2826,8 +2826,8 @@ function TradePlanCardWidget({
             >
               {chk.passed ? '✓' : '✕'}
             </span>
-            <span style={{ color: '#e2e8f0', fontWeight: 600, flexShrink: 0 }}>{chk.label}:</span>
-            <span style={{ color: '#94a3b8' }}>{chk.detail}</span>
+            <span style={{ color: 'var(--hig-label)', fontWeight: 600, flexShrink: 0 }}>{chk.label}:</span>
+            <span style={{ color: 'var(--hig-label-tertiary)' }}>{chk.detail}</span>
           </div>
         ))}
       </div>
@@ -2837,17 +2837,17 @@ function TradePlanCardWidget({
         <div
           style={{
             padding: '8px 12px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            borderBottom: '1px solid var(--hig-separator)',
             display: 'flex',
             flexDirection: 'column',
             gap: 4,
           }}
         >
-          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Scored News Signals ({newsSentiment.scoringEngine === 'llm_structured' ? 'AI Catalyst Scorer' : 'Crypto Lexicon'})
           </div>
           {newsSentiment.headlines.slice(0, 3).map((h, i) => (
-            <div key={i} style={{ fontSize: 11, color: '#cbd5e1', display: 'flex', gap: 6, alignItems: 'baseline' }}>
+            <div key={i} style={{ fontSize: 11, color: 'var(--hig-label-secondary)', display: 'flex', gap: 6, alignItems: 'baseline' }}>
               <span
                 style={{
                   color: h.polarity > 0.15 ? '#34d399' : h.polarity < -0.15 ? '#f87171' : '#94a3b8',
@@ -2857,7 +2857,7 @@ function TradePlanCardWidget({
               >
                 {h.polarity > 0.15 ? '▲' : h.polarity < -0.15 ? '▼' : '•'}
               </span>
-              <span style={{ color: '#94a3b8', flexShrink: 0 }}>[{h.source}]</span>
+              <span style={{ color: 'var(--hig-label-tertiary)', flexShrink: 0 }}>[{h.source}]</span>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {h.title}
               </span>
@@ -2875,10 +2875,10 @@ function TradePlanCardWidget({
           gap: 8,
         }}
       >
-        <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.45 }}>
+        <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
           {plan.beginnerGuidance}
         </div>
-        <div style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.4 }}>
+        <div style={{ fontSize: 10.5, color: 'var(--hig-label-tertiary)', lineHeight: 1.4 }}>
           {plan.dailyGoal.realismNote}
         </div>
 
@@ -2904,8 +2904,8 @@ function TradePlanCardWidget({
                 fontSize: 12,
                 fontWeight: 700,
                 background: 'rgba(16, 185, 129, 0.2)',
-                border: '1px solid rgba(16, 185, 129, 0.5)',
-                color: '#6ee7b7',
+                border: '1px solid var(--hig-green-border)',
+                color: 'var(--hig-green)',
                 cursor: disabledAll ? 'not-allowed' : 'pointer',
               }}
             >
@@ -2956,7 +2956,7 @@ function TradePlanCardWidget({
                 borderRadius: 8,
                 background: 'rgba(239, 68, 68, 0.1)',
                 border: '1px solid rgba(239, 68, 68, 0.3)',
-                color: '#fca5a5',
+                color: 'var(--hig-red)',
               }}
             >
               🛡️ Execution Locked — Capital Protection Active
@@ -3087,7 +3087,7 @@ function AutopilotCockpitWidget({
 
   const statusTone = isActive
     ? {
-        bg: 'rgba(16, 185, 129, 0.12)',
+        bg: 'var(--hig-green-soft)',
         border: 'rgba(16, 185, 129, 0.42)',
         accent: '#6ee7b7',
         pill: 'ACTIVE · 24/7 MONITOR',
@@ -3141,7 +3141,7 @@ function AutopilotCockpitWidget({
         style={{
           padding: isMobile ? '11px 12px' : '12px 14px',
           background: statusTone.bg,
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+          borderBottom: '1px solid var(--hig-separator)',
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
@@ -3164,7 +3164,7 @@ function AutopilotCockpitWidget({
                 letterSpacing: '0.05em',
                 padding: '3px 8px',
                 borderRadius: 999,
-                background: 'rgba(0, 0, 0, 0.38)',
+                background: 'var(--hig-surface-secondary)',
                 border: `1px solid ${statusTone.border}`,
                 color: statusTone.accent,
               }}
@@ -3177,8 +3177,8 @@ function AutopilotCockpitWidget({
                 fontWeight: 700,
                 padding: '2px 7px',
                 borderRadius: 999,
-                background: 'rgba(255, 255, 255, 0.08)',
-                color: '#cbd5e1',
+                background: 'var(--hig-fill-tertiary)',
+                color: 'var(--hig-label-secondary)',
               }}
             >
               {cockpit.paperTrade ? 'SHADOW PAPER MODE' : 'LIVE ON-CHAIN'}
@@ -3194,9 +3194,9 @@ function AutopilotCockpitWidget({
               borderRadius: 7,
               fontSize: 11,
               fontWeight: 600,
-              background: 'rgba(255, 255, 255, 0.06)',
-              border: '1px solid rgba(255, 255, 255, 0.14)',
-              color: '#e2e8f0',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label)',
               cursor: refreshing ? 'wait' : 'pointer',
             }}
           >
@@ -3204,11 +3204,11 @@ function AutopilotCockpitWidget({
           </button>
         </div>
 
-        <div style={{ fontSize: 12, color: '#e2e8f0', lineHeight: 1.45 }}>
+        <div style={{ fontSize: 12, color: 'var(--hig-label)', lineHeight: 1.45 }}>
           {cockpit.cioDecision.reasoningSummary}
         </div>
         {refreshErr ? (
-          <div style={{ fontSize: 11, color: '#fca5a5' }}>{refreshErr}</div>
+          <div style={{ fontSize: 11, color: 'var(--hig-red)' }}>{refreshErr}</div>
         ) : null}
       </div>
 
@@ -3219,21 +3219,21 @@ function AutopilotCockpitWidget({
           gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))',
           gap: 8,
           padding: '10px 12px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          borderBottom: '1px solid var(--hig-separator)',
         }}
       >
         <div
           style={{
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '8px 10px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             {isProposal ? 'Proposed Stake' : 'Live Equity'}
           </div>
-          <div style={{ fontSize: 13.5, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
             ${(isProposal ? parsedStakeUsd : cockpit.currentEquityUsd).toFixed(2)}
           </div>
           <div
@@ -3260,10 +3260,10 @@ function AutopilotCockpitWidget({
           <div style={{ fontSize: 9.5, color: '#7dd3fc', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Safe Harbor Yield
           </div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
             {(isProposal ? selectedVenue.apyPct : cockpit.safeHarbor.apyPct).toFixed(2)}% APY
           </div>
-          <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+          <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', marginTop: 2 }}>
             {isProposal
               ? `~$${livePassiveDailyUsd.toFixed(3)}/day (~$${livePassiveMonthlyUsd}/mo)`
               : `Accrued ${formatSignedUsd(cockpit.accruedYieldUsd, 5)} · $${cockpit.safeHarbor.allocatedUsd.toFixed(2)} parked`}
@@ -3272,21 +3272,21 @@ function AutopilotCockpitWidget({
 
         <div
           style={{
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '8px 10px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Micro-Margin Engine
           </div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#6ee7b7', marginTop: 2 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-green)', marginTop: 2 }}>
             {isProposal
               ? `+${cockpit.activeTrading.microMarginMinNetPct}%+ Net`
               : `${formatSignedUsd(cockpit.realizedTradePnlUsd + cockpit.unrealizedTradePnlUsd)}`}
           </div>
-          <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+          <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', marginTop: 2 }}>
             {isProposal
               ? `After ${cockpit.activeTrading.roundTripFeePct}% est. fees`
               : `${cockpit.activeTrading.openPositionsCount} open · ${cockpit.activeTrading.closedTradesCount} closed`}
@@ -3295,19 +3295,19 @@ function AutopilotCockpitWidget({
 
         <div
           style={{
-            background: 'rgba(255, 255, 255, 0.03)',
-            border: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 8,
             padding: '8px 10px',
           }}
         >
-          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 9.5, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             CIO Market Regime
           </div>
-          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--hig-label)', marginTop: 2 }}>
             {cockpit.cioDecision.regime.replace(/_/g, ' ')}
           </div>
-          <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+          <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', marginTop: 2 }}>
             Conf {Math.round(cockpit.cioDecision.confidence * 100)}% · {safePct}% Yield / {activePct}% Trade
           </div>
         </div>
@@ -3317,7 +3317,7 @@ function AutopilotCockpitWidget({
       <div
         style={{
           padding: '8px 12px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          borderBottom: '1px solid var(--hig-separator)',
           display: 'flex',
           flexDirection: 'column',
           gap: 5,
@@ -3328,7 +3328,7 @@ function AutopilotCockpitWidget({
             display: 'flex',
             justifyContent: 'space-between',
             fontSize: 10.5,
-            color: '#cbd5e1',
+            color: 'var(--hig-label-secondary)',
           }}
         >
           <span>
@@ -3343,7 +3343,7 @@ function AutopilotCockpitWidget({
           style={{
             height: 7,
             borderRadius: 999,
-            background: 'rgba(255, 255, 255, 0.08)',
+            background: 'var(--hig-fill-tertiary)',
             overflow: 'hidden',
             display: 'flex',
           }}
@@ -3358,7 +3358,7 @@ function AutopilotCockpitWidget({
         <div
           style={{
             padding: '10px 12px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            borderBottom: '1px solid var(--hig-separator)',
             display: 'flex',
             flexDirection: 'column',
             gap: 10,
@@ -3373,7 +3373,7 @@ function AutopilotCockpitWidget({
             }}
           >
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>STAKE CAPITAL (USD)</span>
+              <span style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', fontWeight: 600 }}>STAKE CAPITAL (USD)</span>
               <input
                 type="number"
                 min={10}
@@ -3383,17 +3383,17 @@ function AutopilotCockpitWidget({
                 onChange={(e) => setStakeAmountStr(e.target.value)}
                 style={{
                   background: 'rgba(0, 0, 0, 0.4)',
-                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 7,
                   padding: '6px 9px',
                   fontSize: 12.5,
-                  color: '#f8fafc',
+                  color: 'var(--hig-label)',
                   fontWeight: 600,
                 }}
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>DAILY GOAL (USD)</span>
+              <span style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', fontWeight: 600 }}>DAILY GOAL (USD)</span>
               <input
                 type="number"
                 min={0.5}
@@ -3403,11 +3403,11 @@ function AutopilotCockpitWidget({
                 onChange={(e) => setDailyTargetStr(e.target.value)}
                 style={{
                   background: 'rgba(0, 0, 0, 0.4)',
-                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 7,
                   padding: '6px 9px',
                   fontSize: 12.5,
-                  color: '#f8fafc',
+                  color: 'var(--hig-label)',
                   fontWeight: 600,
                 }}
               />
@@ -3420,7 +3420,7 @@ function AutopilotCockpitWidget({
                 gridColumn: isMobile ? '1 / -1' : undefined,
               }}
             >
-              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>RISK TIER & SAFE HARBOR FLOOR</span>
+              <span style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', fontWeight: 600 }}>RISK TIER & SAFE HARBOR FLOOR</span>
               <div style={{ display: 'flex', gap: 5 }}>
                 {(
                   [
@@ -3444,7 +3444,7 @@ function AutopilotCockpitWidget({
                         background: active ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.04)',
                         border: active
                           ? '1px solid rgba(56, 189, 248, 0.55)'
-                          : '1px solid rgba(255, 255, 255, 0.1)',
+                          : '1px solid var(--hig-separator)',
                         color: active ? '#7dd3fc' : '#cbd5e1',
                         cursor: 'pointer',
                       }}
@@ -3460,7 +3460,7 @@ function AutopilotCockpitWidget({
           {/* Safe Harbor Protocol Picker */}
           {cockpit.availableSafeHarborVenues.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>
+              <span style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', fontWeight: 600 }}>
                 SAFE HARBOR LIQUIDITY PROTOCOL (EARNS WHILE IDLE)
               </span>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -3476,10 +3476,10 @@ function AutopilotCockpitWidget({
                         borderRadius: 8,
                         fontSize: 11,
                         fontWeight: 600,
-                        background: active ? 'rgba(16, 185, 129, 0.18)' : 'rgba(255, 255, 255, 0.03)',
+                        background: active ? 'var(--hig-green-soft)' : 'rgba(255, 255, 255, 0.03)',
                         border: active
-                          ? '1px solid rgba(16, 185, 129, 0.5)'
-                          : '1px solid rgba(255, 255, 255, 0.1)',
+                          ? '1px solid var(--hig-green-border)'
+                          : '1px solid var(--hig-separator)',
                         color: active ? '#6ee7b7' : '#cbd5e1',
                         cursor: 'pointer',
                       }}
@@ -3499,21 +3499,21 @@ function AutopilotCockpitWidget({
         <div
           style={{
             padding: '9px 12px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            borderBottom: '1px solid var(--hig-separator)',
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
           }}
         >
-          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Active Monitored Positions (Fast Risk Watchdog)
           </div>
           {cockpit.openPositions.map((pos) => (
             <div
               key={pos.id}
               style={{
-                background: 'rgba(16, 185, 129, 0.06)',
-                border: '1px solid rgba(16, 185, 129, 0.22)',
+                background: 'var(--hig-green-soft)',
+                border: '1px solid var(--hig-green-border)',
                 borderRadius: 8,
                 padding: '7px 10px',
                 display: 'flex',
@@ -3523,7 +3523,7 @@ function AutopilotCockpitWidget({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontWeight: 700, color: '#f8fafc' }}>
+                <span style={{ fontWeight: 700, color: 'var(--hig-label)' }}>
                   {pos.symbol} · ${pos.allocatedUsd.toFixed(2)} ({pos.quantity} {pos.symbol})
                   {pos.profitLockArmed ? (
                     <span
@@ -3533,7 +3533,7 @@ function AutopilotCockpitWidget({
                         padding: '1px 6px',
                         borderRadius: 999,
                         background: 'rgba(16, 185, 129, 0.2)',
-                        color: '#6ee7b7',
+                        color: 'var(--hig-green)',
                       }}
                     >
                       🔒 PROFIT LOCK
@@ -3545,12 +3545,12 @@ function AutopilotCockpitWidget({
                   {pos.unrealizedPnlPct}%)
                 </span>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 10.5, color: '#94a3b8' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 10.5, color: 'var(--hig-label-tertiary)' }}>
                 <span>Entry ${pos.entryPriceUsd}</span>
                 <span>Live ${pos.currentPriceUsd}</span>
-                <span style={{ color: '#6ee7b7' }}>TP ${pos.takeProfitUsd}</span>
+                <span style={{ color: 'var(--hig-green)' }}>TP ${pos.takeProfitUsd}</span>
                 <span style={{ color: '#fcd34d' }}>Trail SL ${pos.trailingStopUsd}</span>
-                <span style={{ color: '#fca5a5' }}>Hard SL ${pos.hardStopUsd}</span>
+                <span style={{ color: 'var(--hig-red)' }}>Hard SL ${pos.hardStopUsd}</span>
               </div>
             </div>
           ))}
@@ -3562,13 +3562,13 @@ function AutopilotCockpitWidget({
         <div
           style={{
             padding: '9px 12px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            borderBottom: '1px solid var(--hig-separator)',
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
           }}
         >
-          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Live Sui Positive-Margin Watchlist Scan
           </div>
           <div
@@ -3583,11 +3583,11 @@ function AutopilotCockpitWidget({
                 key={w.symbol}
                 style={{
                   background: w.qualifiesForMicroMargin
-                    ? 'rgba(16, 185, 129, 0.08)'
+                    ? 'var(--hig-green-soft)'
                     : 'rgba(255, 255, 255, 0.025)',
                   border: w.qualifiesForMicroMargin
-                    ? '1px solid rgba(16, 185, 129, 0.32)'
-                    : '1px solid rgba(255, 255, 255, 0.07)',
+                    ? '1px solid var(--hig-green-border)'
+                    : '1px solid var(--hig-separator)',
                   borderRadius: 8,
                   padding: '6px 9px',
                   display: 'flex',
@@ -3596,7 +3596,7 @@ function AutopilotCockpitWidget({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                  <span style={{ fontWeight: 700, color: '#f8fafc' }}>
+                  <span style={{ fontWeight: 700, color: 'var(--hig-label)' }}>
                     {w.symbol} · ${w.spotPriceUsd}
                   </span>
                   <span
@@ -3611,7 +3611,7 @@ function AutopilotCockpitWidget({
                       : `SAFE HARBOR (${w.netEdgeAfterFeesPct >= 0 ? '+' : ''}${w.netEdgeAfterFeesPct}%)`}
                   </span>
                 </div>
-                <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.35 }}>
+                <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', lineHeight: 1.35 }}>
                   {w.mlRegime.replace(/_/g, ' ')}
                   {w.newsShock ? ' · ⚠ NEWS SHOCK' : ''} · {w.reason}
                 </div>
@@ -3626,13 +3626,13 @@ function AutopilotCockpitWidget({
         <div
           style={{
             padding: '8px 12px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            borderBottom: '1px solid var(--hig-separator)',
             display: 'flex',
             flexDirection: 'column',
             gap: 4,
           }}
         >
-          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Settled Trades (Swept Back to Safe Harbor)
           </div>
           {cockpit.recentClosedPositions.slice(0, 3).map((pos) => (
@@ -3643,12 +3643,12 @@ function AutopilotCockpitWidget({
                 justifyContent: 'space-between',
                 gap: 8,
                 fontSize: 11,
-                color: '#cbd5e1',
+                color: 'var(--hig-label-secondary)',
               }}
             >
               <span>
                 <strong>{pos.symbol}</strong> (${pos.allocatedUsd.toFixed(2)}) —{' '}
-                <span style={{ color: '#94a3b8' }}>{pos.exitReason || 'Closed'}</span>
+                <span style={{ color: 'var(--hig-label-tertiary)' }}>{pos.exitReason || 'Closed'}</span>
               </span>
               <span
                 style={{
@@ -3673,7 +3673,7 @@ function AutopilotCockpitWidget({
           gap: 8,
         }}
       >
-        <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45 }}>
+        <div style={{ fontSize: 11, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
           {cockpit.dailyGoalRealismNote}
         </div>
 
@@ -3698,9 +3698,9 @@ function AutopilotCockpitWidget({
                 borderRadius: 8,
                 fontSize: 12,
                 fontWeight: 700,
-                background: 'rgba(16, 185, 129, 0.22)',
-                border: '1px solid rgba(16, 185, 129, 0.55)',
-                color: '#6ee7b7',
+                background: 'var(--hig-green-soft)',
+                border: '1px solid var(--hig-green-border)',
+                color: 'var(--hig-green)',
                 cursor: disabledAll ? 'not-allowed' : 'pointer',
               }}
             >
@@ -3724,9 +3724,9 @@ function AutopilotCockpitWidget({
                   borderRadius: 8,
                   fontSize: 11.5,
                   fontWeight: 700,
-                  background: 'rgba(16, 185, 129, 0.16)',
-                  border: '1px solid rgba(16, 185, 129, 0.45)',
-                  color: '#6ee7b7',
+                  background: 'var(--hig-green-soft)',
+                  border: '1px solid var(--hig-green-border)',
+                  color: 'var(--hig-green)',
                   cursor: disabledAll ? 'not-allowed' : 'pointer',
                 }}
               >
@@ -3773,9 +3773,9 @@ function AutopilotCockpitWidget({
                     borderRadius: 8,
                     fontSize: 11.5,
                     fontWeight: 600,
-                    background: 'rgba(16, 185, 129, 0.16)',
-                    border: '1px solid rgba(16, 185, 129, 0.42)',
-                    color: '#6ee7b7',
+                    background: 'var(--hig-green-soft)',
+                    border: '1px solid var(--hig-green-border)',
+                    color: 'var(--hig-green)',
                     cursor: disabledAll ? 'not-allowed' : 'pointer',
                   }}
                 >
@@ -3799,7 +3799,7 @@ function AutopilotCockpitWidget({
                   fontWeight: 600,
                   background: 'rgba(239, 68, 68, 0.12)',
                   border: '1px solid rgba(239, 68, 68, 0.36)',
-                  color: '#fca5a5',
+                  color: 'var(--hig-red)',
                   cursor: disabledAll ? 'not-allowed' : 'pointer',
                 }}
               >

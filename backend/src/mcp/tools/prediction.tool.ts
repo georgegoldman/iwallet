@@ -104,10 +104,16 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       try {
         const analyzed = await predictionIntelServiceSingleton.analyzePredictionMarket(marketRef);
         if (!analyzed) {
-          return asStructuredError(
+          return asStructuredOk(
             { server: SERVER, tool: 'analyze_prediction_market', startedAtMs },
-            `No active on-chain prediction market matched "${marketRef}"`,
-            new Error('MARKET_NOT_FOUND')
+            {
+              found: false,
+              marketRef,
+              market: null,
+              message: `No active Polymarket or Sui prediction market currently matches "${marketRef}".`,
+              guidance:
+                'This appears to be a breaking news headline or general market event rather than a listed prediction bet. Use monitor_sui_market, predict_market_outlook, sui_why_moved, or get_agent_wallet_assets to analyze how it impacts the market and the user’s trades.',
+            }
           );
         }
         return asStructuredOk(

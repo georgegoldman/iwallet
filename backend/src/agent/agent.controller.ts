@@ -1,20 +1,29 @@
-import { Body, Controller, Get, HttpCode, HttpException, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpException, Inject, Optional, Post, forwardRef } from '@nestjs/common';
 import { fetchActivePolicyFromChain } from '../index.js';
 import { requireExecutionContext } from '../auth/user-context.js';
 import {
   AgentService,
   sanitizeSelectedNftArtwork,
   type ActiveHistoryContextPayload,
+  type AgentTurnResult,
 } from '../agent/agent.service.js';
+import {
+  createInitialSharedMemory,
+  summarizeSharedMemoryLineage,
+} from '../agent/shared-memory.js';
+import { OrchestratorService } from '../orchestrator/orchestrator.service.js';
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
 import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
-import { bindStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
+import {
+  bindStellarDeviceOwnerForUser,
+  bindStellarOwnerForUser,
+} from '../stellar/stellar-vault.service.js';
 import {
   bindSolanaVaultForAuthenticatedUser,
-  bindStellarVaultForAuthenticatedUser,
+  lookupCrossChainBindingForUser,
 } from '../cross-chain/cross-chain-directory.js';
-import { isValidStellarAccountId } from '../utils/constants.js';
+import { isValidStellarAccountId, isValidStellarContractId } from '../utils/constants.js';
 
 function resolveTurnPersistence(body: Record<string, any> | null | undefined): 'client-owned' | undefined {
   if (!body || typeof body !== 'object') return undefined;
@@ -26,7 +35,12 @@ function resolveTurnPersistence(body: Record<string, any> | null | undefined): '
 
 @Controller('api')
 export class AgentController {
-  constructor(private readonly agent: AgentService) {}
+  constructor(
+    private readonly agent: AgentService,
+    @Optional()
+    @Inject(forwardRef(() => OrchestratorService))
+    private readonly orchestrator?: OrchestratorService
+  ) {}
 
   // 4. Direct Launch Form Submission Endpoint (`/api/launch`) -> OpenRouter Agent / MCP Server
   @Post('launch')
@@ -89,6 +103,8 @@ export class AgentController {
         selectedNftArtwork,
         solanaOwnerAddress,
         stellarOwnerAddress,
+        stellarDeviceOwnerAddress,
+        stellarNetwork,
       } = body ?? {};
       if (!message || !String(message).trim()) {
         throw new HttpException({ error: 'Message is required' }, 400);
@@ -189,21 +205,136 @@ export class AgentController {
           user: { ...ctx.user, vaultId: ctx.vaultId },
         }).catch(() => {});
       }
-      if (
+      const stellarKeys = [
+        ctx.user.gmail,
+        ctx.user.address,
+        ctx.user.agentId,
+        ctx.user.sub,
+        ctx.vaultId,
+      ];
+      const cleanStellarDeviceG =
+        typeof stellarDeviceOwnerAddress === 'string' &&
+        isValidStellarAccountId(stellarDeviceOwnerAddress.trim())
+          ? stellarDeviceOwnerAddress.trim()
+          : null;
+      const cleanStellarOwner =
         typeof stellarOwnerAddress === 'string' &&
-        isValidStellarAccountId(stellarOwnerAddress.trim())
-      ) {
-        const cleanStellarOwner = stellarOwnerAddress.trim();
-        bindStellarOwnerForUser(
-          [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
-          cleanStellarOwner
-        );
-        void bindStellarVaultForAuthenticatedUser({
-          ownerAddress: cleanStellarOwner,
-          user: { ...ctx.user, vaultId: ctx.vaultId },
-        }).catch(() => {});
+        (isValidStellarAccountId(stellarOwnerAddress.trim()) ||
+          isValidStellarContractId(stellarOwnerAddress.trim()))
+          ? stellarOwnerAddress.trim()
+          : cleanStellarDeviceG;
+      if (cleanStellarOwner) {
+        // A chat request can arrive before browser hydration finishes. Only the
+        // dedicated Stellar binding flow should change the saved receiving vault.
+        const existing = await lookupCrossChainBindingForUser({
+          chain: 'stellar',
+          network: typeof stellarNetwork === 'string' ? stellarNetwork : undefined,
+          keys: stellarKeys,
+        });
+        const owner = existing?.owner_address || cleanStellarOwner;
+        bindStellarOwnerForUser(stellarKeys, owner);
+        if (cleanStellarDeviceG) {
+          bindStellarDeviceOwnerForUser(stellarKeys, cleanStellarDeviceG);
+        } else if (isValidStellarAccountId(owner)) {
+          bindStellarDeviceOwnerForUser(stellarKeys, owner);
+        }
       }
       console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);
+      const hasServerPending = !cleanPendingConfirmation
+        ? await this.agent.hasActivePendingConfirmation(ctx).catch(() => false)
+        : true;
+      const canOrchestrateChat =
+        Boolean(this.orchestrator && this.orchestrator.mode === 'on') &&
+        !hasServerPending &&
+        !cleanActiveHistoryContext;
+
+      if (canOrchestrateChat && this.orchestrator) {
+        const initialMemory = createInitialSharedMemory(ctx, 'chat-orchestrator');
+        const orchOutcome = await this.orchestrator.submit({
+          user: ctx.user,
+          sessionId: ctx.sessionId,
+          request: String(message),
+          sourceTool: 'execute_iwallet_action',
+          sharedMemory: initialMemory,
+          history: cleanHistory || [],
+          pendingConfirmation: null,
+          activeHistoryContext: null,
+          selectedNftArtwork: cleanSelectedNftArtwork,
+        });
+
+        if (!orchOutcome.usedFallbackToLegacy) {
+          const flow = orchOutcome.flowBlueprint;
+          const orchestratedResult: AgentTurnResult = {
+            reply: orchOutcome.reply,
+            steps: orchOutcome.steps,
+            receipts: orchOutcome.receipts,
+            charts: orchOutcome.charts,
+            ...(orchOutcome.nftArtStudio ? { nftArtStudio: orchOutcome.nftArtStudio } : {}),
+            ...(orchOutcome.a2uiSurfaces?.length ? { a2uiSurfaces: orchOutcome.a2uiSurfaces } : {}),
+            policyId: orchOutcome.policyId,
+            pendingDeposit: orchOutcome.pendingDeposit,
+            pendingConfirmation: orchOutcome.pendingConfirmation,
+            pendingOwnerSend: orchOutcome.pendingOwnerSend,
+            ...(orchOutcome.pendingTrustedRecipient
+              ? { pendingTrustedRecipient: orchOutcome.pendingTrustedRecipient }
+              : {}),
+            ...(orchOutcome.pendingSolanaPtbPolicy
+              ? { pendingSolanaPtbPolicy: orchOutcome.pendingSolanaPtbPolicy }
+              : {}),
+            ...(orchOutcome.pendingStellarZkIntent
+              ? { pendingStellarZkIntent: orchOutcome.pendingStellarZkIntent }
+              : {}),
+            ...(orchOutcome.pendingSolanaZkIntent
+              ? { pendingSolanaZkIntent: orchOutcome.pendingSolanaZkIntent }
+              : {}),
+            ...(orchOutcome.pendingNearIntentsSwap
+              ? { pendingNearIntentsSwap: orchOutcome.pendingNearIntentsSwap }
+              : {}),
+            pendingZkIntents: orchOutcome.pendingZkIntents,
+            updatedVoicePersona: orchOutcome.updatedVoicePersona,
+            historyPanel: orchOutcome.historyPanel,
+            selectedHistoryRow: orchOutcome.selectedHistoryRow,
+            sharedMemoryMeta: summarizeSharedMemoryLineage(orchOutcome.sharedMemory),
+            ...(flow
+              ? {
+                  orchestration: {
+                    taskId: orchOutcome.taskId,
+                    complexity: flow.complexity,
+                    complexityScore: flow.complexityScore,
+                    executionStrategy: flow.executionStrategy,
+                    stages: flow.stages,
+                    subtasksCount: orchOutcome.subtasks.length,
+                  },
+                }
+              : {}),
+          };
+
+          if (persistence !== 'client-owned') {
+            await this.agent.recordOrchestratedChatTurn({
+              ctx,
+              userText: String(message),
+              agentText: orchestratedResult.reply,
+              steps: orchestratedResult.steps,
+              receipts: orchestratedResult.receipts,
+              charts: orchestratedResult.charts,
+              nftArtStudio: orchestratedResult.nftArtStudio,
+              a2uiSurfaces: orchestratedResult.a2uiSurfaces,
+              pendingZkIntentId:
+                Array.isArray(orchestratedResult.pendingZkIntents) &&
+                orchestratedResult.pendingZkIntents[0]?.intentId
+                  ? String(orchestratedResult.pendingZkIntents[0].intentId)
+                  : undefined,
+              persistence,
+            });
+          }
+
+          console.log(
+            `🤖 [Orchestrated Agent (${flow?.complexity || 'planned'}/score=${flow?.complexityScore ?? '?'})]: ${orchestratedResult.reply}\n`
+          );
+          return orchestratedResult;
+        }
+      }
+
       const result = await this.agent.runTurn(ctx, String(message), {
         useSystemTts: false,
         history: cleanHistory,

@@ -1,15 +1,17 @@
 import { z } from 'zod';
-import { currentExecutionContext } from '../../auth/user-context.js';
+import { currentExecutionContext, getAuthPrincipalKey } from '../../auth/user-context.js';
 import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
 import { stellarAlertBriefServiceSingleton } from '../../stellar/stellar-alert-brief.service.js';
 import {
   STELLAR_STROOPS_PER_XLM,
   StellarVaultService,
+  resolveBoundStellarDeviceOwnerForUser,
   resolveBoundStellarOwnerForUser,
 } from '../../stellar/stellar-vault.service.js';
 import {
   getStellarEnvironmentConfig,
   getStellarNetwork,
+  getSuiNetwork,
   isValidStellarAccountId,
   isValidStellarContractId,
   normalizeStellarNetwork,
@@ -18,7 +20,14 @@ import {
   lookupCrossChainBindingForUser,
   resolveCrossChainRecipient,
 } from '../../cross-chain/cross-chain-directory.js';
+import { nearIntentsServiceSingleton } from '../../near-intents/near-intents.service.js';
+import { getIWalletVaultPortfolio } from '../../iwallet_zk.js';
 import { asError, asText, defineTool, type McpToolDefinition } from './types.js';
+
+function isValidStellarOwnerAddress(addr?: string | null): boolean {
+  const clean = String(addr || '').trim();
+  return isValidStellarAccountId(clean) || isValidStellarContractId(clean);
+}
 
 async function resolveActiveUserStellarOwnerAsync(networkOverride?: string): Promise<string | null> {
   const ctx = currentExecutionContext();
@@ -26,7 +35,7 @@ async function resolveActiveUserStellarOwnerAsync(networkOverride?: string): Pro
   if (!user) return null;
   const keys = [user.gmail, user.address, user.agentId, user.sub, ctx.vaultId];
   const syncHit = resolveBoundStellarOwnerForUser(keys);
-  if (syncHit) return syncHit;
+  if (syncHit && isValidStellarOwnerAddress(syncHit)) return syncHit;
   const d1Row = await lookupCrossChainBindingForUser({
     chain: 'stellar',
     network: networkOverride || getStellarNetwork(),
@@ -35,12 +44,317 @@ async function resolveActiveUserStellarOwnerAsync(networkOverride?: string): Pro
   return d1Row?.owner_address || null;
 }
 
+async function resolveActiveUserStellarDeviceGAsync(networkOverride?: string): Promise<string | null> {
+  const ctx = currentExecutionContext();
+  const user = ctx?.user;
+  if (!user) return null;
+  const keys = [user.gmail, user.address, user.agentId, user.sub, ctx.vaultId];
+  const syncDeviceG = resolveBoundStellarDeviceOwnerForUser(keys);
+  if (syncDeviceG && isValidStellarAccountId(syncDeviceG)) return syncDeviceG;
+  const syncOwner = resolveBoundStellarOwnerForUser(keys);
+  if (syncOwner && isValidStellarAccountId(syncOwner)) return syncOwner;
+  const d1Row = await lookupCrossChainBindingForUser({
+    chain: 'stellar',
+    network: networkOverride || getStellarNetwork(),
+    keys,
+  }).catch(() => null);
+  if (d1Row?.owner_address && isValidStellarAccountId(d1Row.owner_address)) {
+    return d1Row.owner_address;
+  }
+  return null;
+}
+
 let cachedStellarService: StellarVaultService | null = null;
 function getStellarService(): StellarVaultService {
   if (!cachedStellarService) {
     cachedStellarService = new StellarVaultService(new CoinGeckoAnalystService());
   }
   return cachedStellarService;
+}
+
+export interface StellarPrepareZkTransferArgs {
+  recipientAddress: string;
+  amount: number;
+  asset?: string;
+  network?: 'testnet' | 'mainnet';
+}
+
+export async function executeStellarPrepareZkTransfer(args: StellarPrepareZkTransferArgs) {
+  try {
+    const network = args.network
+      ? normalizeStellarNetwork(args.network, getStellarNetwork())
+      : getStellarNetwork();
+    const ctx = currentExecutionContext();
+    const user = ctx?.user || null;
+
+    const envCfg = getStellarEnvironmentConfig(network);
+    if (!envCfg.configured) {
+      return asError(
+        `Stellar ${network} is not configured`,
+        `Missing environment keys: ${envCfg.missingEnvKeys.join(', ')}`
+      );
+    }
+
+    // Resolve destination recipient first so invalid/@unbound recipients fail before any bridge quote
+    const resolvedRecipient = await resolveCrossChainRecipient({
+      rawRecipient: String(args.recipientAddress || '').trim(),
+      chain: 'stellar',
+      network,
+      user,
+    });
+    if (resolvedRecipient.status !== 'resolved' && resolvedRecipient.status !== 'raw_address') {
+      return asError(
+        `Could not resolve Stellar recipient "${args.recipientAddress}"`,
+        resolvedRecipient.message
+      );
+    }
+    const recipient = resolvedRecipient.targetAddress;
+    const recipientClassicG =
+      resolvedRecipient.status === 'resolved' &&
+      isValidStellarAccountId(resolvedRecipient.ownerAddress)
+        ? resolvedRecipient.ownerAddress
+        : resolvedRecipient.status === 'raw_address' && isValidStellarAccountId(recipient)
+          ? recipient
+          : null;
+    const recipientHandle =
+      resolvedRecipient.status === 'resolved' ? resolvedRecipient.handle : null;
+    const recipientDomain =
+      resolvedRecipient.status === 'resolved' ? resolvedRecipient.domain : null;
+    const shortRecipient = resolvedRecipient.displayLabel;
+
+    const rawAsset = String(args.asset || 'XLM').trim();
+    const upperAsset = rawAsset.toUpperCase();
+    let tokenContractId = envCfg.nativeSacId;
+    let symbol = 'XLM';
+    const decimals = 7;
+
+    if (upperAsset === 'USDC') {
+      if (!envCfg.usdcSacId) {
+        return asError('Stellar USDC SAC not configured', 'Set STELLAR_USDC_SAC_ID in .env');
+      }
+      tokenContractId = envCfg.usdcSacId;
+      symbol = 'USDC';
+    } else if (isValidStellarContractId(rawAsset)) {
+      tokenContractId = rawAsset;
+      symbol =
+        rawAsset === envCfg.nativeSacId
+          ? 'XLM'
+          : rawAsset === envCfg.usdcSacId
+            ? 'USDC'
+            : rawAsset.slice(0, 6);
+    } else if (upperAsset !== 'XLM' && upperAsset !== 'LUMENS' && upperAsset !== 'STELLAR') {
+      return asError(
+        `Unsupported Stellar asset "${rawAsset}"`,
+        'Use XLM, USDC, or a valid Stellar SAC/SEP-41 C... contract address.'
+      );
+    }
+
+    const deviceOwnerG = await resolveActiveUserStellarDeviceGAsync(network);
+    const owner = (await resolveActiveUserStellarOwnerAsync(network)) || deviceOwnerG;
+    const amountUi = Number(args.amount);
+    const amountBaseUnits = BigInt(Math.max(1, Math.round(amountUi * STELLAR_STROOPS_PER_XLM)));
+
+    const svc = getStellarService();
+    const snap =
+      owner && isValidStellarOwnerAddress(owner)
+        ? await svc.getVaultByOwner(owner, network)
+        : null;
+    const tokenRow = snap?.tokens.find((t) => t.contractId === tokenContractId);
+    // Use exact Soroban C_vault balance (`vaultAmount`) here so spendable funds sitting on G_owner
+    // flow through `planStellarAutoBridgeFromSui` -> `direct_from_owner_g` (auto-depositing into C_vault first).
+    const existingVaultBalance = Number(tokenRow?.vaultAmount ?? tokenRow?.amount ?? 0);
+
+    // Respect emergency kill-switch and existing on-chain spending caps whenever the vault is already deployed
+    if (snap?.exists && snap.vault) {
+      if (snap.vault.paused) {
+        return asError(
+          'Stellar ZK Vault is paused',
+          'Resume your Stellar vault in Settings before sending via ZK proof.'
+        );
+      }
+      const policy = tokenRow?.tokenPolicy;
+      if (policy?.paused) {
+        return asError(
+          `${symbol} spending policy is paused`,
+          `Resume ${symbol} policy in Settings first.`
+        );
+      }
+      if (policy && policy.exists && amountUi > policy.maxTx) {
+        return asError(
+          `Exceeds per-transaction ${symbol} limit`,
+          `Requested ${amountUi} ${symbol} exceeds your on-chain per-tx cap of ${policy.maxTx} ${symbol}.`
+        );
+      }
+      if (policy && policy.exists && amountUi > policy.remainingDaily) {
+        return asError(
+          `Exceeds remaining 24h daily ${symbol} cap`,
+          `Requested ${amountUi} ${symbol} exceeds remaining daily allowance of ${policy.remainingDaily.toFixed(4)} ${symbol}.`
+        );
+      }
+    }
+
+    const hasSufficientVaultBalance = existingVaultBalance + 1e-7 >= amountUi;
+    const policyReady = Boolean(tokenRow?.isNative || tokenRow?.tokenPolicy?.exists);
+
+    // Fast-path: Stellar ZK Vault is already deployed, funded, and policy-ready
+    if (
+      owner &&
+      snap?.exists &&
+      snap.vault &&
+      snap.vaultContractId &&
+      hasSufficientVaultBalance &&
+      policyReady
+    ) {
+      const isOnPlatformRecipient = Boolean(recipientHandle);
+      const pendingStellarZkIntent = {
+        intentId: `stellar-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        ownerAddress: owner,
+        vaultContractId: snap.vaultContractId,
+        tokenContractId,
+        symbol,
+        decimals,
+        recipientAddress: recipient,
+        ...(recipientHandle ? { recipientHandle } : {}),
+        ...(recipientDomain ? { recipientDomain } : {}),
+        shortRecipient,
+        amountUi,
+        amountBaseUnits: amountBaseUnits.toString(),
+        network,
+        vaultVersion: snap.vaultVersion || (network === 'mainnet' ? 'v2' : 'v1'),
+        explorerVaultUrl: snap.explorerVaultUrl,
+        autoExecute: isOnPlatformRecipient,
+        isExternalRecipient: !isOnPlatformRecipient,
+        createdAt: Date.now(),
+      };
+
+      return asText({
+        status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
+        executed: false,
+        pendingStellarZkIntent,
+        guidedReply: isOnPlatformRecipient
+          ? `Sending ${amountUi} ${symbol} to ${recipientHandle} now…`
+          : `External Stellar transfer of ${amountUi} ${symbol} to ${shortRecipient} requires confirmation — tap "Prove & Send (0 Gas)" on screen.`,
+      });
+    }
+
+    // Mainnet AI Auto-Bridge via NEAR Intents 1Click:
+    // 1. If sender's Classic G... account already holds enough XLM/USDC on Stellar, delivers from there (0 Sui spent).
+    // 2. Otherwise bridges DIRECTLY from sender's Sui USDC/SUI -> recipient's Classic Stellar G... address in 1 hop!
+    if (
+      network === 'mainnet' &&
+      getSuiNetwork() === 'mainnet' &&
+      (symbol === 'XLM' || symbol === 'USDC') &&
+      (recipientClassicG || (snap?.vaultContractId && deviceOwnerG && isValidStellarAccountId(deviceOwnerG))) &&
+      user
+    ) {
+      const suiPortfolio = await getIWalletVaultPortfolio().catch(() => null);
+      const suiVaultId =
+        suiPortfolio?.identityId || ctx?.vaultId || user.agentId || '';
+      const suiUsdcBalance = Number(suiPortfolio?.usdc?.balanceHuman ?? 0);
+      const suiNativeBalance = Number(suiPortfolio?.sui?.totalAvailableSui ?? 0);
+
+      if (suiVaultId && /^0x[0-9a-fA-F]{16,64}$/.test(suiVaultId)) {
+        const autoPlan = await nearIntentsServiceSingleton.planStellarAutoBridgeFromSui({
+          user,
+          principalKey: getAuthPrincipalKey(user),
+          suiVaultId,
+          suiUsdcBalance,
+          suiNativeBalance,
+          vaultOwnerAddress: owner,
+          bridgeLandingAddressG: deviceOwnerG,
+          vaultContractId: snap?.vaultContractId || null,
+          vaultExists: Boolean(snap?.exists && snap?.vault),
+          existingVaultBalance,
+          tokenContractId,
+          symbol,
+          decimals,
+          tokenPolicyExists: policyReady,
+          transferAmountUi: amountUi,
+          finalRecipientAddress: recipient,
+          finalRecipientClassicG: recipientClassicG,
+          finalRecipientHandle: recipientHandle,
+          finalRecipientDomain: recipientDomain,
+          finalRecipientDisplay: shortRecipient,
+          explorerVaultUrl: snap?.explorerVaultUrl || null,
+        });
+
+        if (autoPlan.kind === 'direct_from_owner_g' && owner && snap?.vaultContractId) {
+          const isOnPlatformRecipient = Boolean(recipientHandle);
+          const pendingStellarZkIntent = {
+            intentId: `stellar-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            ownerAddress: owner,
+            vaultContractId: snap.vaultContractId,
+            tokenContractId,
+            symbol,
+            decimals,
+            recipientAddress: recipient,
+            ...(recipientHandle ? { recipientHandle } : {}),
+            ...(recipientDomain ? { recipientDomain } : {}),
+            shortRecipient,
+            amountUi,
+            amountBaseUnits: amountBaseUnits.toString(),
+            network,
+            vaultVersion: 'v2' as const,
+            explorerVaultUrl: snap.explorerVaultUrl,
+            autoSetupPlan: autoPlan.autoSetupPlan,
+            autoExecute: isOnPlatformRecipient,
+            isExternalRecipient: !isOnPlatformRecipient,
+            createdAt: Date.now(),
+          };
+
+          return asText({
+            status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
+            executed: false,
+            pendingStellarZkIntent,
+            guidedReply: autoPlan.guidedReply,
+          });
+        }
+
+        if (autoPlan.kind === 'near_intents_auto_bridge') {
+          return asText({
+            status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
+            executed: false,
+            pendingNearIntentsSwap: autoPlan.pendingNearIntentsSwap,
+            guidedReply: autoPlan.guidedReply,
+          });
+        }
+
+        // Unavailable (e.g. insufficient Sui USDC/SUI or missing Stellar USDC trustline)
+        return asError(
+          `Cannot auto-bridge ${amountUi} ${symbol} via NEAR Intents`,
+          autoPlan.kind === 'unavailable'
+            ? autoPlan.reason
+            : 'Your Stellar vault must be bound before sending directly from your Classic Stellar account.'
+        );
+      }
+    }
+
+    // Standard fallback errors (e.g. Testnet or non-bridgeable custom SEP-41 asset)
+    if (!owner || !isValidStellarOwnerAddress(owner)) {
+      return asError(
+        'Stellar ZK Vault not bound on this device',
+        'Open Settings -> Balances & Limits -> Stellar once to initialize your device Stellar key.'
+      );
+    }
+    if (!snap || !snap.exists || !snap.vault || !snap.vaultContractId) {
+      return asError(
+        'Stellar ZK Vault not deployed yet',
+        'Open Settings -> Balances & Limits -> Stellar to provision your 0-gas Stellar ZK Vault first.'
+      );
+    }
+    if (!hasSufficientVaultBalance) {
+      return asError(
+        `Insufficient ${symbol} balance in Stellar ZK Vault`,
+        `Vault holds ${tokenRow?.formattedBalance || `0 ${symbol}`}, which is less than ${amountUi} ${symbol}.`
+      );
+    }
+    return asError(
+      `No ${symbol} spending policy configured`,
+      `Set a ${symbol} daily & per-tx spending limit in Settings -> Balances & Limits -> Stellar first.`
+    );
+  } catch (err) {
+    return asError('stellar_prepare_zk_transfer failed', err);
+  }
 }
 
 /**
@@ -76,11 +390,13 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
           String(args.ownerAddress || '').trim() ||
           (await resolveActiveUserStellarOwnerAsync(network)) ||
           '';
-        if (!owner || !isValidStellarAccountId(owner)) {
+        if (!owner || !isValidStellarOwnerAddress(owner)) {
           return asText({
             exists: false,
             guidedReply:
-              'Your Stellar Soroban ZK Vault is not bound to this device yet. Open Settings -> Balances & Limits -> Stellar once to activate your 0-gas non-custodial Stellar ZK Vault, then ask me again.',
+              network === 'mainnet'
+                ? 'Your Stellar Soroban ZK Vault is not activated yet. You can activate it in Settings -> Balances & Limits -> Stellar, or simply ask me to send XLM (e.g. "send 1 XLM to @david") and I will automatically bridge from your Sui USDC/SUI via NEAR Intents to activate your Stellar ZK Vault and send it.'
+                : 'Your Stellar Soroban ZK Vault is not bound to this device yet. Open Settings -> Balances & Limits -> Stellar once to activate your 0-gas non-custodial Stellar ZK Vault, then ask me again.',
           });
         }
         const svc = getStellarService();
@@ -115,7 +431,7 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
           String(args.ownerAddress || '').trim() ||
           (await resolveActiveUserStellarOwnerAsync(args.network)) ||
           '';
-        if (!owner || !isValidStellarAccountId(owner)) {
+        if (!owner || !isValidStellarOwnerAddress(owner)) {
           return asText({
             ok: false,
             transactions: [],
@@ -141,7 +457,7 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
     risk: 'F',
     readOnly: false,
     description:
-      'Prepares and pre-validates a zero-gas autonomous Stellar transfer (XLM SAC, USDC SAC, or SEP-41 contract token) from the user isolated Soroban BN254 Groth16 ZK Vault to any @username (e.g. @david or david.iwallet.sui — automatically mapped to their Stellar Vault C... address), Stellar G... account, or C... contract. Pre-checks vault existence, pause kill-switch, per-tx cap, rolling 24h daily cap, and live balance on-chain, then returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally (zero private keys leave device) and settles via the 0-gas relayer.',
+      'Prepares and pre-validates a zero-gas autonomous Stellar transfer (XLM SAC, USDC SAC, or SEP-41 contract token) from the user isolated Soroban BN254 Groth16 ZK Vault to any @username (e.g. @david or david.iwallet.sui — automatically mapped to their Stellar Vault C... address), Stellar G... account, or C... contract. On Mainnet, if the user Stellar ZK Vault is not activated yet or has insufficient XLM/USDC, automatically inspects their Sui Mainnet USDC/SUI balance and wires a live NEAR Intents 1Click auto-bridge into their Stellar ZK Vault followed by the 0-gas ZK transfer to the destination vault address.',
     schema: {
       recipientAddress: z
         .string()
@@ -155,150 +471,7 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
         .describe('Asset symbol (XLM, USDC) or Stellar SAC/SEP-41 contract address (C...)'),
       network: z.enum(['testnet', 'mainnet']).optional(),
     },
-    handler: async (args) => {
-      try {
-        const network = args.network
-          ? normalizeStellarNetwork(args.network, getStellarNetwork())
-          : getStellarNetwork();
-        const owner = await resolveActiveUserStellarOwnerAsync(network);
-        if (!owner || !isValidStellarAccountId(owner)) {
-          return asError(
-            'Stellar ZK Vault not bound on this device',
-            'Open Settings -> Balances & Limits -> Stellar once to activate your non-custodial Stellar ZK Vault.'
-          );
-        }
-
-        const ctx = currentExecutionContext();
-        const resolvedRecipient = await resolveCrossChainRecipient({
-          rawRecipient: String(args.recipientAddress || '').trim(),
-          chain: 'stellar',
-          network,
-          user: ctx?.user || null,
-        });
-        if (resolvedRecipient.status !== 'resolved' && resolvedRecipient.status !== 'raw_address') {
-          return asError(
-            `Could not resolve Stellar recipient "${args.recipientAddress}"`,
-            resolvedRecipient.message
-          );
-        }
-        const recipient = resolvedRecipient.targetAddress;
-        const recipientHandle =
-          resolvedRecipient.status === 'resolved' ? resolvedRecipient.handle : null;
-        const recipientDomain =
-          resolvedRecipient.status === 'resolved' ? resolvedRecipient.domain : null;
-        const shortRecipient = resolvedRecipient.displayLabel;
-        const envCfg = getStellarEnvironmentConfig(network);
-        if (!envCfg.configured) {
-          return asError(
-            `Stellar ${network} is not configured`,
-            `Missing environment keys: ${envCfg.missingEnvKeys.join(', ')}`
-          );
-        }
-
-        const rawAsset = String(args.asset || 'XLM').trim();
-        const upperAsset = rawAsset.toUpperCase();
-        let tokenContractId = envCfg.nativeSacId;
-        let symbol = 'XLM';
-        const decimals = 7;
-
-        if (upperAsset === 'USDC') {
-          if (!envCfg.usdcSacId) {
-            return asError('Stellar USDC SAC not configured', 'Set STELLAR_USDC_SAC_ID in .env');
-          }
-          tokenContractId = envCfg.usdcSacId;
-          symbol = 'USDC';
-        } else if (isValidStellarContractId(rawAsset)) {
-          tokenContractId = rawAsset;
-          symbol =
-            rawAsset === envCfg.nativeSacId
-              ? 'XLM'
-              : rawAsset === envCfg.usdcSacId
-                ? 'USDC'
-                : rawAsset.slice(0, 6);
-        } else if (upperAsset !== 'XLM' && upperAsset !== 'LUMENS' && upperAsset !== 'STELLAR') {
-          return asError(
-            `Unsupported Stellar asset "${rawAsset}"`,
-            'Use XLM, USDC, or a valid Stellar SAC/SEP-41 C... contract address.'
-          );
-        }
-
-        const svc = getStellarService();
-        const snap = await svc.getVaultByOwner(owner, network);
-        if (!snap.exists || !snap.vault || !snap.vaultContractId) {
-          return asError(
-            'Stellar ZK Vault not deployed yet',
-            'Open Settings -> Balances & Limits -> Stellar to provision your 0-gas Stellar ZK Vault first.'
-          );
-        }
-        if (snap.vault.paused) {
-          return asError(
-            'Stellar ZK Vault is paused',
-            'Resume your Stellar vault in Settings before sending via ZK proof.'
-          );
-        }
-
-        const tokenRow = snap.tokens.find((t) => t.contractId === tokenContractId);
-        const amountUi = Number(args.amount);
-        if (tokenRow && tokenRow.amount < amountUi) {
-          return asError(
-            `Insufficient ${symbol} balance in Stellar ZK Vault`,
-            `Vault holds ${tokenRow.formattedBalance}, which is less than ${amountUi} ${symbol}.`
-          );
-        }
-
-        const policy = tokenRow?.tokenPolicy;
-        if (!tokenRow?.isNative && (!policy || !policy.exists)) {
-          return asError(
-            `No ${symbol} spending policy configured`,
-            `Set a ${symbol} daily & per-tx spending limit in Settings -> Balances & Limits -> Stellar first.`
-          );
-        }
-        if (policy?.paused) {
-          return asError(`${symbol} spending policy is paused`, `Resume ${symbol} policy in Settings first.`);
-        }
-        if (policy && amountUi > policy.maxTx) {
-          return asError(
-            `Exceeds per-transaction ${symbol} limit`,
-            `Requested ${amountUi} ${symbol} exceeds your on-chain per-tx cap of ${policy.maxTx} ${symbol}.`
-          );
-        }
-        if (policy && amountUi > policy.remainingDaily) {
-          return asError(
-            `Exceeds remaining 24h daily ${symbol} cap`,
-            `Requested ${amountUi} ${symbol} exceeds remaining daily allowance of ${policy.remainingDaily.toFixed(4)} ${symbol}.`
-          );
-        }
-
-        const amountBaseUnits = BigInt(Math.max(1, Math.round(amountUi * STELLAR_STROOPS_PER_XLM)));
-        const pendingStellarZkIntent = {
-          intentId: `stellar-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          ownerAddress: owner,
-          vaultContractId: snap.vaultContractId,
-          tokenContractId,
-          symbol,
-          decimals,
-          recipientAddress: recipient,
-          ...(recipientHandle ? { recipientHandle } : {}),
-          ...(recipientDomain ? { recipientDomain } : {}),
-          shortRecipient,
-          amountUi,
-          amountBaseUnits: amountBaseUnits.toString(),
-          network,
-          vaultVersion: snap.vaultVersion || (network === 'mainnet' ? 'v2' : 'v1'),
-          explorerVaultUrl: snap.explorerVaultUrl,
-          createdAt: Date.now(),
-        };
-
-        return asText({
-          status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
-          executed: false,
-          pendingStellarZkIntent,
-          guidedReply: `Ready to send ${amountUi} ${symbol} on Stellar ${network} to ${shortRecipient} with 0 gas via your Soroban BN254 Groth16 ZK Vault. Tap "Prove & Send (0 Gas)" on screen (or let browser auto-proving complete it).`,
-        });
-      } catch (err) {
-        return asError('stellar_prepare_zk_transfer failed', err);
-      }
-    },
+    handler: async (args) => executeStellarPrepareZkTransfer(args),
   }),
 
   defineTool({

@@ -118,28 +118,23 @@ export default function NotificationsPopover({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const panelBg = theme.tgMenuBg;
-  const cardBorder = theme.tgMenuBorder;
-  const rowDivider = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)';
-  const rowHoverBg = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)';
-  const rowUnreadBg = theme.isDark ? 'rgba(251, 52, 1, 0.08)' : 'rgba(251, 52, 1, 0.055)';
-  const vermilionText = theme.isDark ? '#ff8d69' : '#d42b00';
+  const panelBg = 'var(--hig-glass-material)';
+  const cardBorder = 'var(--hig-separator)';
+  const rowDivider = 'var(--hig-separator)';
+  const rowHoverBg = 'var(--hig-fill-tertiary)';
+  const rowUnreadBg = 'var(--hig-tint-soft)';
+  const vermilionText = 'var(--hig-tint)';
 
   const filterPillStyle = (active: boolean): React.CSSProperties => ({
-    padding: '3px 9px',
-    borderRadius: 999,
-    fontSize: 10.5,
-    fontWeight: 600,
+    padding: '4px 10px',
+    borderRadius: 'var(--hig-radius-pill, 9999px)',
+    fontSize: 11.5,
+    fontWeight: active ? 620 : 520,
     cursor: 'pointer',
-    border: active
-      ? `1px solid ${theme.isDark ? 'rgba(244, 152, 128, 0.32)' : 'rgba(224, 109, 83, 0.24)'}`
-      : '1px solid transparent',
-    background: active
-      ? theme.isDark
-        ? 'rgba(244, 152, 128, 0.22)'
-        : '#ffd9cc'
-      : 'transparent',
-    color: active ? (theme.isDark ? '#ffe0d6' : '#6e1e08') : theme.textSecondary,
+    border: 'none',
+    background: active ? 'var(--hig-surface)' : 'transparent',
+    boxShadow: active ? 'var(--hig-shadow-sm)' : 'none',
+    color: active ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
     whiteSpace: 'nowrap',
   });
 
@@ -182,10 +177,9 @@ export default function NotificationsPopover({
           backdropFilter: 'blur(32px) saturate(190%)',
           WebkitBackdropFilter: 'blur(32px) saturate(190%)',
           border: `1px solid ${cardBorder}`,
-          borderRadius: 16,
-          boxShadow: theme.isDark
-            ? '0 22px 56px rgba(0, 0, 0, 0.68)'
-            : '0 20px 50px rgba(15, 17, 23, 0.14), 0 4px 14px rgba(15, 17, 23, 0.05)',
+          borderRadius: 'var(--hig-radius-lg, 20px)',
+          boxShadow: 'var(--hig-shadow-sheet)',
+          fontFamily: 'var(--iw-font-sans)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -436,8 +430,8 @@ export default function NotificationsPopover({
               <div style={{ fontSize: 13, fontWeight: 650, color: theme.textPrimary }}>
                 All caught up
               </div>
-              <div style={{ fontSize: 11.5, color: theme.textMuted, lineHeight: 1.45, maxWidth: 240 }}>
-                Price moves, screened pool briefs, and vault updates appear here automatically.
+              <div style={{ fontSize: 11.5, color: theme.textMuted, lineHeight: 1.45, maxWidth: 250 }}>
+                Live on-chain moves, pool briefs, and vault updates appear here. Auto-clears after 72h and is never backed up.
               </div>
             </div>
           ) : (
@@ -446,6 +440,11 @@ export default function NotificationsPopover({
               const isSpike = item.kind === 'spike_alert';
               const isTreasury = item.kind === 'treasury_alert';
               const isVault = item.kind === 'system_notice';
+              const isPaymentNotice =
+                isVault &&
+                (item.id.startsWith('pay-received-') ||
+                  item.id.startsWith('naira-settled-') ||
+                  item.id.startsWith('naira-offramp-'));
               const isHovered = hoveredId === item.id;
               const itemChain: 'sui' | 'solana' | 'stellar' =
                 item.chain ||
@@ -454,13 +453,17 @@ export default function NotificationsPopover({
                   : String(item.source || '').startsWith('sui_') || isVault
                     ? 'sui'
                     : 'solana');
-              const kindLabel = isSpike
-                ? 'PRICE MOVE'
-                : isTreasury
-                  ? 'TREASURY'
-                  : isVault
-                    ? 'VAULT'
-                    : 'POOL SCOUT';
+              const kindLabel = item.id.startsWith('naira-offramp-')
+                ? 'PAYOUT'
+                : isPaymentNotice
+                  ? 'PAYMENT'
+                  : isSpike
+                    ? 'PRICE MOVE'
+                    : isTreasury
+                      ? 'TREASURY'
+                      : isVault
+                        ? 'VAULT'
+                        : 'POOL SCOUT';
               const timeStr = new Date(item.createdAt).toLocaleTimeString([], {
                 hour: '2-digit',
                 minute: '2-digit',
@@ -475,6 +478,11 @@ export default function NotificationsPopover({
                   onMouseLeave={() => setHoveredId(null)}
                   onClick={() => {
                     if (isUnread) onMarkRead(item.id);
+                    if (isPaymentNotice && item.primaryUrl && typeof window !== 'undefined') {
+                      window.open(item.primaryUrl, '_blank', 'noopener,noreferrer');
+                      onClose();
+                      return;
+                    }
                     if (onEngageWatcherAlert) {
                       onEngageWatcherAlert(item);
                       onClose();
@@ -484,6 +492,11 @@ export default function NotificationsPopover({
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       if (isUnread) onMarkRead(item.id);
+                      if (isPaymentNotice && item.primaryUrl && typeof window !== 'undefined') {
+                        window.open(item.primaryUrl, '_blank', 'noopener,noreferrer');
+                        onClose();
+                        return;
+                      }
                       if (onEngageWatcherAlert) {
                         onEngageWatcherAlert(item);
                         onClose();
@@ -539,7 +552,11 @@ export default function NotificationsPopover({
                           fontSize: 9.2,
                           fontWeight: 700,
                           letterSpacing: '0.05em',
-                          color: isSpike || isTreasury ? vermilionText : theme.textMuted,
+                          color: isPaymentNotice
+                            ? 'var(--hig-green, #30d158)'
+                            : isSpike || isTreasury
+                              ? vermilionText
+                              : theme.textMuted,
                           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                         }}
                       >
@@ -652,7 +669,7 @@ export default function NotificationsPopover({
                   background: watchersAnyActive ? '#fb3401' : theme.textMuted,
                 }}
               />
-              <span>{watchersAnyActive ? 'Watching 24/7' : 'Watchers paused'}</span>
+              <span>{watchersAnyActive ? 'Watching 24/7 · 72h auto-clear' : 'Watchers paused · 72h auto-clear'}</span>
             </span>
           )}
           {(onOpenWatchersInLiveWire || onOpenWatchersSettings) && (

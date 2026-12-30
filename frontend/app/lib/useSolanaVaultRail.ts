@@ -339,13 +339,20 @@ export function useSolanaVaultRail({
       try {
         const resolved = await resolveSolanaRecipientInput(rawRecipient);
         const recipient = resolved.address;
-        let current = vaultData;
+        // Always look up live on-chain SOL balance immediately before proving & submitting.
+        let current = await fetchVault(deviceOwner.ownerAddress);
         if (!current?.exists || !current.vaultPda) {
           await silentAutoProvision(deviceOwner);
           current = await fetchVault(deviceOwner.ownerAddress);
         }
-        if (!current?.vaultPda) {
+        if (!current?.vaultPda || !current.vault) {
           throw new Error('Solana vault is still activating. Try again in a moment.');
+        }
+        const liveSol = Number(current.vault.treasuryBalanceSol ?? 0);
+        if (liveSol + 1e-9 < amountSol) {
+          throw new Error(
+            `Insufficient live on-chain SOL balance: Solana ZK Vault holds ${liveSol.toFixed(4)} SOL, which is less than ${amountSol} SOL.`
+          );
         }
         const amountLamports = BigInt(Math.max(1, Math.round(amountSol * 1_000_000_000)));
         const proof = await proveSolanaWithdrawOnDevice({
@@ -485,7 +492,8 @@ export function useSolanaVaultRail({
       try {
         const resolved = await resolveSolanaRecipientInput(rawRecipient);
         const recipient = resolved.address;
-        let current = vaultData;
+        // Always look up live on-chain SPL token balance immediately before proving & submitting.
+        let current = await fetchVault(deviceOwner.ownerAddress);
         if (!current?.exists || !current.vaultPda) {
           await silentAutoProvision(deviceOwner);
           current = await fetchVault(deviceOwner.ownerAddress);
@@ -495,6 +503,12 @@ export function useSolanaVaultRail({
         }
 
         const tokenRow = (current.tokens || []).find((t) => t.mint === params.mintAddress);
+        const liveSpl = Number(tokenRow?.amount ?? 0);
+        if (liveSpl + 1e-7 < params.amountUi) {
+          throw new Error(
+            `Insufficient live on-chain ${params.symbol} balance: Solana ZK Vault holds ${liveSpl.toFixed(4)} ${params.symbol}, which is less than ${params.amountUi} ${params.symbol}.`
+          );
+        }
         if (tokenRow && tokenRow.splPolicy && !tokenRow.splPolicy.exists) {
           throw new Error(
             `Set a ${params.symbol} spending limit above first before sending ${params.symbol} via zero-fee ZK proof.`

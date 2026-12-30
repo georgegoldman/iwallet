@@ -427,9 +427,9 @@ export default function NftAvatarDeckModal({
         alignItems: 'center',
         justifyContent: 'center',
         padding: isMobile ? 12 : 28,
-        background: 'rgba(8, 9, 14, 0.72)',
-        backdropFilter: 'blur(18px)',
-        WebkitBackdropFilter: 'blur(18px)',
+        background: 'rgba(0, 0, 0, 0.44)',
+        backdropFilter: 'blur(20px) saturate(160%)',
+        WebkitBackdropFilter: 'blur(20px) saturate(160%)',
         userSelect: 'none',
       }}
     >
@@ -440,11 +440,11 @@ export default function NftAvatarDeckModal({
           position: 'relative',
           width: isMobile ? '94vw' : 'min(820px, 90vw)',
           height: isMobile ? 'min(640px, 86vh)' : 'min(660px, 86vh)',
-          borderRadius: isMobile ? 26 : 32,
-          background: '#f4f4f6',
-          boxShadow:
-            '0 42px 120px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.55) inset',
-          color: '#111827',
+          borderRadius: isMobile ? 24 : 28,
+          background: 'var(--hig-surface)',
+          border: '1px solid var(--hig-separator)',
+          boxShadow: 'var(--hig-shadow-sheet)',
+          color: 'var(--hig-label)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -462,7 +462,8 @@ export default function NftAvatarDeckModal({
             height: isMobile ? 340 : 460,
             transform: 'translate(-50%, -48%)',
             borderRadius: '50%',
-            background: `radial-gradient(circle, ${ambientGlow} 0%, rgba(244, 244, 246, 0) 70%)`,
+            background: `radial-gradient(circle, ${ambientGlow} 0%, transparent 70%)`,
+            opacity: 0.55,
             filter: 'blur(36px)',
             pointerEvents: 'none',
             transition: 'background 520ms ease',
@@ -489,16 +490,16 @@ export default function NftAvatarDeckModal({
                 width: 40,
                 height: 40,
                 borderRadius: '50%',
-                border: '1px solid rgba(15, 23, 42, 0.08)',
-                background: 'rgba(255, 255, 255, 0.88)',
-                color: '#111827',
+                border: '1px solid var(--hig-separator)',
+                background: 'var(--hig-fill-tertiary)',
+                color: 'var(--hig-label)',
                 fontSize: 18,
                 lineHeight: 1,
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                boxShadow: '0 4px 14px rgba(15, 23, 42, 0.07)',
+                boxShadow: 'var(--hig-shadow-sm)',
                 transition: 'transform 160ms ease, background 160ms ease',
               }}
             >
@@ -511,7 +512,7 @@ export default function NftAvatarDeckModal({
               fontSize: 10.5,
               fontWeight: 600,
               letterSpacing: '0.18em',
-              color: '#6b7280',
+              color: 'var(--hig-label-secondary)',
               textTransform: 'uppercase',
               textAlign: 'center',
               whiteSpace: 'nowrap',
@@ -525,8 +526,8 @@ export default function NftAvatarDeckModal({
               type="button"
               onClick={onClose}
               style={{
-                background: filledCount > 0 ? '#111827' : 'transparent',
-                color: filledCount > 0 ? '#ffffff' : '#6b7280',
+                background: filledCount > 0 ? 'var(--hig-tint)' : 'transparent',
+                color: filledCount > 0 ? '#ffffff' : 'var(--hig-label-secondary)',
                 border: 'none',
                 borderRadius: 999,
                 padding: filledCount > 0 ? '6px 12px' : '4px 2px',
@@ -570,7 +571,7 @@ export default function NftAvatarDeckModal({
           }}
         >
           {deckItems.length === 0 ? (
-            <div style={{ fontSize: 14, color: '#6b7280' }}>No avatars available.</div>
+            <div style={{ fontSize: 14, color: 'var(--hig-label-secondary)' }}>No avatars available.</div>
           ) : (
             <>
               <div
@@ -700,9 +701,9 @@ export default function NftAvatarDeckModal({
                   key={currentCard?.id || 'empty'}
                   style={{
                     fontSize: isMobile ? 21 : 25,
-                    fontWeight: 500,
+                    fontWeight: 600,
                     letterSpacing: '-0.02em',
-                    color: '#111827',
+                    color: 'var(--hig-label)',
                     lineHeight: 1.15,
                     textAlign: 'center',
                   }}
@@ -720,7 +721,7 @@ export default function NftAvatarDeckModal({
                       padding: '2px 8px',
                       fontSize: 11.5,
                       fontWeight: 500,
-                      color: currentAssignedUnits.length > 0 ? '#111827' : '#6b7280',
+                      color: currentAssignedUnits.length > 0 ? 'var(--hig-tint)' : 'var(--hig-label-secondary)',
                       cursor: 'pointer',
                     }}
                   >
@@ -750,7 +751,7 @@ export default function NftAvatarDeckModal({
             fontSize: 10,
             fontWeight: 600,
             letterSpacing: '0.16em',
-            color: '#6b7280',
+            color: 'var(--hig-label-secondary)',
             textTransform: 'uppercase',
           }}
         >
@@ -767,7 +768,8 @@ export default function NftAvatarDeckModal({
                 fontWeight: 600,
                 letterSpacing: '0.16em',
                 textTransform: 'uppercase',
-                color: safeActiveIndex <= 0 ? 'rgba(107, 114, 128, 0.35)' : '#6b7280',
+                color: 'var(--hig-label-secondary)',
+                opacity: safeActiveIndex <= 0 ? 0.35 : 1,
                 cursor: safeActiveIndex <= 0 ? 'default' : 'pointer',
               }}
             >
@@ -785,10 +787,8 @@ export default function NftAvatarDeckModal({
                 fontWeight: 600,
                 letterSpacing: '0.16em',
                 textTransform: 'uppercase',
-                color:
-                  safeActiveIndex >= deckItems.length - 1
-                    ? 'rgba(107, 114, 128, 0.35)'
-                    : '#6b7280',
+                color: 'var(--hig-label-secondary)',
+                opacity: safeActiveIndex >= deckItems.length - 1 ? 0.35 : 1,
                 cursor: safeActiveIndex >= deckItems.length - 1 ? 'default' : 'pointer',
               }}
             >
@@ -818,10 +818,10 @@ export default function NftAvatarDeckModal({
                       height: 16,
                       borderRadius: 999,
                       border: isTarget
-                        ? '1.5px solid #111827'
-                        : '1px solid rgba(17, 24, 39, 0.22)',
-                      background: pickVal ? '#111827' : 'transparent',
-                      color: pickVal ? '#ffffff' : '#6b7280',
+                        ? '1.5px solid var(--hig-tint)'
+                        : '1px solid var(--hig-separator-opaque)',
+                      background: pickVal ? 'var(--hig-tint)' : 'transparent',
+                      color: pickVal ? '#ffffff' : 'var(--hig-label-secondary)',
                       fontSize: 9,
                       fontWeight: 700,
                       padding: 0,
@@ -859,7 +859,7 @@ export default function NftAvatarDeckModal({
                   fontWeight: 600,
                   letterSpacing: '0.16em',
                   textTransform: 'uppercase',
-                  color: '#6b7280',
+                  color: 'var(--hig-label-secondary)',
                   cursor: 'pointer',
                 }}
               >
@@ -877,7 +877,7 @@ export default function NftAvatarDeckModal({
                 fontWeight: 600,
                 letterSpacing: '0.16em',
                 textTransform: 'uppercase',
-                color: '#111827',
+                color: 'var(--hig-label)',
                 cursor: 'pointer',
               }}
             >

@@ -24,17 +24,39 @@ export class PlatformFeeController {
     @Query('chain') chainRaw?: string,
     @Query('asset') assetRaw?: string,
     @Query('decimals') decimalsRaw?: string,
-    @Query('service') serviceRaw?: string
+    @Query('service') serviceRaw?: string,
+    @Query('notionalUsd') notionalUsdRaw?: string
   ) {
     const amount = Number(amountRaw || 0);
     const chainClean = String(chainRaw || 'sui').trim().toLowerCase();
     const chain: PlatformFeeChain =
-      chainClean === 'solana' || chainClean === 'polygon' || chainClean === 'hyperliquid'
+      chainClean === 'solana' ||
+      chainClean === 'stellar' ||
+      chainClean === 'polygon' ||
+      chainClean === 'hyperliquid'
         ? chainClean
         : 'sui';
-    const asset = String(assetRaw || (chain === 'solana' ? 'SOL' : 'SUI')).trim().toUpperCase();
-    const decimals = Math.max(0, Math.min(18, Number(decimalsRaw || (asset === 'USDC' ? 6 : 9))));
-    const service = (String(serviceRaw || 'spot_swap').trim() as PlatformFeeServiceKind) || 'spot_swap';
+    const defaultAsset =
+      chain === 'solana'
+        ? 'SOL'
+        : chain === 'stellar'
+          ? 'XLM'
+          : chain === 'polygon' || chain === 'hyperliquid'
+            ? 'USDC'
+            : 'SUI';
+    const asset = String(assetRaw || defaultAsset).trim().toUpperCase();
+    const defaultDecimals =
+      asset === 'USDC' || asset === 'USDT' ? 6 : chain === 'stellar' || asset === 'XLM' ? 7 : 9;
+    const decimals = Math.max(0, Math.min(18, Number(decimalsRaw || defaultDecimals)));
+    const service =
+      (String(serviceRaw || 'spot_swap').trim() as PlatformFeeServiceKind) || 'spot_swap';
+
+    const parsedNotional =
+      notionalUsdRaw !== undefined && String(notionalUsdRaw).trim() !== ''
+        ? Number(notionalUsdRaw)
+        : NaN;
+    const notionalUsd =
+      Number.isFinite(parsedNotional) && parsedNotional > 0 ? parsedNotional : undefined;
 
     return {
       ok: true,
@@ -44,6 +66,7 @@ export class PlatformFeeController {
         asset,
         decimals,
         grossAmount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+        notionalUsd,
         treasuryAddress: chain === 'sui' ? suiSponsorAddress : undefined,
         collectedOnChain: false,
       }),

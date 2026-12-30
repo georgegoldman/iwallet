@@ -257,8 +257,134 @@ export function getStellarExplorerBaseUrlClient(
   return STELLAR_EXPLORER_BY_NETWORK[network];
 }
 
-/** Interim universal iWallet platform service/trading fee across all chains (0.001% = 0.1 bps). */
+/** Tier-1 base iWallet platform service/trading fee across all chains (0.10% = 10 bps). */
 export const IWALLET_PLATFORM_FEE_PCT = (() => {
   const raw = Number(stripQuotes(process.env.NEXT_PUBLIC_IWALLET_PLATFORM_FEE_PCT));
-  return Number.isFinite(raw) && raw >= 0 && raw <= 5 ? raw : 0.001;
+  return Number.isFinite(raw) && raw >= 0 && raw <= 5 ? raw : 0.1;
 })();
+
+export interface PlatformFeeTierClient {
+  id: string;
+  label: string;
+  minUsd: number;
+  maxUsd: number | null;
+  ratePct: number;
+  rateBps: number;
+  ratePpm: number;
+  rangeLabel: string;
+  exampleSummary: string;
+}
+
+/**
+ * Default progressive USD-notional fee schedule (matches backend `DEFAULT_PLATFORM_FEE_TIERS`).
+ * Marginal slices — larger transactions never hit a cliff; effective rate decreases monotonically.
+ */
+export const IWALLET_PLATFORM_FEE_TIERS: readonly PlatformFeeTierClient[] = Object.freeze([
+  {
+    id: 'retail',
+    label: 'Retail',
+    minUsd: 0,
+    maxUsd: 250,
+    ratePct: 0.1,
+    rateBps: 10,
+    ratePpm: 1_000,
+    rangeLabel: '$0 – $250',
+    exampleSummary: '$250 → $0.25 (0.100%)',
+  },
+  {
+    id: 'active',
+    label: 'Active',
+    minUsd: 250,
+    maxUsd: 2_500,
+    ratePct: 0.05,
+    rateBps: 5,
+    ratePpm: 500,
+    rangeLabel: '$250 – $2,500',
+    exampleSummary: '$2,500 → $1.38 (0.055%)',
+  },
+  {
+    id: 'pro',
+    label: 'Pro',
+    minUsd: 2_500,
+    maxUsd: 25_000,
+    ratePct: 0.02,
+    rateBps: 2,
+    ratePpm: 200,
+    rangeLabel: '$2,500 – $25,000',
+    exampleSummary: '$25,000 → $5.88 (0.0235%)',
+  },
+  {
+    id: 'whale',
+    label: 'Whale',
+    minUsd: 25_000,
+    maxUsd: null,
+    ratePct: 0.01,
+    rateBps: 1,
+    ratePpm: 100,
+    rangeLabel: '$25,000+',
+    exampleSummary: '$100,000 → $13.38 (0.0134%)',
+  },
+]);
+
+export interface TieredPlatformFeeEstimate {
+  tierId: string;
+  tierLabel: string;
+  notionalUsd: number | null;
+  feeUsd: number;
+  effectiveRatePct: number;
+  effectiveRateBps: number;
+  formattedRatePct: string;
+}
+
+export function formatPlatformFeeRatePct(ratePct: number): string {
+  if (!Number.isFinite(ratePct) || ratePct <= 0) return '0%';
+  if (ratePct >= 0.1) return `${Number(ratePct.toFixed(3))}%`;
+  return `${Number(ratePct.toFixed(4))}%`;
+}
+
+/**
+ * Mirrors backend `resolveTieredPlatformFee()` progressive marginal math for instant UI previews.
+ */
+export function estimateTieredPlatformFee(
+  notionalUsd: number | null | undefined,
+  _service?: string,
+  tiersOverride?: readonly PlatformFeeTierClient[]
+): TieredPlatformFeeEstimate {
+  const tiers = tiersOverride && tiersOverride.length > 0 ? tiersOverride : IWALLET_PLATFORM_FEE_TIERS;
+  const fallback = tiers[0]!;
+
+  if (notionalUsd === undefined || notionalUsd === null || !Number.isFinite(notionalUsd) || notionalUsd <= 0) {
+    const ratePct = fallback.ratePct;
+    return {
+      tierId: fallback.id,
+      tierLabel: fallback.label,
+      notionalUsd: null,
+      feeUsd: 0,
+      effectiveRatePct: ratePct,
+      effectiveRateBps: fallback.rateBps,
+      formattedRatePct: formatPlatformFeeRatePct(ratePct),
+    };
+  }
+
+  let feeUsd = 0;
+  let activeTier = fallback;
+  for (const tier of tiers) {
+    if (notionalUsd <= tier.minUsd) break;
+    activeTier = tier;
+    const upper = tier.maxUsd === null ? notionalUsd : Math.min(notionalUsd, tier.maxUsd);
+    const slice = Math.max(0, upper - tier.minUsd);
+    feeUsd += (slice * tier.ratePct) / 100;
+  }
+
+  const effectiveRatePct = Number(((feeUsd / notionalUsd) * 100).toFixed(6));
+  const effectiveRateBps = Number((effectiveRatePct * 100).toFixed(4));
+  return {
+    tierId: activeTier.id,
+    tierLabel: activeTier.label,
+    notionalUsd,
+    feeUsd: Number(feeUsd.toFixed(6)),
+    effectiveRatePct,
+    effectiveRateBps,
+    formattedRatePct: formatPlatformFeeRatePct(effectiveRatePct),
+  };
+}

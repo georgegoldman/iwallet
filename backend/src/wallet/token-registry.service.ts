@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { SuiGrpcClient } from '@mysten/sui/grpc';
+import { createResilientSuiGrpcFetch } from '../utils/sui-grpc-fetch.js';
 import { gasStationClient } from '../gas-station/gas-station.service.js';
 import { DEEPBOOK_TESTNET_COINS } from '../deepbook/deepbook.service.js';
 import { getAllLaunchedTokens, getLatestLaunchedToken } from '../db.js';
@@ -45,7 +46,11 @@ export function getSuiGrpcClientForNetwork(network: SuiNetworkName): SuiGrpcClie
         (getActiveSuiNetwork() === 'mainnet' ? process.env.SUI_RPC_URL : undefined) ||
         'https://fullnode.mainnet.sui.io:443'
       : process.env.SUI_RPC_URL || 'https://fullnode.testnet.sui.io:443';
-  const client = new SuiGrpcClient({ baseUrl, network });
+  const client = new SuiGrpcClient({
+    baseUrl,
+    network,
+    fetch: createResilientSuiGrpcFetch(),
+  });
   grpcClientsByNetwork.set(network, client);
   return client;
 }

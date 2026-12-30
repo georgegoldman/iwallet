@@ -44,10 +44,11 @@ export function computeWakePhoneticSkeleton(word: string): string {
     .replace(/[^a-z0-9]/g, '');
 
   if (!base) return '';
-  // Keep leading character + consonant skeleton so vowel shifts ("Goldmen" vs "Goldman", "Jorge" vs "George") align
+  // Keep leading character + consonant skeleton so vowel shifts ("Goldmen" vs "Goldman", "Jorge" vs "George") align.
+  // Collapse consecutive duplicate letters only, preserving distinct numeric suffixes ("test2" vs "test22").
   const head = base[0]!;
   const tailConsonants = base.slice(1).replace(/[aeiou]/g, '');
-  return (head + tailConsonants).replace(/(.)\1+/g, '$1');
+  return (head + tailConsonants).replace(/([a-z])\1+/g, '$1');
 }
 
 function boundedEditDistance(a: string, b: string, maxDist: number): number {
@@ -107,11 +108,15 @@ export function matchSubdomainWakePhrase(
     )
   );
 
-  // Tokenize transcript with character offsets so we can slice exact trailing commands
+  // Tokenize transcript with character offsets so we can slice exact trailing commands.
+  // Skip explicit @mentions (e.g. "@test") so recipient handles never trigger a self wake match.
   const tokenRegex = /[A-Za-z0-9']+/g;
   const tokens: Array<{ word: string; norm: string; start: number; end: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = tokenRegex.exec(cleanTranscript)) !== null) {
+    if (m.index > 0 && cleanTranscript[m.index - 1] === '@') {
+      continue;
+    }
     const word = m[0];
     const norm = word.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (norm) {
@@ -158,4 +163,191 @@ export function matchSubdomainWakePhrase(
   }
 
   return { matched: false, wakeLabel: primaryLabel, trailingCommand: '' };
+}
+
+export interface SpokenAgentWakeCallMatch {
+  called: boolean;
+  normalizedText: string;
+  callName: string;
+  pronunciation: string;
+}
+
+const RECIPIENT_PREPOSITION_RE =
+  /^(?:to|for|from|into|onto|at|pay|paying|tip|tipping|wire|wiring)$/i;
+
+function isProtectedWakeToken(rawToken: string): boolean {
+  const token = rawToken.trim();
+  if (!token) return false;
+  // Never match or rewrite explicit @mentions, emails, domains (e.g. test.iwallet.sui), URLs, or hex addresses.
+  if (token.startsWith('@') || token.includes('@')) return true;
+  const stripped = token.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '');
+  if (/^0x[a-f0-9]+$/i.test(stripped)) return true;
+  if (/[a-z0-9]\.[a-z0-9]/i.test(token) || token.includes('://')) return true;
+  return false;
+}
+
+function isPrecededByRecipientPreposition(words: string[], index: number): boolean {
+  if (index <= 0) return false;
+  const prev = words[index - 1] || '';
+  if (/[,.;:!?]$/.test(prev)) return false;
+  const prevClean = prev.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '');
+  return RECIPIENT_PREPOSITION_RE.test(prevClean);
+}
+
+/**
+ * Phonetic skeleton used for spoken wake-call matching.
+ * Preserves numeric suffixes ("test" !== "test2" !== "test22") so numbered handles never collide.
+ */
+export function computeSpokenPhoneticSkeleton(word: string): string {
+  return String(word || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[-_'.,!?]/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/gh/g, 'g')
+    .replace(/kn/g, 'n')
+    .replace(/wr/g, 'r')
+    .replace(/wh/g, 'w')
+    .replace(/ck/g, 'k')
+    .replace(/qu/g, 'kw')
+    .replace(/x/g, 'ks')
+    .replace(/c/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/y/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/ee/g, 'i')
+    .replace(/ai|ay|ei/g, 'a')
+    .replace(/ey/g, 'i')
+    .replace(/oh/g, 'o')
+    .replace(/ah|uh/g, 'a')
+    .replace(/eh/g, 'e')
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/([a-z])\1+/g, '$1');
+}
+
+/**
+ * Detects (and for spoken ASR input only, normalizes) the user's agent wake call while
+ * strictly protecting `@mentions`, `.sui` domains, hex addresses, recipient targets, and typed text.
+ */
+export function normalizeSpokenAgentWakeCall(
+  rawText: string,
+  params: {
+    callName?: string | null;
+    pronunciation?: string | null;
+    /** Only rewrite phonetic approximations for spoken ASR transcripts; never rewrite typed text. */
+    allowRewrite?: boolean;
+  }
+): SpokenAgentWakeCallMatch {
+  const cleanText = String(rawText || '').trim();
+  const callName = String(params.callName || '').trim();
+  const pronunciation = String(params.pronunciation || callName).trim();
+  if (!cleanText || !callName) {
+    return { called: false, normalizedText: cleanText, callName: '', pronunciation: '' };
+  }
+
+  const allowRewrite = params.allowRewrite !== false;
+  const lowerCall = callName.toLowerCase();
+  const lowerPron = pronunciation.toLowerCase();
+  const pronSpaced = lowerPron.replace(/[-_]+/g, ' ').trim();
+  const pronTokens = pronSpaced.split(/\s+/).filter(Boolean);
+  const pronJoined = pronTokens.join('');
+
+  const words = cleanText.split(/\s+/);
+
+  // 1. Exact standalone word match for callName (never inside @mentions, domains, or after recipient prepositions)
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (isProtectedWakeToken(w) || isPrecededByRecipientPreposition(words, i)) continue;
+    const puncMatch = w.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+    const core = puncMatch ? puncMatch[2]! : '';
+    if (core && core.toLowerCase() === lowerCall) {
+      return { called: true, normalizedText: cleanText, callName, pronunciation };
+    }
+  }
+
+  // 2. Multi-word pronunciation match (e.g. "george goldman" or "t e s t 2")
+  if (pronTokens.length >= 2) {
+    let matchedMulti = false;
+    const rebuilt: string[] = [];
+    for (let i = 0; i < words.length; ) {
+      let windowMatches =
+        i + pronTokens.length <= words.length && !isPrecededByRecipientPreposition(words, i);
+      if (windowMatches) {
+        for (let j = 0; j < pronTokens.length; j++) {
+          const tok = words[i + j]!;
+          if (isProtectedWakeToken(tok)) {
+            windowMatches = false;
+            break;
+          }
+          if (j < pronTokens.length - 1 && /[.!?]$/.test(tok)) {
+            windowMatches = false;
+            break;
+          }
+          const pm = tok.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+          if (!pm || pm[2]!.toLowerCase() !== pronTokens[j]) {
+            windowMatches = false;
+            break;
+          }
+        }
+      }
+      if (windowMatches) {
+        matchedMulti = true;
+        if (!allowRewrite) {
+          return { called: true, normalizedText: cleanText, callName, pronunciation };
+        }
+        const firstMatch = words[i]!.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+        const lastMatch = words[i + pronTokens.length - 1]!.match(
+          /^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/
+        );
+        rebuilt.push(`${firstMatch?.[1] || ''}${callName}${lastMatch?.[3] || ''}`);
+        i += pronTokens.length;
+      } else {
+        rebuilt.push(words[i]!);
+        i += 1;
+      }
+    }
+    if (matchedMulti) {
+      return {
+        called: true,
+        normalizedText: rebuilt.join(' '),
+        callName,
+        pronunciation,
+      };
+    }
+  }
+
+  // Typed chat prompts must NEVER be phonetically rewritten.
+  if (!allowRewrite) {
+    return { called: false, normalizedText: cleanText, callName, pronunciation };
+  }
+
+  // 3. Single-word pronunciation / phonetic skeleton rewrite for spoken ASR transcripts only
+  const skelCall = computeSpokenPhoneticSkeleton(callName);
+  const skelPron = computeSpokenPhoneticSkeleton(pronunciation);
+  let matched = false;
+  const mapped = words.map((w, idx) => {
+    if (isProtectedWakeToken(w) || isPrecededByRecipientPreposition(words, idx)) {
+      return w;
+    }
+    const puncMatch = w.match(/^([^a-zA-Z0-9@]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+    if (!puncMatch) return w;
+    const core = puncMatch[2]!;
+    const coreLower = core.toLowerCase();
+    const skel = computeSpokenPhoneticSkeleton(core);
+    if (
+      (pronJoined && coreLower === pronJoined) ||
+      (skel.length >= 2 && (skel === skelCall || skel === skelPron))
+    ) {
+      matched = true;
+      return `${puncMatch[1]}${callName}${puncMatch[3]}`;
+    }
+    return w;
+  });
+
+  return {
+    called: matched,
+    normalizedText: matched ? mapped.join(' ') : cleanText,
+    callName,
+    pronunciation,
+  };
 }

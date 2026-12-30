@@ -495,12 +495,12 @@ export default function A2UISurfaceRenderer({
           <div
             role="alert"
             style={{
-              borderLeft: '2px solid #ef4444',
-              background: 'rgba(239, 68, 68, 0.08)',
-              color: '#fca5a5',
+              borderLeft: '2.5px solid var(--hig-red)',
+              background: 'rgba(215, 0, 21, 0.08)',
+              color: 'var(--hig-red)',
               fontSize: 12,
               padding: '8px 12px',
-              borderRadius: 4,
+              borderRadius: 8,
             }}
           >
             {statusError}
@@ -511,12 +511,12 @@ export default function A2UISurfaceRenderer({
           <div
             role="status"
             style={{
-              borderLeft: '2px solid #10b981',
-              background: 'rgba(16, 185, 129, 0.08)',
-              color: '#6ee7b7',
+              borderLeft: '2.5px solid var(--hig-green)',
+              background: 'var(--hig-green-soft)',
+              color: 'var(--hig-green)',
               fontSize: 12,
               padding: '8px 12px',
-              borderRadius: 4,
+              borderRadius: 8,
             }}
           >
             {statusSuccess}
@@ -558,15 +558,16 @@ export default function A2UISurfaceRenderer({
       <div
         style={{
           width: '100%',
-          borderRadius: 10,
-          background: 'rgba(255, 255, 255, 0.03)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          padding: isMobile ? '9px 10px' : '10px 12px',
+          borderRadius: 14,
+          background: 'var(--hig-surface)',
+          border: '1px solid var(--hig-separator)',
+          boxShadow: 'var(--hig-shadow-sm)',
+          padding: isMobile ? '9px 11px' : '10px 13px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 12,
-          color: '#f5f5f5',
+          color: 'var(--hig-label)',
         }}
       >
         <button
@@ -595,12 +596,12 @@ export default function A2UISurfaceRenderer({
                   style={{
                     width: 34,
                     height: 34,
-                    borderRadius: 7,
+                    borderRadius: 8,
                     overflow: 'hidden',
-                    background: '#111111',
+                    background: 'var(--hig-surface-secondary)',
                     border: isPicked
-                      ? '1.5px solid #fb3401'
-                      : '1px solid rgba(255, 255, 255, 0.12)',
+                      ? '1.5px solid var(--hig-tint)'
+                      : '1px solid var(--hig-separator)',
                     marginLeft: idx === 0 ? 0 : -8,
                     position: 'relative',
                     zIndex: 3 - idx,
@@ -629,8 +630,8 @@ export default function A2UISurfaceRenderer({
             <span
               style={{
                 fontSize: 13,
-                fontWeight: 500,
-                color: '#f5f5f5',
+                fontWeight: 600,
+                color: 'var(--hig-label)',
                 letterSpacing: '-0.01em',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -642,7 +643,7 @@ export default function A2UISurfaceRenderer({
             <span
               style={{
                 fontSize: 11.5,
-                color: isFullSelection ? '#d4d4d4' : '#737373',
+                color: isFullSelection ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -669,13 +670,13 @@ export default function A2UISurfaceRenderer({
                 style={{
                   height: 32,
                   padding: '0 10px',
-                  borderRadius: 6,
+                  borderRadius: 999,
                   fontSize: 12,
                   fontWeight: 500,
                   cursor: busyAction ? 'not-allowed' : 'pointer',
                   background: 'transparent',
                   border: 'none',
-                  color: '#a3a3a3',
+                  color: 'var(--hig-label-secondary)',
                 }}
               >
                 Edit
@@ -691,11 +692,11 @@ export default function A2UISurfaceRenderer({
                 style={{
                   height: 32,
                   padding: '0 14px',
-                  borderRadius: 6,
+                  borderRadius: 999,
                   fontSize: 12,
-                  fontWeight: 500,
+                  fontWeight: 600,
                   cursor: busyAction ? 'not-allowed' : 'pointer',
-                  background: '#d42b00',
+                  background: 'var(--hig-tint)',
                   border: 'none',
                   color: '#ffffff',
                   opacity: busyAction ? 0.6 : 1,
@@ -712,13 +713,13 @@ export default function A2UISurfaceRenderer({
               style={{
                 height: 32,
                 padding: '0 13px',
-                borderRadius: 6,
+                borderRadius: 999,
                 fontSize: 12,
                 fontWeight: 500,
                 cursor: busyAction ? 'not-allowed' : 'pointer',
-                background: 'rgba(255, 255, 255, 0.08)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                color: '#f5f5f5',
+                background: 'var(--hig-fill-tertiary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-label)',
                 opacity: busyAction ? 0.6 : 1,
               }}
             >
@@ -732,7 +733,7 @@ export default function A2UISurfaceRenderer({
         <div
           role="alert"
           style={{
-            color: '#fca5a5',
+            color: 'var(--hig-red)',
             fontSize: 12,
             padding: '2px 4px',
           }}
@@ -745,7 +746,7 @@ export default function A2UISurfaceRenderer({
         <div
           role="status"
           style={{
-            color: '#6ee7b7',
+            color: 'var(--hig-green)',
             fontSize: 12,
             padding: '2px 4px',
           }}
@@ -772,9 +773,9 @@ export default function A2UISurfaceRenderer({
               position: 'fixed',
               inset: 0,
               zIndex: 9990,
-              background: 'rgba(0, 0, 0, 0.78)',
-              backdropFilter: 'blur(10px)',
-              WebkitBackdropFilter: 'blur(10px)',
+              background: 'rgba(0, 0, 0, 0.42)',
+              backdropFilter: 'blur(18px) saturate(160%)',
+              WebkitBackdropFilter: 'blur(18px) saturate(160%)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -787,14 +788,14 @@ export default function A2UISurfaceRenderer({
                 width: '100%',
                 maxWidth: 820,
                 maxHeight: isMobile ? '92vh' : '86vh',
-                background: '#0a0a0a',
-                border: '1px solid rgba(255, 255, 255, 0.09)',
-                borderRadius: 14,
-                boxShadow: '0 24px 72px rgba(0, 0, 0, 0.72)',
+                background: 'var(--hig-surface)',
+                border: '1px solid var(--hig-separator)',
+                borderRadius: 22,
+                boxShadow: 'var(--hig-shadow-sheet)',
                 display: 'flex',
                 flexDirection: 'column',
                 overflow: 'hidden',
-                color: '#f5f5f5',
+                color: 'var(--hig-label)',
               }}
             >
               {/* Clean Minimal Header */}
@@ -805,17 +806,17 @@ export default function A2UISurfaceRenderer({
                   justifyContent: 'space-between',
                   gap: 12,
                   padding: isMobile ? '14px 16px' : '16px 20px',
-                  borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+                  borderBottom: '1px solid var(--hig-separator)',
                   flexShrink: 0,
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
                   <span
                     style={{
-                      fontSize: 14.5,
-                      fontWeight: 500,
+                      fontSize: 15,
+                      fontWeight: 600,
                       letterSpacing: '-0.015em',
-                      color: '#f5f5f5',
+                      color: 'var(--hig-label)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -823,7 +824,7 @@ export default function A2UISurfaceRenderer({
                   >
                     {modalSummary.shortTitle}
                   </span>
-                  <span style={{ fontSize: 12, color: '#737373', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: 12, color: 'var(--hig-label-secondary)', whiteSpace: 'nowrap' }}>
                     {modalSummary.styleName}
                   </span>
                 </div>
@@ -834,8 +835,8 @@ export default function A2UISurfaceRenderer({
                       style={{
                         fontSize: 12,
                         fontVariantNumeric: 'tabular-nums',
-                        color: isFullSelection ? '#f5f5f5' : '#737373',
-                        fontWeight: isFullSelection ? 500 : 400,
+                        color: isFullSelection ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
+                        fontWeight: isFullSelection ? 600 : 400,
                       }}
                     >
                       {modalSummary.activePickedCount} / {modalSummary.targetQty}
@@ -849,11 +850,11 @@ export default function A2UISurfaceRenderer({
                     style={{
                       width: 28,
                       height: 28,
-                      borderRadius: 6,
+                      borderRadius: 999,
                       border: 'none',
-                      background: 'transparent',
-                      color: '#737373',
-                      fontSize: 15,
+                      background: 'var(--hig-fill-tertiary)',
+                      color: 'var(--hig-label-secondary)',
+                      fontSize: 14,
                       lineHeight: 1,
                       cursor: busyAction ? 'not-allowed' : 'pointer',
                       display: 'inline-flex',
@@ -884,7 +885,7 @@ export default function A2UISurfaceRenderer({
                     {isLockedCollection ? (
                       <div
                         style={{
-                          borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+                          borderTop: '1px solid var(--hig-separator)',
                           paddingTop: 12,
                         }}
                       >
@@ -900,15 +901,15 @@ export default function A2UISurfaceRenderer({
                             padding: '2px 0',
                             background: 'transparent',
                             border: 'none',
-                            color: '#a3a3a3',
+                            color: 'var(--hig-label-secondary)',
                             cursor: 'pointer',
                             textAlign: 'left',
                           }}
                         >
-                          <span style={{ fontSize: 12, fontWeight: 500, color: '#a3a3a3' }}>
+                          <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--hig-label-secondary)' }}>
                             Details {detailsOpen ? '▴' : '▾'}
                           </span>
-                          <span style={{ fontSize: 11.5, color: '#525252' }}>
+                          <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>
                             {[
                               `Qty ${modalSummary.targetQty}`,
                               modalSummary.lockInKiosk ? 'Kiosk' : 'iWallet Vault',
@@ -927,7 +928,7 @@ export default function A2UISurfaceRenderer({
                     ) : (
                       <div
                         style={{
-                          borderTop: '1px solid rgba(255, 255, 255, 0.07)',
+                          borderTop: '1px solid var(--hig-separator)',
                           paddingTop: 16,
                         }}
                       >
@@ -944,9 +945,9 @@ export default function A2UISurfaceRenderer({
                 <div
                   role="alert"
                   style={{
-                    borderTop: '1px solid rgba(239, 68, 68, 0.25)',
-                    background: 'rgba(239, 68, 68, 0.08)',
-                    color: '#fca5a5',
+                    borderTop: '1px solid rgba(215, 0, 21, 0.25)',
+                    background: 'rgba(215, 0, 21, 0.08)',
+                    color: 'var(--hig-red)',
                     fontSize: 12,
                     padding: '9px 20px',
                     flexShrink: 0,
@@ -964,8 +965,8 @@ export default function A2UISurfaceRenderer({
                   justifyContent: 'space-between',
                   gap: 12,
                   padding: isMobile ? '12px 16px' : '13px 20px',
-                  borderTop: '1px solid rgba(255, 255, 255, 0.07)',
-                  background: '#0a0a0a',
+                  borderTop: '1px solid var(--hig-separator)',
+                  background: 'var(--hig-surface)',
                   flexShrink: 0,
                 }}
               >
@@ -986,10 +987,10 @@ export default function A2UISurfaceRenderer({
                         style={{
                           width: 28,
                           height: 28,
-                          borderRadius: 5,
+                          borderRadius: 6,
                           overflow: 'hidden',
-                          border: '1px solid rgba(255, 255, 255, 0.14)',
-                          background: '#111111',
+                          border: '1px solid var(--hig-separator)',
+                          background: 'var(--hig-surface-secondary)',
                           flexShrink: 0,
                         }}
                       >
@@ -1001,7 +1002,7 @@ export default function A2UISurfaceRenderer({
                       </div>
                     ))
                   ) : (
-                    <span style={{ fontSize: 12, color: '#525252' }}>
+                    <span style={{ fontSize: 12, color: 'var(--hig-label-tertiary)' }}>
                       {isMint
                         ? modalSummary.targetQty > 1
                           ? `Select up to ${modalSummary.targetQty} avatars`
@@ -1019,13 +1020,13 @@ export default function A2UISurfaceRenderer({
                     style={{
                       height: 34,
                       padding: '0 12px',
-                      borderRadius: 6,
+                      borderRadius: 999,
                       fontSize: 12.5,
                       fontWeight: 500,
                       cursor: busyAction ? 'not-allowed' : 'pointer',
                       background: 'transparent',
                       border: 'none',
-                      color: '#8a8a8a',
+                      color: 'var(--hig-label-secondary)',
                     }}
                   >
                     Cancel
@@ -1038,11 +1039,11 @@ export default function A2UISurfaceRenderer({
                       style={{
                         height: 34,
                         padding: '0 16px',
-                        borderRadius: 6,
+                        borderRadius: 999,
                         fontSize: 12.5,
-                        fontWeight: 500,
+                        fontWeight: 600,
                         cursor: busyAction ? 'not-allowed' : 'pointer',
-                        background: '#d42b00',
+                        background: 'var(--hig-tint)',
                         border: 'none',
                         color: '#ffffff',
                         opacity: busyAction ? 0.6 : 1,

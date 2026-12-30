@@ -10,6 +10,7 @@ import {
   StrKey,
   Transaction,
   TransactionBuilder,
+  buildAuthorizationEntryPreimage,
   hash as stellarSha256,
   nativeToScVal,
   rpc as sorobanRpc,
@@ -30,6 +31,10 @@ import {
   STELLAR_STROOPS_PER_XLM,
   deriveStellarVaultContractId,
 } from './stellar-vault.service.js';
+import {
+  getHealthySorobanServer,
+  withSorobanRpcFailover,
+} from './soroban-rpc-pool.js';
 
 export type StellarPasskeyActionName =
   | 'create_vault'
@@ -86,6 +91,39 @@ export function deriveStellarPasskeyAccountId(
     })
   );
   return StrKey.encodeContract(stellarSha256(preimage.toXDR()));
+}
+
+/**
+ * Extracts `SorobanAddressCredentials` from a `SorobanAuthorizationEntry` across both
+ * Protocol <=24 (`sorobanCredentialsAddress` / `creds.address`) and Protocol >=25 CAP-71
+ * (`sorobanCredentialsAddressV2` / `creds.addressV2` and `sorobanCredentialsAddressWithDelegates`).
+ */
+export function extractSorobanAddressCredentials(entry: any): any | null {
+  const creds = typeof entry?.credentials === 'function' ? entry.credentials() : entry?.credentials;
+  if (!creds) return null;
+  if (creds.type === 'sorobanCredentialsAddress') {
+    return typeof creds.address === 'function' ? creds.address() : creds.address ?? null;
+  }
+  if (creds.type === 'sorobanCredentialsAddressV2') {
+    return typeof creds.addressV2 === 'function' ? creds.addressV2() : creds.addressV2 ?? null;
+  }
+  if (creds.type === 'sorobanCredentialsAddressWithDelegates') {
+    return creds.addressWithDelegates?.addressCredentials ?? null;
+  }
+  if (typeof creds.switch === 'function') {
+    const sw = creds.switch();
+    const swName = typeof sw?.name === 'string' ? sw.name : '';
+    if (
+      sw === xdr.SorobanCredentialsType.sorobanCredentialsAddress ||
+      swName === 'sorobanCredentialsAddress'
+    ) {
+      return typeof creds.address === 'function' ? creds.address() : creds.address ?? null;
+    }
+    if (swName === 'sorobanCredentialsAddressV2') {
+      return typeof creds.addressV2 === 'function' ? creds.addressV2() : creds.addressV2 ?? null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -277,8 +315,7 @@ export class StellarPasskeyService {
   }
 
   private createRpcServer(network: StellarNetworkId): sorobanRpc.Server {
-    const cfg = getStellarEnvironmentConfig(network);
-    return new sorobanRpc.Server(cfg.rpcUrl, { allowHttp: cfg.rpcUrl.startsWith('http://') });
+    return getHealthySorobanServer(network);
   }
 
   private async waitForTx(
@@ -308,7 +345,6 @@ export class StellarPasskeyService {
       throw new Error('passkeyAccountId must be a valid Stellar contract ID (C...).');
     }
     const cfg = getStellarEnvironmentConfig(network);
-    const server = this.createRpcServer(network);
     const dummySource = new Account(
       'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
       '0'
@@ -323,7 +359,9 @@ export class StellarPasskeyService {
         .addOperation(contract.call(fnName))
         .setTimeout(30)
         .build();
-      const sim = await server.simulateTransaction(tx);
+      const sim = await withSorobanRpcFailover(network, (rpcServer) =>
+        rpcServer.simulateTransaction(tx)
+      );
       if (sorobanRpc.Api.isSimulationError(sim) || !sim.result?.retval) {
         return null;
       }
@@ -647,16 +685,17 @@ export class StellarPasskeyService {
     const authEntries = sim.result?.auth || [];
     const expectedScAddrXdr = Address.fromString(params.passkeyAccountId).toScAddress().toXDR('base64');
     const targetIdx = authEntries.findIndex((entry: any) => {
-      const creds = typeof entry.credentials === 'function' ? entry.credentials() : entry.credentials;
-      if (!creds) return false;
-      const isAddr =
-        creds.type === 'sorobanCredentialsAddress' ||
-        (typeof creds.switch === 'function' &&
-          creds.switch() === xdr.SorobanCredentialsType.sorobanCredentialsAddress);
-      if (!isAddr) return false;
-      const addrCreds = typeof creds.address === 'function' ? creds.address() : creds.address;
-      const scAddr = typeof addrCreds?.address === 'function' ? addrCreds.address() : addrCreds?.address;
-      return scAddr?.toXDR?.('base64') === expectedScAddrXdr;
+      const addrCreds = extractSorobanAddressCredentials(entry);
+      if (!addrCreds) return false;
+      const scAddr = typeof addrCreds.address === 'function' ? addrCreds.address() : addrCreds.address;
+      if (!scAddr) return false;
+      const encoded =
+        typeof scAddr.toXDR === 'function'
+          ? scAddr.toXDR('base64')
+          : typeof scAddr.toXdr === 'function'
+            ? scAddr.toXdr('base64')
+            : '';
+      return encoded === expectedScAddrXdr;
     });
 
     if (targetIdx < 0) {
@@ -666,8 +705,10 @@ export class StellarPasskeyService {
     }
 
     const authEntry: any = authEntries[targetIdx]!;
-    const creds = typeof authEntry.credentials === 'function' ? authEntry.credentials() : authEntry.credentials;
-    const addrCreds = typeof creds.address === 'function' ? creds.address() : creds.address;
+    const addrCreds = extractSorobanAddressCredentials(authEntry);
+    if (!addrCreds) {
+      throw new Error(`Could not extract Soroban address credentials for ${action}.`);
+    }
     // Generate positive 63-bit random Soroban auth nonce + ~10m expiration window
     const nonceBuf = crypto.randomBytes(8);
     nonceBuf[0] = nonceBuf[0]! & 0x7f;
@@ -679,21 +720,36 @@ export class StellarPasskeyService {
       addrCreds.nonce(nonceInt64);
       addrCreds.signatureExpirationLedger(signatureExpirationLedger);
     } else {
-      addrCreds.nonce = nonceInt64;
+      addrCreds.nonce = typeof addrCreds.nonce === 'bigint' ? nonceBigInt : nonceInt64;
       addrCreds.signatureExpirationLedger = signatureExpirationLedger;
     }
 
-    const rootInvocation =
-      typeof authEntry.rootInvocation === 'function'
-        ? authEntry.rootInvocation()
-        : authEntry.rootInvocation;
-
-    const signaturePayload = computeSorobanAuthSignaturePayload({
-      networkPassphrase: cfg.networkPassphrase,
-      nonce: nonceInt64,
-      signatureExpirationLedger,
-      invocation: rootInvocation,
-    });
+    // Use stellar-sdk's CAP-71-aware preimage builder so both V1 (sorobanCredentialsAddress)
+    // and Protocol >=25 V2 (sorobanCredentialsAddressV2 -> WithAddress) hash identically to the Soroban host.
+    let signaturePayload: Buffer;
+    try {
+      const preimage = buildAuthorizationEntryPreimage(
+        authEntry,
+        signatureExpirationLedger,
+        cfg.networkPassphrase
+      );
+      const rawPreimage =
+        typeof (preimage as any).toXDR === 'function'
+          ? (preimage as any).toXDR()
+          : (preimage as any).toXdr();
+      signaturePayload = Buffer.from(stellarSha256(rawPreimage));
+    } catch {
+      const rootInvocation =
+        typeof authEntry.rootInvocation === 'function'
+          ? authEntry.rootInvocation()
+          : authEntry.rootInvocation;
+      signaturePayload = computeSorobanAuthSignaturePayload({
+        networkPassphrase: cfg.networkPassphrase,
+        nonce: nonceInt64,
+        signatureExpirationLedger,
+        invocation: rootInvocation,
+      });
+    }
 
     const exp = Date.now() + 4 * 60_000;
     const authTicket = this.signTicket({
@@ -780,8 +836,10 @@ export class StellarPasskeyService {
       String(ticket.authEntryXdr),
       'base64'
     );
-    const creds = typeof authEntry.credentials === 'function' ? authEntry.credentials() : authEntry.credentials;
-    const addrCreds = typeof creds.address === 'function' ? creds.address() : creds.address;
+    const addrCreds = extractSorobanAddressCredentials(authEntry);
+    if (!addrCreds) {
+      throw new Error(`Could not extract Soroban address credentials when submitting ${ticket.action}.`);
+    }
     if (typeof addrCreds.signature === 'function') {
       addrCreds.signature(sigScVal);
     } else {

@@ -59,7 +59,7 @@ async function bootstrap() {
     maxAge: 600,
   });
 
-  // Standard production HTTP security headers + lightweight gzip compression for large JSON sync payloads
+  // Standard production HTTP security headers + non-blocking async gzip compression for large JSON sync payloads
   app.use((req: any, res: any, next: any) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -75,12 +75,20 @@ async function bootstrap() {
         try {
           const jsonStr = JSON.stringify(body);
           if (typeof jsonStr === 'string' && jsonStr.length >= 1024) {
-            const gz = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 6 });
-            res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.setHeader('Content-Encoding', 'gzip');
-            res.vary?.('Accept-Encoding');
-            res.setHeader('Content-Length', String(gz.length));
-            return res.send(gz);
+            const payloadBuf = Buffer.from(jsonStr, 'utf8');
+            zlib.gzip(payloadBuf, { level: 6 }, (err, gz) => {
+              if (res.headersSent || res.writableEnded) return;
+              if (err || !gz) {
+                origJson(body);
+                return;
+              }
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Content-Encoding', 'gzip');
+              res.vary?.('Accept-Encoding');
+              res.setHeader('Content-Length', String(gz.length));
+              res.send(gz);
+            });
+            return res;
           }
         } catch {
           // Fall back to standard Express JSON serializer on any unexpected edge case
@@ -106,6 +114,11 @@ async function bootstrap() {
   app.get(LiveVoiceService).attachUpgradeHandler(app.getHttpServer());
   // Attach authenticated real-time Vault Bag Event & Balance WebSocket (/ws/vault-events)
   app.get(VaultEventsGateway).attachUpgradeHandler(app.getHttpServer());
+
+  // Prevent spurious keep-alive socket resets behind reverse proxies under concurrent load
+  const httpServer = app.getHttpServer();
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
 
   await app.listen(PORT, '0.0.0.0');
   console.log(`\n🌐 iWallet Voice Command Studio live at: \x1b[36mhttp://localhost:${PORT}\x1b[0m`);

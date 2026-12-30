@@ -235,7 +235,7 @@ export default function AgentMemoryPanel({
   return (
     <div
       style={{
-        background: 'rgba(14, 14, 14, 0.92)',
+        background: 'var(--hig-surface)',
         border: '1px solid rgba(255, 255, 255, 0.1)',
         borderRadius: 14,
         padding: '12px 14px',
@@ -264,9 +264,9 @@ export default function AgentMemoryPanel({
                 fontWeight: 600,
                 padding: '2px 8px',
                 borderRadius: 999,
-                background: 'rgba(251, 52, 1, 0.16)',
-                border: '1px solid rgba(251, 52, 1, 0.42)',
-                color: '#ffddd1',
+                background: 'var(--hig-tint-soft)',
+                border: '1px solid var(--hig-tint-border)',
+                color: 'var(--hig-tint)',
               }}
             >
               {agentHandle}
@@ -280,7 +280,7 @@ export default function AgentMemoryPanel({
             disabled={snapshot?.schemaReady === false}
             style={{
               background: 'rgba(251, 52, 1, 0.2)',
-              border: '1px solid rgba(251, 52, 1, 0.48)',
+              border: '1px solid var(--hig-tint-border)',
               color: '#fff1ec',
               borderRadius: 7,
               padding: '4px 10px',
@@ -296,9 +296,9 @@ export default function AgentMemoryPanel({
             onClick={() => void loadSnapshot()}
             disabled={loading}
             style={{
-              background: 'rgba(255, 255, 255, 0.06)',
-              border: '1px solid rgba(255, 255, 255, 0.15)',
-              color: '#cbd5e1',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label-secondary)',
               borderRadius: 7,
               padding: '3px 7px',
               fontSize: 10.5,
@@ -318,12 +318,12 @@ export default function AgentMemoryPanel({
       {snapshot && !snapshot.schemaReady && (
         <div
           style={{
-            background: 'rgba(251, 52, 1, 0.14)',
-            border: '1px solid rgba(251, 52, 1, 0.42)',
+            background: 'var(--hig-tint-soft)',
+            border: '1px solid var(--hig-tint-border)',
             borderRadius: 9,
             padding: '8px 10px',
             fontSize: 10.5,
-            color: '#ffddd1',
+            color: 'var(--hig-tint)',
             lineHeight: 1.45,
           }}
         >
@@ -337,8 +337,8 @@ export default function AgentMemoryPanel({
         <form
           onSubmit={handleAddFact}
           style={{
-            background: 'rgba(0, 0, 0, 0.28)',
-            border: '1px solid rgba(255, 255, 255, 0.12)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 10,
             padding: 9,
             display: 'flex',
@@ -351,11 +351,11 @@ export default function AgentMemoryPanel({
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               style={{
-                background: 'rgba(15, 23, 42, 0.85)',
-                border: '1px solid rgba(255,255,255,0.18)',
+                background: 'var(--hig-surface)',
+                border: '1px solid var(--hig-separator)',
                 borderRadius: 7,
                 padding: '5px 7px',
-                color: '#f8fafc',
+                color: 'var(--hig-label)',
                 fontSize: 11,
               }}
             >
@@ -373,11 +373,11 @@ export default function AgentMemoryPanel({
               style={{
                 flex: 1,
                 minWidth: 120,
-                background: 'rgba(0, 0, 0, 0.35)',
-                border: '1px solid rgba(255,255,255,0.16)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
                 borderRadius: 7,
                 padding: '5px 8px',
-                color: '#fff7ed',
+                color: 'var(--hig-label)',
                 fontSize: 11,
               }}
             />
@@ -388,11 +388,11 @@ export default function AgentMemoryPanel({
             onChange={(e) => setFactValue(e.target.value)}
             placeholder="Exact fact value (e.g. @david, USDC)"
             style={{
-              background: 'rgba(0, 0, 0, 0.35)',
-              border: '1px solid rgba(255,255,255,0.16)',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
               borderRadius: 7,
               padding: '5px 8px',
-              color: '#fff7ed',
+              color: 'var(--hig-label)',
               fontSize: 11,
             }}
           />
@@ -402,11 +402,11 @@ export default function AgentMemoryPanel({
             onChange={(e) => setSemanticContext(e.target.value)}
             placeholder="Optional note (e.g. Send family gifts in USDC)"
             style={{
-              background: 'rgba(0, 0, 0, 0.35)',
-              border: '1px solid rgba(255,255,255,0.12)',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
               borderRadius: 7,
               padding: '5px 8px',
-              color: '#cbd5e1',
+              color: 'var(--hig-label-secondary)',
               fontSize: 11,
             }}
           />
@@ -443,11 +443,11 @@ export default function AgentMemoryPanel({
               placeholder="Search contacts, notes, or preferences (e.g. who is my brother?)"
               style={{
                 flex: 1,
-                background: 'rgba(0, 0, 0, 0.32)',
-                border: '1px solid rgba(255, 255, 255, 0.14)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
                 borderRadius: 8,
                 padding: '5px 9px',
-                color: '#f8fafc',
+                color: 'var(--hig-label)',
                 fontSize: 11,
                 outline: 'none',
               }}
@@ -456,9 +456,9 @@ export default function AgentMemoryPanel({
               type="submit"
               disabled={searching}
               style={{
-                background: 'rgba(251, 52, 1, 0.18)',
-                border: '1px solid rgba(251, 52, 1, 0.44)',
-                color: '#ffddd1',
+                background: 'var(--hig-tint-soft)',
+                border: '1px solid var(--hig-tint-border)',
+                color: 'var(--hig-tint)',
                 borderRadius: 8,
                 padding: '5px 11px',
                 fontSize: 11,
@@ -477,12 +477,12 @@ export default function AgentMemoryPanel({
                 onClick={() => setActiveTab('facts')}
                 style={{
                   background:
-                    activeTab === 'facts' ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
+                    activeTab === 'facts' ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.04)',
                   border:
                     activeTab === 'facts'
-                      ? '1px solid rgba(251, 52, 1, 0.56)'
+                      ? '1px solid var(--hig-tint-border)'
                       : '1px solid rgba(255,255,255,0.1)',
-                  color: activeTab === 'facts' ? '#fff1ec' : '#94a3b8',
+                  color: activeTab === 'facts' ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                   borderRadius: 999,
                   padding: '5px 11px',
                   fontSize: 11,
@@ -497,12 +497,12 @@ export default function AgentMemoryPanel({
                 onClick={() => setActiveTab('vector')}
                 style={{
                   background:
-                    activeTab === 'vector' ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
+                    activeTab === 'vector' ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.04)',
                   border:
                     activeTab === 'vector'
-                      ? '1px solid rgba(251, 52, 1, 0.56)'
+                      ? '1px solid var(--hig-tint-border)'
                       : '1px solid rgba(255,255,255,0.1)',
-                  color: activeTab === 'vector' ? '#fff1ec' : '#94a3b8',
+                  color: activeTab === 'vector' ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
                   borderRadius: 999,
                   padding: '5px 11px',
                   fontSize: 11,
@@ -569,7 +569,7 @@ export default function AgentMemoryPanel({
               </div>
             ) : activeTab === 'facts' ? (
               displayedFacts.length === 0 ? (
-                <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
+                <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', padding: '6px 2px' }}>
                   No saved details yet. Tell your assistant e.g.{' '}
                   <em>&ldquo;Remember @david is my brother&rdquo;</em> or click <strong>+ Add</strong>.
                 </div>
@@ -582,8 +582,8 @@ export default function AgentMemoryPanel({
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       gap: 8,
-                      background: 'rgba(0, 0, 0, 0.26)',
-                      border: '1px solid rgba(255,255,255,0.08)',
+                      background: 'var(--hig-surface-secondary)',
+                      border: '1px solid var(--hig-separator)',
                       borderRadius: 8,
                       padding: '5px 8px',
                       fontSize: 11,
@@ -600,7 +600,7 @@ export default function AgentMemoryPanel({
                       >
                         {f.factKey}
                       </span>
-                      <span style={{ color: '#f8fafc', wordBreak: 'break-word' }}>{f.factValue}</span>
+                      <span style={{ color: 'var(--hig-label)', wordBreak: 'break-word' }}>{f.factValue}</span>
                     </div>
                     <button
                       type="button"
@@ -608,7 +608,7 @@ export default function AgentMemoryPanel({
                       style={{
                         background: 'none',
                         border: 'none',
-                        color: '#94a3b8',
+                        color: 'var(--hig-label-tertiary)',
                         cursor: 'pointer',
                         fontSize: 13,
                         lineHeight: 1,
@@ -622,7 +622,7 @@ export default function AgentMemoryPanel({
                 ))
               )
             ) : displayedVector.length === 0 ? (
-              <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
+              <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', padding: '6px 2px' }}>
                 No saved notes yet. Helpful details are remembered automatically as you chat.
               </div>
             ) : (
@@ -634,8 +634,8 @@ export default function AgentMemoryPanel({
                     justifyContent: 'space-between',
                     alignItems: 'flex-start',
                     gap: 8,
-                    background: 'rgba(0, 0, 0, 0.26)',
-                    border: '1px solid rgba(255,255,255,0.08)',
+                    background: 'var(--hig-surface-secondary)',
+                    border: '1px solid var(--hig-separator)',
                     borderRadius: 8,
                     padding: '6px 8px',
                     fontSize: 11,
@@ -654,12 +654,12 @@ export default function AgentMemoryPanel({
                         {m.memoryType}
                       </span>
                       {m.similarity !== undefined && (
-                        <span style={{ fontSize: 9.5, color: '#6ee7b7' }}>
+                        <span style={{ fontSize: 9.5, color: 'var(--hig-green)' }}>
                           {Math.round(m.similarity * 100)}% match
                         </span>
                       )}
                     </div>
-                    <div style={{ color: '#e2e8f0', wordBreak: 'break-word' }}>{m.content}</div>
+                    <div style={{ color: 'var(--hig-label)', wordBreak: 'break-word' }}>{m.content}</div>
                   </div>
                   <button
                     type="button"
@@ -667,7 +667,7 @@ export default function AgentMemoryPanel({
                     style={{
                       background: 'none',
                       border: 'none',
-                      color: '#94a3b8',
+                      color: 'var(--hig-label-tertiary)',
                       cursor: 'pointer',
                       fontSize: 13,
                       lineHeight: 1,
@@ -688,7 +688,7 @@ export default function AgentMemoryPanel({
         <div
           style={{
             fontSize: 10.5,
-            color: statusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+            color: statusMsg.startsWith('✓') ? 'var(--hig-green)' : 'var(--hig-red)',
           }}
         >
           {statusMsg}

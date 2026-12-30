@@ -291,8 +291,8 @@ export default function MemWalBackupPanel({
   return (
     <div
       style={{
-        background: 'rgba(14, 14, 14, 0.88)',
-        border: '1px solid rgba(255, 186, 120, 0.24)',
+        background: 'var(--hig-surface)',
+        border: '1px solid var(--hig-separator)',
         borderRadius: 20,
         padding: isMobile ? 16 : 22,
         backdropFilter: 'blur(18px)',
@@ -318,12 +318,12 @@ export default function MemWalBackupPanel({
               width: 38,
               height: 38,
               borderRadius: 12,
-              background: 'rgba(251, 52, 1, 0.14)',
-              border: '1px solid rgba(251, 52, 1, 0.34)',
+              background: 'var(--hig-tint-soft)',
+              border: '1px solid var(--hig-tint-border)',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#ff8a65',
+              color: 'var(--hig-tint)',
               flexShrink: 0,
             }}
           >
@@ -335,7 +335,7 @@ export default function MemWalBackupPanel({
           </div>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+              <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--hig-label)' }}>
                 MemWal Cloud Backup
               </span>
               {status && (
@@ -347,12 +347,12 @@ export default function MemWalBackupPanel({
                     borderRadius: 999,
                     background:
                       status.config.frequency !== 'off'
-                        ? 'rgba(16, 185, 129, 0.16)'
+                        ? 'var(--hig-green-soft)'
                         : 'rgba(255, 255, 255, 0.08)',
                     border:
                       status.config.frequency !== 'off'
-                        ? '1px solid rgba(52, 211, 153, 0.38)'
-                        : '1px solid rgba(255, 255, 255, 0.14)',
+                        ? '1px solid var(--hig-green-border)'
+                        : '1px solid var(--hig-separator)',
                     color: status.config.frequency !== 'off' ? '#6ee7b7' : 'rgba(255, 247, 237, 0.65)',
                   }}
                 >
@@ -362,7 +362,7 @@ export default function MemWalBackupPanel({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: 12.2, color: 'rgba(255, 247, 237, 0.64)', marginTop: 3, lineHeight: 1.45 }}>
+            <div style={{ fontSize: 12.2, color: 'var(--hig-label-secondary)', marginTop: 3, lineHeight: 1.45 }}>
               Keep your chats and assistant memory safely backed up to encrypted Walrus storage — just like WhatsApp. Pay with any asset you hold; iWallet converts the exact WAL needed automatically.
             </div>
           </div>
@@ -375,9 +375,9 @@ export default function MemWalBackupPanel({
           style={{
             padding: '6px 11px',
             borderRadius: 10,
-            border: '1px solid rgba(255, 255, 255, 0.14)',
-            background: 'rgba(255, 255, 255, 0.05)',
-            color: 'rgba(255, 247, 237, 0.8)',
+            border: '1px solid var(--hig-separator)',
+            background: 'var(--hig-surface-secondary)',
+            color: 'var(--hig-label-secondary)',
             fontSize: 11.5,
             fontWeight: 550,
             cursor: loading ? 'wait' : 'pointer',
@@ -402,13 +402,13 @@ export default function MemWalBackupPanel({
             flexWrap: 'wrap',
             background:
               banner.kind === 'success'
-                ? 'rgba(16, 185, 129, 0.14)'
+                ? 'var(--hig-green-soft)'
                 : banner.kind === 'error'
                   ? 'rgba(244, 63, 94, 0.14)'
                   : 'rgba(251, 146, 60, 0.12)',
             border:
               banner.kind === 'success'
-                ? '1px solid rgba(52, 211, 153, 0.38)'
+                ? '1px solid var(--hig-green-border)'
                 : banner.kind === 'error'
                   ? '1px solid rgba(251, 113, 133, 0.42)'
                   : '1px solid rgba(251, 146, 60, 0.34)',
@@ -462,17 +462,17 @@ export default function MemWalBackupPanel({
               style={{
                 padding: '12px 14px',
                 borderRadius: 14,
-                background: 'rgba(255, 255, 255, 0.04)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
               }}
             >
-              <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.54)', marginBottom: 4 }}>
+              <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', marginBottom: 4 }}>
                 Last Backup
               </div>
-              <div style={{ fontSize: 13.5, fontWeight: 650, color: '#fff7ed' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 650, color: 'var(--hig-label)' }}>
                 {formatBackupTimestamp(status.schedule.lastBackupAtMs)}
               </div>
-              <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.56)', marginTop: 3 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)', marginTop: 3 }}>
                 {status.estimate.totalThreads} chat{status.estimate.totalThreads === 1 ? '' : 's'} ·{' '}
                 {status.estimate.totalMessages.toLocaleString()} msgs ·{' '}
                 {formatBackupBytes(status.estimate.compressedBytes)}
@@ -483,19 +483,19 @@ export default function MemWalBackupPanel({
               style={{
                 padding: '12px 14px',
                 borderRadius: 14,
-                background: 'rgba(255, 255, 255, 0.04)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
               }}
             >
-              <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.54)', marginBottom: 4 }}>
+              <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', marginBottom: 4 }}>
                 Next Scheduled
               </div>
-              <div style={{ fontSize: 13.5, fontWeight: 650, color: '#fff7ed' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 650, color: 'var(--hig-label)' }}>
                 {status.config.frequency === 'off'
                   ? 'Off (Manual only)'
                   : formatBackupTimestamp(status.schedule.nextBackupAtMs)}
               </div>
-              <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.56)', marginTop: 3 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)', marginTop: 3 }}>
                 {status.config.frequency === 'off'
                   ? 'Choose Daily, Weekly, or Monthly below'
                   : `${formatFrequencyLabel(status.config.frequency)} · ${status.estimate.retentionEpochs}d Walrus retention`}
@@ -513,16 +513,16 @@ export default function MemWalBackupPanel({
                 border:
                   status.schedule.lastBackupStatus === 'needs_topup'
                     ? '1px solid rgba(251, 191, 36, 0.35)'
-                    : '1px solid rgba(255, 255, 255, 0.08)',
+                    : '1px solid var(--hig-separator)',
               }}
             >
-              <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.54)', marginBottom: 4 }}>
+              <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', marginBottom: 4 }}>
                 WAL Backup Reserve
               </div>
-              <div style={{ fontSize: 13.5, fontWeight: 650, color: '#fff7ed' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 650, color: 'var(--hig-label)' }}>
                 {status.reserve.walCreditsBalance.toFixed(4).replace(/\.?0+$/, '')} WAL
               </div>
-              <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.56)', marginTop: 3 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)', marginTop: 3 }}>
                 {status.reserve.estimatedBackupsRemaining > 0
                   ? `~${status.reserve.estimatedBackupsRemaining} automatic backup${status.reserve.estimatedBackupsRemaining === 1 ? '' : 's'} ready`
                   : 'Pay per backup or top up with any coin'}
@@ -564,11 +564,11 @@ export default function MemWalBackupPanel({
               style={{
                 padding: '10px 15px',
                 borderRadius: 12,
-                border: '1px solid rgba(255, 186, 120, 0.34)',
+                border: '1px solid var(--hig-separator)',
                 background: showTopUpDrawer
-                  ? 'rgba(251, 52, 1, 0.16)'
+                  ? 'var(--hig-tint-soft)'
                   : 'rgba(255, 255, 255, 0.05)',
-                color: '#fff7ed',
+                color: 'var(--hig-label)',
                 fontSize: 13,
                 fontWeight: 600,
                 cursor: 'pointer',
@@ -577,9 +577,9 @@ export default function MemWalBackupPanel({
               {showTopUpDrawer ? 'Hide Reserve Top-Up' : 'Fund Auto-Backup Reserve'}
             </button>
 
-            <span style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)' }}>
+            <span style={{ fontSize: 12, color: 'var(--hig-label-secondary)' }}>
               Cost per backup:{' '}
-              <strong style={{ color: '#fff7ed' }}>
+              <strong style={{ color: 'var(--hig-label)' }}>
                 {status.estimate.walRequiredPerBackup} WAL
               </strong>{' '}
               (~${status.estimate.estimatedUsdPerBackup.toFixed(4)})
@@ -596,27 +596,27 @@ export default function MemWalBackupPanel({
                 padding: '14px 16px',
                 borderRadius: 14,
                 background: 'rgba(251, 52, 1, 0.1)',
-                border: '1px solid rgba(251, 52, 1, 0.42)',
+                border: '1px solid var(--hig-tint-border)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 10,
               }}
             >
-              <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fff7ed' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--hig-label)' }}>
                 Confirm MemWal Storage Payment ({pendingPayment.quote.mode === 'backup_now' ? 'Back Up Now' : `${pendingPayment.quote.backupCount}-Backup Reserve`})
               </div>
-              <div style={{ fontSize: 12.5, color: 'rgba(255, 247, 237, 0.84)', lineHeight: 1.5 }}>
+              <div style={{ fontSize: 12.5, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
                 You pay{' '}
                 <strong style={{ color: '#ffffff' }}>
                   {pendingPayment.quote.paymentAmountFormatted}
                 </strong>{' '}
                 (≈ ${pendingPayment.quote.estimatedUsd.toFixed(4)}) → automatically converted to{' '}
-                <strong style={{ color: '#6ee7b7' }}>
+                <strong style={{ color: 'var(--hig-green)' }}>
                   {pendingPayment.quote.walAmount} WAL
                 </strong>{' '}
                 for Walrus storage. Zero network gas fees — sponsored by iWallet.
               </div>
-              <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.62)' }}>
+              <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)' }}>
                 Route: {pendingPayment.quote.conversionRoute}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -644,9 +644,9 @@ export default function MemWalBackupPanel({
                   style={{
                     padding: '9px 14px',
                     borderRadius: 11,
-                    border: '1px solid rgba(255, 255, 255, 0.16)',
+                    border: '1px solid var(--hig-separator)',
                     background: 'transparent',
-                    color: 'rgba(255, 247, 237, 0.78)',
+                    color: 'var(--hig-label-secondary)',
                     fontSize: 12.5,
                     cursor: 'pointer',
                   }}
@@ -663,18 +663,18 @@ export default function MemWalBackupPanel({
               style={{
                 padding: '14px 16px',
                 borderRadius: 14,
-                background: 'rgba(255, 255, 255, 0.04)',
-                border: '1px solid rgba(255, 255, 255, 0.12)',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 12,
               }}
             >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 680, color: '#fff7ed' }}>
+                <div style={{ fontSize: 13, fontWeight: 680, color: 'var(--hig-label)' }}>
                   Pre-Fund Automatic Backups (No WAL Required)
                 </div>
-                <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
+                <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', marginTop: 2 }}>
                   Load WAL backup credits once using {activeAssetOption?.symbol || 'SUI'} so your{' '}
                   {status.config.frequency === 'off'
                     ? 'scheduled'
@@ -705,11 +705,11 @@ export default function MemWalBackupPanel({
                         borderRadius: 12,
                         border: active
                           ? '1.5px solid #fb3401'
-                          : '1px solid rgba(255, 255, 255, 0.12)',
+                          : '1px solid var(--hig-separator)',
                         background: active
-                          ? 'rgba(251, 52, 1, 0.14)'
+                          ? 'var(--hig-tint-soft)'
                           : 'rgba(255, 255, 255, 0.03)',
-                        color: '#fff7ed',
+                        color: 'var(--hig-label)',
                         textAlign: 'left',
                         cursor: 'pointer',
                         display: 'flex',
@@ -718,7 +718,7 @@ export default function MemWalBackupPanel({
                       }}
                     >
                       <span style={{ fontSize: 13, fontWeight: 680 }}>{pack.label}</span>
-                      <span style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.62)' }}>
+                      <span style={{ fontSize: 11, color: 'var(--hig-label-secondary)' }}>
                         {pack.sub} · {packWal} WAL
                       </span>
                     </button>
@@ -735,14 +735,14 @@ export default function MemWalBackupPanel({
                   flexWrap: 'wrap',
                 }}
               >
-                <div style={{ fontSize: 12.2, color: 'rgba(255, 247, 237, 0.78)' }}>
+                <div style={{ fontSize: 12.2, color: 'var(--hig-label-secondary)' }}>
                   Total:{' '}
                   <strong style={{ color: '#ffffff' }}>
                     {activeAssetOption
                       ? `${formatAssetQty(packAssetTotal, activeAssetOption.decimals)} ${activeAssetOption.symbol}`
                       : `${packWalTotal} WAL`}
                   </strong>{' '}
-                  → <strong style={{ color: '#6ee7b7' }}>{packWalTotal} WAL</strong> credits
+                  → <strong style={{ color: 'var(--hig-green)' }}>{packWalTotal} WAL</strong> credits
                 </div>
                 <button
                   type="button"
@@ -769,7 +769,7 @@ export default function MemWalBackupPanel({
 
           {/* WhatsApp-Style Backup Schedule Selector */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 650, color: '#fff7ed' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--hig-label)' }}>
               Auto-Backup Schedule
             </div>
             <div
@@ -794,11 +794,11 @@ export default function MemWalBackupPanel({
                       borderRadius: 12,
                       border: isSelected
                         ? '1.5px solid #fb3401'
-                        : '1px solid rgba(255, 255, 255, 0.12)',
+                        : '1px solid var(--hig-separator)',
                       background: isSelected
-                        ? 'rgba(251, 52, 1, 0.16)'
+                        ? 'var(--hig-tint-soft)'
                         : 'rgba(255, 255, 255, 0.03)',
-                      color: '#fff7ed',
+                      color: 'var(--hig-label)',
                       textAlign: 'left',
                       cursor: savingConfig ? 'wait' : 'pointer',
                       display: 'flex',
@@ -807,7 +807,7 @@ export default function MemWalBackupPanel({
                     }}
                   >
                     <span style={{ fontSize: 13.5, fontWeight: 680 }}>{opt.label}</span>
-                    <span style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.58)' }}>
+                    <span style={{ fontSize: 11, color: 'var(--hig-label-tertiary)' }}>
                       {opt.caption}
                     </span>
                   </button>
@@ -833,7 +833,7 @@ export default function MemWalBackupPanel({
                     alignItems: 'center',
                     gap: 8,
                     fontSize: 12.2,
-                    color: 'rgba(255, 247, 237, 0.78)',
+                    color: 'var(--hig-label-secondary)',
                   }}
                 >
                   <span>Backup time:</span>
@@ -846,15 +846,15 @@ export default function MemWalBackupPanel({
                     style={{
                       padding: '6px 10px',
                       borderRadius: 9,
-                      background: 'rgba(255, 255, 255, 0.07)',
-                      border: '1px solid rgba(255, 255, 255, 0.16)',
-                      color: '#fff7ed',
+                      background: 'var(--hig-fill-tertiary)',
+                      border: '1px solid var(--hig-separator)',
+                      color: 'var(--hig-label)',
                       fontSize: 12,
                       cursor: 'pointer',
                     }}
                   >
                     {PREFERRED_HOUR_CHOICES.map((h) => (
-                      <option key={h} value={h} style={{ background: '#141418', color: '#fff7ed' }}>
+                      <option key={h} value={h} style={{ background: '#141418', color: 'var(--hig-label)' }}>
                         {formatUtcHourLabel(h)}
                       </option>
                     ))}
@@ -868,7 +868,7 @@ export default function MemWalBackupPanel({
                   alignItems: 'center',
                   gap: 8,
                   fontSize: 12.2,
-                  color: 'rgba(255, 247, 237, 0.8)',
+                  color: 'var(--hig-label-secondary)',
                   cursor: 'pointer',
                 }}
               >
@@ -885,6 +885,9 @@ export default function MemWalBackupPanel({
                   Include Assistant Memory ({status.estimate.memoryItemCount} saved items)
                 </span>
               </label>
+              <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', lineHeight: 1.4 }}>
+                On-chain watcher notifications auto-expire after 72 hours and are excluded from backups to save WAL.
+              </div>
             </div>
           </div>
 
@@ -899,10 +902,10 @@ export default function MemWalBackupPanel({
                 flexWrap: 'wrap',
               }}
             >
-              <span style={{ fontSize: 12.5, fontWeight: 650, color: '#fff7ed' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--hig-label)' }}>
                 Pay With Any Asset (Auto-Converted to WAL)
               </span>
-              <span style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.56)' }}>
+              <span style={{ fontSize: 11, color: 'var(--hig-label-tertiary)' }}>
                 Est. {status.estimate.storageUnitsMb} MiB encoded · {status.estimate.walRequiredPerBackup} WAL / backup
               </span>
             </div>
@@ -936,9 +939,9 @@ export default function MemWalBackupPanel({
                         ? '1.5px solid #fb3401'
                         : '1px solid rgba(255, 255, 255, 0.1)',
                       background: isSelected
-                        ? 'rgba(251, 52, 1, 0.12)'
+                        ? 'var(--hig-tint-soft)'
                         : 'rgba(255, 255, 255, 0.03)',
-                      color: '#fff7ed',
+                      color: 'var(--hig-label)',
                       textAlign: 'left',
                       cursor: 'pointer',
                       display: 'flex',
@@ -962,7 +965,7 @@ export default function MemWalBackupPanel({
                           padding: '1.5px 6px',
                           borderRadius: 999,
                           background: opt.canAfford
-                            ? 'rgba(16, 185, 129, 0.16)'
+                            ? 'var(--hig-green-soft)'
                             : 'rgba(255, 255, 255, 0.07)',
                           color: opt.canAfford ? '#6ee7b7' : 'rgba(255, 247, 237, 0.45)',
                         }}
@@ -970,10 +973,10 @@ export default function MemWalBackupPanel({
                         {opt.isDirectWal ? 'Direct WAL' : opt.canAfford ? 'Auto → WAL' : 'Low bal'}
                       </span>
                     </div>
-                    <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.86)', fontWeight: 600 }}>
+                    <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', fontWeight: 600 }}>
                       {formatAssetQty(opt.requiredHuman, opt.decimals)} {opt.symbol} / backup
                     </div>
-                    <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.54)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--hig-label-tertiary)' }}>
                       Balance: {opt.formattedBalance}
                     </div>
                   </button>
@@ -985,7 +988,7 @@ export default function MemWalBackupPanel({
           {/* Recent Backup History */}
           {status.history.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 650, color: '#fff7ed' }}>
+              <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--hig-label)' }}>
                 Recent Backups
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -995,8 +998,8 @@ export default function MemWalBackupPanel({
                     style={{
                       padding: '9px 12px',
                       borderRadius: 11,
-                      background: 'rgba(255, 255, 255, 0.03)',
-                      border: '1px solid rgba(255, 255, 255, 0.08)',
+                      background: 'var(--hig-surface-secondary)',
+                      border: '1px solid var(--hig-separator)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -1006,7 +1009,7 @@ export default function MemWalBackupPanel({
                     }}
                   >
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                      <span style={{ color: '#fff7ed', fontWeight: 600 }}>
+                      <span style={{ color: 'var(--hig-label)', fontWeight: 600 }}>
                         {run.status === 'completed'
                           ? '✓'
                           : run.status === 'needs_topup'
@@ -1015,7 +1018,7 @@ export default function MemWalBackupPanel({
                         {formatBackupTimestamp(run.createdAtMs)} ·{' '}
                         {run.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
                       </span>
-                      <span style={{ color: 'rgba(255, 247, 237, 0.58)', fontSize: 11.2 }}>
+                      <span style={{ color: 'var(--hig-label-tertiary)', fontSize: 11.2 }}>
                         {run.threadsCount} chats · {run.messagesCount} msgs ·{' '}
                         {formatBackupBytes(run.compressedBytes)} · {run.walCost} WAL ({run.paidAmountHuman})
                       </span>
@@ -1028,7 +1031,7 @@ export default function MemWalBackupPanel({
                           borderRadius: 999,
                           background:
                             run.walrusStatus === 'committed_walrus'
-                              ? 'rgba(16, 185, 129, 0.16)'
+                              ? 'var(--hig-green-soft)'
                               : 'rgba(251, 146, 60, 0.14)',
                           color:
                             run.walrusStatus === 'committed_walrus' ? '#6ee7b7' : '#fdba74',

@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpException, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AllowAgent, Public } from './auth.guard.js';
+import { isTransactionalEmailConfigured } from './email-delivery.service.js';
 import {
   AuthService,
   SESSION_COOKIE_NAME,
@@ -11,8 +12,9 @@ import {
 import { requireUser } from './user-context.js';
 
 const bucket = new Map<string, { n: number; reset: number }>();
-/** Per-IP rate limiter for unauthenticated auth endpoints (default 15 attempts / minute). */
-function limit(req: Request, maxPerMinute = 15) {
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
+/** Per-IP rate limiter for unauthenticated auth endpoints. */
+function limit(req: Request, maxPerMinute = 30) {
   const ip =
     (typeof req.headers['x-forwarded-for'] === 'string'
       ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
@@ -25,7 +27,20 @@ function limit(req: Request, maxPerMinute = 15) {
   if (!b || b.reset < now) bucket.set(key, { n: 1, reset: now + 60_000 });
   else if (++b.n > maxPerMinute)
     throw new HttpException({ ok: false, error: 'Too many sign-in attempts, slow down.' }, 429);
-  if (bucket.size > 5000) bucket.clear();
+  if (bucket.size > MAX_RATE_LIMIT_BUCKETS) {
+    for (const [k, entry] of bucket) {
+      if (entry.reset < now) bucket.delete(k);
+    }
+    if (bucket.size > MAX_RATE_LIMIT_BUCKETS) {
+      const excess = bucket.size - MAX_RATE_LIMIT_BUCKETS;
+      let removed = 0;
+      for (const k of bucket.keys()) {
+        bucket.delete(k);
+        removed += 1;
+        if (removed >= excess) break;
+      }
+    }
+  }
 }
 
 export function isSecureRequest(req: Pick<Request, 'secure' | 'headers'>): boolean {
@@ -80,11 +95,93 @@ const GENERIC_SIGNIN_FAILED =
  */
 export function sanitizePublicAuthError(
   err: unknown,
-  context: 'google' | 'agent' = 'google'
+  context: 'google' | 'apple' | 'email' | 'agent' = 'google'
 ): { status: number; body: { ok: false; error: string; code?: string } } {
   const raw = err instanceof Error ? err.message : String(err || '');
 
   // Safe, user-actionable auth states (allowlist-only — never echo arbitrary raw messages)
+  if (/APPLE_NOT_CONFIGURED/i.test(raw)) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        code: 'APPLE_NOT_CONFIGURED',
+        error:
+          'Sign in with Apple is not configured yet (set APPLE_CLIENT_ID in backend/.env). You can sign in with Google or personal email right now.',
+      },
+    };
+  }
+  if (/EMAIL_PROVIDER_NOT_CONFIGURED/i.test(raw)) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        code: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+        error: 'Email delivery is not configured yet. Please sign in with Google or try again shortly.',
+      },
+    };
+  }
+  if (/EMAIL_SENDER_UNVERIFIED/i.test(raw)) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        code: 'EMAIL_SENDER_UNVERIFIED',
+        error:
+          'Email sender domain is not verified in Resend yet. Verify your domain in Resend (or use onboarding@resend.dev to test to your Resend email).',
+      },
+    };
+  }
+  if (/EMAIL_INVALID/i.test(raw)) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        code: 'EMAIL_INVALID',
+        error: 'Please enter a valid email address.',
+      },
+    };
+  }
+  if (/EMAIL_OTP_COOLDOWN/i.test(raw)) {
+    return {
+      status: 429,
+      body: {
+        ok: false,
+        code: 'EMAIL_OTP_COOLDOWN',
+        error: 'Please wait a few seconds before requesting another code.',
+      },
+    };
+  }
+  if (/EMAIL_OTP_EXPIRED/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'EMAIL_OTP_EXPIRED',
+        error: 'Your verification code expired. Please request a new code.',
+      },
+    };
+  }
+  if (/EMAIL_OTP_LOCKED/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'EMAIL_OTP_LOCKED',
+        error: 'Too many incorrect attempts. Please request a fresh verification code.',
+      },
+    };
+  }
+  if (/EMAIL_OTP_INVALID/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'EMAIL_OTP_INVALID',
+        error: 'Invalid verification code. Double-check the 6 digits and try again.',
+      },
+    };
+  }
   if (/OAUTH_NONCE_MISMATCH/i.test(raw)) {
     return {
       status: 401,
@@ -158,7 +255,7 @@ export function sanitizePublicAuthError(
   };
 }
 
-const fail = (err: unknown, context: 'google' | 'agent' = 'google'): never => {
+const fail = (err: unknown, context: 'google' | 'apple' | 'email' | 'agent' = 'google'): never => {
   if (err instanceof HttpException) throw err;
   const safe = sanitizePublicAuthError(err, context);
   throw new HttpException(safe.body, safe.status);
@@ -177,7 +274,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
     @Body() body: Record<string, any>
   ) {
-    limit(req, 15);
+    limit(req, 60);
     try {
       const idToken = String(body?.idToken || '');
       const expectedNonce = typeof body?.nonce === 'string' ? body.nonce.trim() : undefined;
@@ -204,20 +301,100 @@ export class AuthController {
     }
   }
 
-  /** Extensible Apple Sign-In OIDC slot (coming soon). */
+  /** Step 1 of Sign in with Apple: generates a server-bound state+nonce & Apple OIDC authorize URL. */
+  @Public()
+  @Post('apple/start')
+  @HttpCode(200)
+  appleStart(@Req() req: Request, @Body() body: Record<string, any>) {
+    limit(req, 40);
+    try {
+      const intent: AuthIntent = body?.intent === 'signup' ? 'signup' : 'login';
+      const redirectUri = String(body?.redirectUri || '').trim();
+      const started = this.auth.startAppleOAuth({ redirectUri, intent });
+      return { ok: true, ...started };
+    } catch (err) {
+      return fail(err, 'apple');
+    }
+  }
+
+  /** Step 2 of Sign in with Apple: verifies Apple OIDC id_token + state & sets HttpOnly session cookie. */
   @Public()
   @Post('apple')
-  @HttpCode(501)
-  apple(@Req() req: Request) {
-    limit(req, 10);
-    throw new HttpException(
-      {
-        ok: false,
-        code: 'PROVIDER_COMING_SOON',
-        error: 'Sign in with Apple is coming soon. Please continue with Google for now.',
-      },
-      501
-    );
+  @HttpCode(200)
+  async apple(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: Record<string, any>
+  ) {
+    limit(req, 60);
+    try {
+      const idToken = String(body?.idToken || body?.id_token || '').trim();
+      const state = typeof body?.state === 'string' ? body.state.trim() : undefined;
+      const expectedNonce = typeof body?.nonce === 'string' ? body.nonce.trim() : undefined;
+      const userJson = body?.user ?? null;
+
+      const session = await this.auth.loginWithApple({
+        idToken,
+        state,
+        expectedNonce,
+        userJson,
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+      });
+
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(session.token, USER_SESSION_SECONDS, isSecureRequest(req))
+      );
+
+      return { ok: true, ...session };
+    } catch (err) {
+      return fail(err, 'apple');
+    }
+  }
+
+  /** Step 1 of personal email sign-in: sends a 6-digit one-time verification code to any email. */
+  @Public()
+  @Post('email/start')
+  @HttpCode(200)
+  async emailStart(@Req() req: Request, @Body() body: Record<string, any>) {
+    limit(req, 15);
+    try {
+      const email = String(body?.email || '').trim();
+      const intent: AuthIntent = body?.intent === 'signup' ? 'signup' : 'login';
+      const started = await this.auth.startEmailOtp({ email, intent });
+      return { ok: true, ...started };
+    } catch (err) {
+      return fail(err, 'email');
+    }
+  }
+
+  /** Step 2 of personal email sign-in: verifies the 6-digit code and sets HttpOnly session cookie. */
+  @Public()
+  @Post('email/verify')
+  @HttpCode(200)
+  async emailVerify(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: Record<string, any>
+  ) {
+    limit(req, 30);
+    try {
+      const session = await this.auth.verifyEmailOtp({
+        email: String(body?.email || ''),
+        code: String(body?.code || ''),
+        challengeId: typeof body?.challengeId === 'string' ? body.challengeId : undefined,
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+      });
+
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(session.token, USER_SESSION_SECONDS, isSecureRequest(req))
+      );
+
+      return { ok: true, ...session };
+    } catch (err) {
+      return fail(err, 'email');
+    }
   }
 
   /** Revokes the active session JTI server-side and clears the HttpOnly session cookie. */
@@ -240,11 +417,13 @@ export class AuthController {
   @Public()
   @Get('providers')
   providers() {
+    const emailConfigured =
+      isTransactionalEmailConfigured() || process.env.NODE_ENV !== 'production';
     return {
       ok: true,
       providers: [
-        { id: 'google', label: 'Google', enabled: true },
-        { id: 'apple', label: 'Apple', enabled: false, badge: 'Soon' },
+        { id: 'google', label: 'Google', enabled: true, configured: true },
+        { id: 'email', label: 'Email', enabled: true, configured: emailConfigured },
       ],
     };
   }

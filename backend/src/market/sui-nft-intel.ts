@@ -1,4 +1,5 @@
 import { SuiGrpcClient } from '@mysten/sui/grpc';
+import { createResilientSuiGrpcFetch } from '../utils/sui-grpc-fetch.js';
 import { gasStationClient } from '../gas-station/gas-station.service.js';
 import { fetchRealtimeSuiPrice, type PriceFetchFn } from '../price/sui-price.js';
 import { unwrapProtobufOrJsonValue } from '../vault-worker/vault-event-listener.service.js';
@@ -77,6 +78,7 @@ function getMainnetGrpcClient(): SuiGrpcClient {
     mainnetGrpcClientSingleton = new SuiGrpcClient({
       baseUrl: SUI_MAINNET_GRPC_URL,
       network: 'mainnet',
+      fetch: createResilientSuiGrpcFetch(),
     });
   }
   return mainnetGrpcClientSingleton;

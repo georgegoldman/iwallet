@@ -429,3 +429,49 @@ test('YieldProtocolRouterService ranks Sui yield/LP/LST opportunities and enforc
     /TESTNET_VENUE_UNAVAILABLE/
   );
 });
+
+test('SpotProtocolRouterService optimizes gas & low-fee DEX routing within tight <=5 bps output bands', async () => {
+  const router = new SpotProtocolRouterService({
+    getNetwork: () => 'mainnet',
+    getDeepBookQuoteFn: (async () => ({
+      poolKey: 'SUI_USDC',
+      fromAsset: 'SUI',
+      toAsset: 'USDC',
+      inputAmount: 10,
+      estimatedOutput: 18.80, // 1-hop direct CLOB (low gas + 5 bps fee)
+      minOutput: 18.6,
+      effectivePrice: 1.88,
+      takerFeeRate: 0.0005,
+      executionMode: 'DIRECT_SWAP',
+      direction: 'BASE_TO_QUOTE',
+    })) as any,
+    quoteCetusFn: async (req) => ({
+      protocol: 'cetus_aggregator',
+      backingAdapter: 'cetus_sdk_v3',
+      network: req.network,
+      estimatedOutputBase: 18_803_000n, // +1.6 bps gross, but 4 heavy hops & 35 bps fee!
+      priceImpactBps: 18,
+      feeBps: 35,
+      routePath: ['POOL1', 'POOL2', 'POOL3', 'POOL4'],
+      subProtocols: ['cetus', 'turbos', 'kriya', 'flowx'],
+      sdkPayload: { kind: 'cetus', network: req.network, routerData: { mock: 'cetus-4hop' } as any },
+    }),
+    quoteAftermathFn: async () => null,
+    quoteSevenKFn: async () => null,
+    quoteBluefinFn: async () => null,
+  });
+
+  const res = await router.getBestSwapQuote({
+    fromAsset: 'SUI',
+    toAsset: 'USDC',
+    amount: 10,
+    allowBlendedSplit: false,
+  });
+  assert.equal(res.bestRoute.protocol, 'deepbook_v3');
+  assert.equal(res.bestRoute.gasOptimization?.quickLowFeeDirect, true);
+  assert.equal(res.bestRoute.gasOptimization?.hopCount, 1);
+  assert.ok(
+    (res.gasOptimizationSummary?.estimatedGasSavingsPct ?? 0) >= 50,
+    `Expected >=50% gas savings vs 4-hop route, got ${res.gasOptimizationSummary?.estimatedGasSavingsPct}%`
+  );
+});

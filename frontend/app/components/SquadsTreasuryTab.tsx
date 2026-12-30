@@ -185,10 +185,10 @@ export default function SquadsTreasuryTab({
   const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 17, 23, 0.10)';
   const ceramicBg = theme.isDark ? '#181a21' : '#f7f6f2';
   const ceramicBorder = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : '#e6e4dc';
-  const emeraldBg = theme.isDark ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5';
+  const emeraldBg = theme.isDark ? 'var(--hig-green-soft)' : '#ecfdf5';
   const emeraldBorder = theme.isDark ? 'rgba(16, 185, 129, 0.36)' : 'rgba(16, 185, 129, 0.42)';
   const emeraldText = theme.isDark ? '#6ee7b7' : '#059669';
-  const vermilionBg = theme.isDark ? 'rgba(251, 52, 1, 0.15)' : '#ffefe9';
+  const vermilionBg = theme.isDark ? 'var(--hig-tint-soft)' : '#ffefe9';
   const vermilionBorder = theme.isDark ? 'rgba(251, 52, 1, 0.40)' : 'rgba(251, 52, 1, 0.36)';
   const vermilionText = theme.isDark ? '#ff8d69' : '#fb3401';
   const linkColor = theme.isDark ? '#ff8d69' : '#c2410c';
@@ -306,7 +306,7 @@ export default function SquadsTreasuryTab({
           borderRadius: 24,
           padding: isMobile ? 18 : 24,
           boxShadow: theme.isDark
-            ? '0 20px 56px rgba(0, 0, 0, 0.45)'
+            ? '0 20px 56px var(--hig-surface-secondary)'
             : '0 20px 52px rgba(15, 17, 23, 0.06), 0 4px 14px rgba(15, 17, 23, 0.03)',
           display: 'flex',
           flexDirection: 'column',
@@ -948,7 +948,7 @@ export default function SquadsTreasuryTab({
                         marginTop: 2,
                         padding: '10px 12px',
                         borderRadius: 10,
-                        background: theme.isDark ? 'rgba(0,0,0,0.34)' : '#ffffff',
+                        background: theme.isDark ? 'var(--hig-surface-secondary)' : '#ffffff',
                         border: `1px solid ${cardBorder}`,
                         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                         fontSize: 10.5,

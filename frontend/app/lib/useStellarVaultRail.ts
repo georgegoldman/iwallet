@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { backendFetch } from './backendFetch';
 import {
+  findDeviceStellarOwnerByAddress,
   getOrCreateDeviceStellarOwnerAsync,
   getOrCreateLocalStellarZkIdentity,
   proveStellarWithdrawOnDevice,
@@ -43,6 +44,7 @@ export interface StellarVaultTokenClient {
   name: string;
   decimals: number;
   amount: number;
+  vaultAmount?: number;
   formattedBalance: string;
   valueUsd: number | null;
   isNative?: boolean;
@@ -91,6 +93,8 @@ export interface StellarVaultStateClient {
 export interface UseStellarVaultRailParams {
   userKey: string;
   userKeys: ReadonlyArray<string | null | undefined>;
+  userGmail?: string | null;
+  userDisplayName?: string | null;
   passkeyPublicKey?: string | null;
   network?: StellarNetworkId;
   enabled?: boolean;
@@ -103,11 +107,15 @@ export interface UseStellarVaultRailParams {
 export function useStellarVaultRail({
   userKey,
   userKeys,
+  userGmail = null,
+  userDisplayName = null,
   passkeyPublicKey = null,
   network = 'testnet',
   enabled = true,
 }: UseStellarVaultRailParams) {
   const [deviceOwner, setDeviceOwner] = useState<DeviceStellarOwner | null>(null);
+  const [canonicalOwnerAddress, setCanonicalOwnerAddress] = useState<string | null>(null);
+  const [needsKeyImport, setNeedsKeyImport] = useState(false);
   const [passkeyAccountId, setPasskeyAccountId] = useState<string | null>(null);
   const [passkeyCredentialIdHex, setPasskeyCredentialIdHex] = useState<string | null>(null);
   const [passkeyRpId, setPasskeyRpId] = useState<string | null>(null);
@@ -121,6 +129,7 @@ export function useStellarVaultRail({
   const [lastTxUrl, setLastTxUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
   const autoProvisionedRef = useRef<string>('');
   const userKeysKey = userKeys
@@ -204,6 +213,9 @@ export function useStellarVaultRail({
     if (!enabled || !userKey) return;
     let cancelled = false;
     setVaultData(null);
+    setCanonicalOwnerAddress(null);
+    setDeviceOwner(null);
+    setNeedsKeyImport(false);
     setError(null);
     setSuccess(null);
 
@@ -229,24 +241,70 @@ export function useStellarVaultRail({
     setPasskeyCredentialIdHex(storedPasskey?.credentialIdHex || null);
     setPasskeyRpId(storedPasskey?.rpId || null);
 
-    void getOrCreateDeviceStellarOwnerAsync(userKey).then((owner) => {
+    void getOrCreateDeviceStellarOwnerAsync(userKey).then(async (owner) => {
       if (cancelled) return;
-      setDeviceOwner(owner);
+      let resolvedDeviceOwner = owner;
+      setDeviceOwner(resolvedDeviceOwner);
 
-      const effectiveOwner = activePasskeyId || owner.ownerAddress;
-      void backendFetch(`${BACKEND_URL}/api/stellar/vault/bind-session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ownerAddress: effectiveOwner,
-          network,
-        }),
-      }).catch(() => {});
+      const localOwner = activePasskeyId || resolvedDeviceOwner.ownerAddress;
+      let effectiveOwner = localOwner;
+      let preservedExisting = false;
+      try {
+        const bindRes = await backendFetch(`${BACKEND_URL}/api/stellar/vault/bind-session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: localOwner,
+            deviceOwnerAddress: resolvedDeviceOwner.ownerAddress,
+            network,
+          }),
+        });
+        if (bindRes.ok) {
+          const bindJson = await bindRes.json().catch(() => null);
+          if (bindJson?.preservedExistingBinding && typeof bindJson?.ownerAddress === 'string') {
+            effectiveOwner = bindJson.ownerAddress;
+            // If canonical bound owner is a CAP-0051 Passkey Smart-Account (`C...`), hydrate it natively
+            // (WebAuthn Passkeys sync across devices/origins — no Classic G... backup import needed).
+            if (/^C[A-Z2-7]{55}$/.test(effectiveOwner)) {
+              if (!cancelled) {
+                setPasskeyAccountId(effectiveOwner);
+                preservedExisting = false;
+              }
+            } else {
+              preservedExisting = effectiveOwner !== resolvedDeviceOwner.ownerAddress;
+              // Before marking key-import required, scan all local IndexedDB slots in case this browser
+              // already holds the bound keypair under an earlier userKey namespace.
+              if (preservedExisting && /^G[A-Z2-7]{55}$/.test(effectiveOwner)) {
+                const recovered = await findDeviceStellarOwnerByAddress(effectiveOwner, userKey).catch(
+                  () => null
+                );
+                if (recovered && !cancelled) {
+                  resolvedDeviceOwner = recovered;
+                  setDeviceOwner(recovered);
+                  preservedExisting = false;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal; continue inspecting local owner
+      }
+
+      if (cancelled) return;
+      setCanonicalOwnerAddress(effectiveOwner);
+      if (effectiveOwner.startsWith('G')) {
+        setPasskeyAccountId(null);
+        setPasskeyCredentialIdHex(null);
+        setPasskeyRpId(null);
+      }
+      setNeedsKeyImport(preservedExisting);
 
       void fetchVault(effectiveOwner).then((data) => {
         if (cancelled) return;
         const provKey = `${network}:${effectiveOwner}`;
         if (
+          !preservedExisting &&
           !activePasskeyId &&
           network === 'testnet' &&
           data &&
@@ -255,7 +313,7 @@ export function useStellarVaultRail({
           autoProvisionedRef.current !== provKey
         ) {
           autoProvisionedRef.current = provKey;
-          void silentAutoProvision(owner);
+          void silentAutoProvision(resolvedDeviceOwner);
         }
       });
     });
@@ -263,16 +321,55 @@ export function useStellarVaultRail({
     return () => {
       cancelled = true;
     };
-  }, [enabled, userKey, userKeysKey, network, fetchVault, silentAutoProvision]);
+  }, [enabled, userKey, userKeysKey, network, reloadSeq, fetchVault, silentAutoProvision]);
 
-  const activeOwnerAddress = passkeyAccountId || deviceOwner?.ownerAddress || null;
+  const activeOwnerAddress =
+    canonicalOwnerAddress || passkeyAccountId || deviceOwner?.ownerAddress || null;
+
+  const rebindToLocalDeviceKey = useCallback(async () => {
+    if (!deviceOwner) return;
+    setError(null);
+    setSuccess(null);
+    setLoading(true);
+    try {
+      const res = await backendFetch(`${BACKEND_URL}/api/stellar/vault/bind-session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerAddress: deviceOwner.ownerAddress,
+          deviceOwnerAddress: deviceOwner.ownerAddress,
+          network,
+          forceReplace: true,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.message || json?.error || 'Could not rebind Stellar wallet.');
+      }
+      setCanonicalOwnerAddress(deviceOwner.ownerAddress);
+      setPasskeyAccountId(null);
+      setPasskeyCredentialIdHex(null);
+      setPasskeyRpId(null);
+      setVaultData(null);
+      setNeedsKeyImport(false);
+      await fetchVault(deviceOwner.ownerAddress);
+      setSuccess(
+        `Switched your Stellar binding to this browser's key (${deviceOwner.ownerAddress.slice(0, 6)}…${deviceOwner.ownerAddress.slice(-6)}).`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Could not switch Stellar binding to this browser.');
+    } finally {
+      setLoading(false);
+    }
+  }, [deviceOwner, network, fetchVault]);
 
   const refreshStellarVault = useCallback(async () => {
-    const targetOwner = passkeyAccountId || deviceOwner?.ownerAddress;
+    const targetOwner = canonicalOwnerAddress || passkeyAccountId || deviceOwner?.ownerAddress;
     if (!targetOwner) return;
     setError(null);
     const data = await fetchVault(targetOwner);
     if (
+      !needsKeyImport &&
       !passkeyAccountId &&
       deviceOwner &&
       network === 'testnet' &&
@@ -282,7 +379,7 @@ export function useStellarVaultRail({
     ) {
       await silentAutoProvision(deviceOwner);
     }
-  }, [passkeyAccountId, deviceOwner, network, fetchVault, silentAutoProvision]);
+  }, [canonicalOwnerAddress, needsKeyImport, passkeyAccountId, deviceOwner, network, fetchVault, silentAutoProvision]);
 
   /**
    * Deploys an on-chain Soroban CAP-0051 WebAuthn P-256 Passkey Smart-Account (`C...`)
@@ -290,16 +387,22 @@ export function useStellarVaultRail({
    * their Passkey-guarded Stellar Vault (0 gas).
    */
   const enableOnChainPasskeyGuardrail = useCallback(
-    async (gmail: string, displayName?: string | null) => {
+    async (
+      gmail: string,
+      displayName?: string | null,
+      opts?: { maxTxXlm?: number; dailyCapXlm?: number; forceBind?: boolean }
+    ): Promise<{ passkeyAccountId: string; credentialIdHex: string } | null> => {
       if (!deviceOwner) {
         setError('Stellar device recovery key not initialized yet.');
-        return;
+        return null;
       }
       setError(null);
       setSuccess(null);
       setLastTxUrl(null);
       setEnablingPasskey(true);
       try {
+        const initDaily = Math.max(0.1, opts?.dailyCapXlm ?? 20, opts?.maxTxXlm ?? 0);
+        const initMaxTx = Math.min(initDaily, Math.max(0.1, opts?.maxTxXlm ?? 5));
         const cred = await createSorobanPasskeyCredential(gmail, displayName);
         const deployed = await deployStellarPasskeyAccountApi({
           credentialIdHex: cred.credentialIdHex,
@@ -322,8 +425,10 @@ export function useStellarVaultRail({
         setPasskeyAccountId(newPasskeyId);
         setPasskeyCredentialIdHex(cred.credentialIdHex);
         setPasskeyRpId(cred.rpId);
+        setCanonicalOwnerAddress(newPasskeyId);
+        setNeedsKeyImport(false);
 
-        // Check if Passkey-owned Stellar Vault already exists; if not, deploy it authorized by the P-256 Passkey on-chain!
+        // Check if Passkey-owned Stellar Vault already exists; if not, deploy it authorized by the P-256 Passkey on-chain (0 XLM, 0 gas)!
         const existingVault = await fetchVault(newPasskeyId);
         if (!existingVault?.exists) {
           const localId = await getOrCreateLocalStellarZkIdentity(newPasskeyId);
@@ -333,12 +438,26 @@ export function useStellarVaultRail({
             action: 'create_vault',
             payload: {
               identityHashHex: localId.identityHashHex,
-              maxTxXlm: 5,
-              dailyCapXlm: 20,
+              maxTxXlm: initMaxTx,
+              dailyCapXlm: initDaily,
             },
             network,
           });
           if (createdVault?.explorerUrl) setLastTxUrl(createdVault.explorerUrl);
+        } else if (opts?.maxTxXlm !== undefined || opts?.dailyCapXlm !== undefined) {
+          const updated = await executeStellarPasskeyGuardedActionApi({
+            passkeyAccountId: newPasskeyId,
+            credentialIdHex: cred.credentialIdHex,
+            action: 'update_vault_policy',
+            vaultContractId: existingVault.vaultContractId,
+            payload: {
+              maxTxXlm: initMaxTx,
+              dailyCapXlm: initDaily,
+              paused: Boolean(existingVault.vault?.paused),
+            },
+            network,
+          });
+          if (updated?.explorerUrl) setLastTxUrl(updated.explorerUrl);
         } else if (deployed?.txExplorerUrl) {
           setLastTxUrl(deployed.txExplorerUrl);
         }
@@ -346,15 +465,25 @@ export function useStellarVaultRail({
         await backendFetch(`${BACKEND_URL}/api/stellar/vault/bind-session`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ownerAddress: newPasskeyId, network }),
+          body: JSON.stringify({
+            ownerAddress: newPasskeyId,
+            deviceOwnerAddress: deviceOwner.ownerAddress,
+            network,
+            forceReplace: Boolean(opts?.forceBind ?? true),
+          }),
         }).catch(() => {});
 
         await fetchVault(newPasskeyId);
+        const netLabel = network === 'mainnet' ? 'Mainnet' : 'Testnet';
         setSuccess(
-          `✓ On-chain Soroban Passkey Guardrail active (${newPasskeyId.slice(0, 6)}…${newPasskeyId.slice(-4)}). All Stellar limit & pause updates are now verified natively by CAP-0051 secp256r1 on-chain (0 gas).`
+          opts?.maxTxXlm !== undefined || opts?.dailyCapXlm !== undefined
+            ? `✓ Activated Passkey-owned Stellar ${netLabel} ZK Vault (daily ${initDaily.toFixed(2)} XLM, per-tx ${initMaxTx.toFixed(2)} XLM · 0 XLM reserve · 0 gas).`
+            : `✓ On-chain Soroban Passkey Guardrail active (${newPasskeyId.slice(0, 6)}…${newPasskeyId.slice(-4)}). All Stellar limit, pause & override actions are verified natively by CAP-0051 secp256r1 on-chain (0 XLM reserve · 0 gas).`
         );
+        return { passkeyAccountId: newPasskeyId, credentialIdHex: cred.credentialIdHex };
       } catch (err: any) {
         setError(err?.message || 'Could not enable on-chain Stellar Passkey Guardrail.');
+        return null;
       } finally {
         setEnablingPasskey(false);
       }
@@ -415,6 +544,114 @@ export function useStellarVaultRail({
     [passkeyAccountId, deviceOwner, network, userKey]
   );
 
+  const assertLocalStellarKeyMatchesCanonical = useCallback(() => {
+    if (
+      !passkeyAccountId &&
+      deviceOwner &&
+      canonicalOwnerAddress &&
+      canonicalOwnerAddress !== deviceOwner.ownerAddress
+    ) {
+      const shortBound = `${canonicalOwnerAddress.slice(0, 6)}…${canonicalOwnerAddress.slice(-6)}`;
+      const shortLocal = `${deviceOwner.ownerAddress.slice(0, 6)}…${deviceOwner.ownerAddress.slice(-6)}`;
+      throw new Error(
+        `Your funded Stellar account (${shortBound}) was created on another browser or domain (this browser holds ${shortLocal}). Export your encrypted Stellar backup on that browser/domain and import it in the "Stellar Signing Key Backup & Sync" card below first.`
+      );
+    }
+  }, [passkeyAccountId, deviceOwner, canonicalOwnerAddress]);
+
+  const initVaultWithLimits = useCallback(
+    async (
+      owner: DeviceStellarOwner,
+      opts: { maxTxXlm: number; dailyCapXlm: number; fundStarterDeposit?: boolean }
+    ): Promise<{ explorerUrl: string | null }> => {
+      const localId = await getOrCreateLocalStellarZkIdentity(owner.ownerAddress);
+      const buildRes = await backendFetch(`${BACKEND_URL}/api/stellar/vault/build-init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerAddress: owner.ownerAddress,
+          identityHashHex: localId.identityHashHex,
+          maxTxXlm: opts.maxTxXlm,
+          dailyCapXlm: opts.dailyCapXlm,
+          network,
+        }),
+      });
+      const built = await buildRes.json().catch(() => ({}));
+      if (!buildRes.ok || !built?.transactionXdr) {
+        throw new Error(
+          built?.message ||
+            built?.error ||
+            `Could not initialize Stellar ${network === 'mainnet' ? 'Mainnet' : 'Testnet'} ZK Vault.`
+        );
+      }
+      const passphrase =
+        built.networkPassphrase || getStellarNetworkPassphraseClient(network);
+      const signedXdr = signStellarTxOnDevice(owner.keypair, built.transactionXdr, passphrase);
+      const relayRes = await backendFetch(`${BACKEND_URL}/api/stellar/vault/relay-fee-bump`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          signedTransactionXdr: signedXdr,
+          fundStarterDeposit: Boolean(opts.fundStarterDeposit),
+          network,
+        }),
+      });
+      const relayJson = await relayRes.json().catch(() => ({}));
+      if (!relayRes.ok || !relayJson?.ok) {
+        throw new Error(
+          relayJson?.message ||
+            relayJson?.error ||
+            'Stellar ZK Vault activation failed via 0-gas fee-bump.'
+        );
+      }
+
+      // If relayer advanced 1.05 XLM to bootstrap G... against a pre-funded Mainnet vault, reimburse from C_vault
+      const adv = built?.activationAdvance;
+      const deployedVaultId = String(built?.vaultContractId || '').trim();
+      const nativeSac = getStellarNativeSacClient(network);
+      if (adv?.relayerAddress && adv?.amountBaseUnits && deployedVaultId && nativeSac) {
+        await new Promise((r) => setTimeout(r, 1_500));
+        const advProof = await proveStellarWithdrawOnDevice({
+          ownerAddress: owner.ownerAddress,
+          vaultContractId: deployedVaultId,
+          tokenContractId: nativeSac,
+          recipientAddress: String(adv.relayerAddress),
+          amountBaseUnits: BigInt(String(adv.amountBaseUnits)),
+          vaultVersion: 'v2',
+        });
+        const advRes = await backendFetch(`${BACKEND_URL}/api/stellar/vault/execute-zk-withdraw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: owner.ownerAddress,
+            tokenContractId: nativeSac,
+            recipientAddress: String(adv.relayerAddress),
+            amountBaseUnits: String(adv.amountBaseUnits),
+            decimals: 7,
+            symbol: 'XLM',
+            nonceHex: advProof.nonceHex,
+            ...(advProof.validUntil !== null ? { validUntil: advProof.validUntil } : {}),
+            proofAHex: advProof.proofAHex,
+            proofBHex: advProof.proofBHex,
+            proofCHex: advProof.proofCHex,
+            network,
+          }),
+        });
+        const advJson = await advRes.json().catch(() => ({}));
+        if (!advRes.ok || !advJson?.ok) {
+          throw new Error(
+            advJson?.message ||
+              advJson?.error ||
+              'Vault deployed, but automatic 1.05 XLM Stellar base reserve settlement failed.'
+          );
+        }
+      }
+
+      return { explorerUrl: relayJson?.explorerUrl || null };
+    },
+    [network]
+  );
+
   const updateXlmPolicy = useCallback(
     async (params: { dailyCapXlm?: number; maxTxXlm?: number; paused?: boolean }) => {
       if (!deviceOwner) return;
@@ -423,19 +660,72 @@ export function useStellarVaultRail({
       setLastTxUrl(null);
       setUpdatingPolicy(true);
       try {
+        assertLocalStellarKeyMatchesCanonical();
+
+        const rawDaily = params.dailyCapXlm ?? vaultData?.vault?.dailyCapXlm ?? 20;
+        const rawMaxTx = params.maxTxXlm ?? vaultData?.vault?.maxTxXlm ?? Math.min(rawDaily, 5);
+        const nextDaily = Math.max(0.1, rawDaily, params.maxTxXlm ?? 0);
+        const nextMaxTx = Math.min(nextDaily, Math.max(0.1, rawMaxTx));
+        const nextPaused = params.paused ?? Boolean(vaultData?.vault?.paused);
+
         let current = vaultData;
-        if (!current?.exists) {
-          await silentAutoProvision(deviceOwner);
-          current = await fetchVault(deviceOwner.ownerAddress);
-        }
-        const nextDaily = Math.max(0.1, params.dailyCapXlm ?? current?.vault?.dailyCapXlm ?? 20);
-        const nextMaxTx = Math.min(
-          nextDaily,
-          Math.max(0.1, params.maxTxXlm ?? current?.vault?.maxTxXlm ?? Math.min(nextDaily, 5))
+        const currentNativeBal = Number(
+          current?.tokens?.find((t) => t.isNative)?.amount ?? current?.vault?.nativeBalanceXlm ?? 0
         );
-        const nextPaused = params.paused ?? Boolean(current?.vault?.paused);
+        if (!current?.exists && !passkeyAccountId) {
+          // On Stellar Mainnet, when the Classic G... account has no pre-funded balance, activate
+          // directly via CAP-0051 Passkey Smart-Account (`C...`) — 0 XLM base reserve, 0 gas,
+          // matching Sui's Passkey Owner -> AI ZK Vault model!
+          if (network === 'mainnet' && currentNativeBal < 1.5 && (userGmail || userKey)) {
+            await enableOnChainPasskeyGuardrail(userGmail || userKey, userDisplayName, {
+              maxTxXlm: nextMaxTx,
+              dailyCapXlm: nextDaily,
+              forceBind: true,
+            });
+            return;
+          }
+          if (passkeyPublicKey) {
+            await verifyStellarActionWithPasskey({
+              passkeyPublicKey,
+              challengeMessage: `iWallet Stellar Vault Activation & Policy: daily=${nextDaily} XLM, perTx=${nextMaxTx} XLM, owner=${deviceOwner.ownerAddress}`,
+            });
+          }
+          const initRes = await initVaultWithLimits(deviceOwner, {
+            maxTxXlm: nextMaxTx,
+            dailyCapXlm: nextDaily,
+            fundStarterDeposit: network === 'testnet',
+          });
+          await fetchVault(deviceOwner.ownerAddress);
+          setLastTxUrl(initRes.explorerUrl);
+          const netLabel = network === 'mainnet' ? 'Mainnet' : 'Testnet';
+          setSuccess(
+            `Activated your Stellar ${netLabel} ZK Vault with limits (daily ${nextDaily.toFixed(2)} XLM, per-tx ${nextMaxTx.toFixed(2)} XLM · 0 gas).`
+          );
+          return;
+        }
 
         if (passkeyAccountId) {
+          if (!current?.exists) {
+            const localId = await getOrCreateLocalStellarZkIdentity(passkeyAccountId);
+            const created = await executeStellarPasskeyGuardedActionApi({
+              passkeyAccountId,
+              credentialIdHex: passkeyCredentialIdHex,
+              action: 'create_vault',
+              payload: {
+                identityHashHex: localId.identityHashHex,
+                maxTxXlm: nextMaxTx,
+                dailyCapXlm: nextDaily,
+              },
+              network,
+            });
+            await fetchVault(passkeyAccountId);
+            setLastTxUrl(created?.explorerUrl || null);
+            const netLabel = network === 'mainnet' ? 'Mainnet' : 'Testnet';
+            setSuccess(
+              `Activated your Passkey-owned Stellar ${netLabel} ZK Vault (daily ${nextDaily.toFixed(2)} XLM, per-tx ${nextMaxTx.toFixed(2)} XLM · 0 gas).`
+            );
+            return;
+          }
           const res = await executeStellarPasskeyGuardedActionApi({
             passkeyAccountId,
             credentialIdHex: passkeyCredentialIdHex,
@@ -520,7 +810,21 @@ export function useStellarVaultRail({
         setUpdatingPolicy(false);
       }
     },
-    [network, deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
+    [
+      network,
+      deviceOwner,
+      userKey,
+      userGmail,
+      userDisplayName,
+      passkeyAccountId,
+      passkeyCredentialIdHex,
+      passkeyPublicKey,
+      vaultData,
+      assertLocalStellarKeyMatchesCanonical,
+      enableOnChainPasskeyGuardrail,
+      initVaultWithLimits,
+      fetchVault,
+    ]
   );
 
   const updateTokenPolicy = useCallback(
@@ -538,19 +842,56 @@ export function useStellarVaultRail({
       setLastTxUrl(null);
       setUpdatingPolicy(true);
       try {
+        assertLocalStellarKeyMatchesCanonical();
         let current = vaultData;
-        if (!current?.exists) {
-          await silentAutoProvision(deviceOwner);
-          current = await fetchVault(deviceOwner.ownerAddress);
+        let activePkId = passkeyAccountId;
+        let activePkCredId = passkeyCredentialIdHex;
+        const currentNativeBal = Number(
+          current?.tokens?.find((t) => t.isNative)?.amount ?? current?.vault?.nativeBalanceXlm ?? 0
+        );
+        if (!current?.exists && !activePkId) {
+          if (network === 'mainnet' && currentNativeBal < 1.5 && (userGmail || userKey)) {
+            const pk = await enableOnChainPasskeyGuardrail(userGmail || userKey, userDisplayName, {
+              maxTxXlm: 10,
+              dailyCapXlm: 50,
+              forceBind: true,
+            });
+            if (!pk) return;
+            activePkId = pk.passkeyAccountId;
+            activePkCredId = pk.credentialIdHex;
+            current = await fetchVault(activePkId);
+          } else {
+            await initVaultWithLimits(deviceOwner, {
+              maxTxXlm: 10,
+              dailyCapXlm: 50,
+              fundStarterDeposit: network === 'testnet',
+            });
+            current = await fetchVault(deviceOwner.ownerAddress);
+          }
         }
-        const nextDaily = Math.max(0.01, params.dailyCapUi);
+        const nextDaily = Math.max(0.01, params.dailyCapUi, params.maxTxUi);
         const nextMaxTx = Math.min(nextDaily, Math.max(0.01, params.maxTxUi));
         const nextPaused = Boolean(params.paused);
 
-        if (passkeyAccountId) {
+        if (activePkId) {
+          if (!current?.exists) {
+            const localId = await getOrCreateLocalStellarZkIdentity(activePkId);
+            await executeStellarPasskeyGuardedActionApi({
+              passkeyAccountId: activePkId,
+              credentialIdHex: activePkCredId,
+              action: 'create_vault',
+              payload: {
+                identityHashHex: localId.identityHashHex,
+                maxTxXlm: 10,
+                dailyCapXlm: 50,
+              },
+              network,
+            });
+            current = await fetchVault(activePkId);
+          }
           const res = await executeStellarPasskeyGuardedActionApi({
-            passkeyAccountId,
-            credentialIdHex: passkeyCredentialIdHex,
+            passkeyAccountId: activePkId,
+            credentialIdHex: activePkCredId,
             action: 'set_token_policy',
             vaultContractId: current?.vaultContractId,
             payload: {
@@ -562,7 +903,7 @@ export function useStellarVaultRail({
             },
             network,
           });
-          await fetchVault(passkeyAccountId);
+          await fetchVault(activePkId);
           setLastTxUrl(res?.explorerUrl || null);
           const netLabel = network === 'mainnet' ? 'Mainnet' : 'Testnet';
           setSuccess(
@@ -624,7 +965,21 @@ export function useStellarVaultRail({
         setUpdatingPolicy(false);
       }
     },
-    [network, deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
+    [
+      network,
+      deviceOwner,
+      userKey,
+      userGmail,
+      userDisplayName,
+      passkeyAccountId,
+      passkeyCredentialIdHex,
+      passkeyPublicKey,
+      vaultData,
+      assertLocalStellarKeyMatchesCanonical,
+      enableOnChainPasskeyGuardrail,
+      initVaultWithLimits,
+      fetchVault,
+    ]
   );
 
   const executeZkWithdraw = useCallback(
@@ -646,6 +1001,7 @@ export function useStellarVaultRail({
       setLastTxUrl(null);
       setSendingZk(true);
       try {
+        assertLocalStellarKeyMatchesCanonical();
         let recipient = rawRecipient;
         let recipientDisplay =
           rawRecipient.length > 14
@@ -671,10 +1027,12 @@ export function useStellarVaultRail({
           recipientDisplay = String(resolved.displayLabel || recipientDisplay);
         }
 
-        let current = vaultData;
+        const effectiveOwner = passkeyAccountId || deviceOwner.ownerAddress;
+        // Always perform a fresh on-chain lookup of the asset balance before proving & submitting.
+        let current = await fetchVault(effectiveOwner);
         if (!current?.exists || !current.vaultContractId) {
           await silentAutoProvision(deviceOwner);
-          current = await fetchVault(deviceOwner.ownerAddress);
+          current = await fetchVault(effectiveOwner);
         }
         if (!current?.vaultContractId) {
           throw new Error('Stellar vault is still activating. Try again in a moment.');
@@ -683,13 +1041,22 @@ export function useStellarVaultRail({
         const tokenRow = (current.tokens || []).find(
           (t) => t.contractId === params.tokenContractId
         );
+        const liveVaultBal = Number(
+          (tokenRow as { vaultAmount?: number; amount?: number } | undefined)?.vaultAmount ??
+            tokenRow?.amount ??
+            0
+        );
+        if (liveVaultBal + 1e-7 < params.amountUi) {
+          throw new Error(
+            `Insufficient on-chain Stellar ZK Vault ${params.symbol} balance: vault holds ${liveVaultBal.toFixed(4)} ${params.symbol}, which is less than ${params.amountUi} ${params.symbol}.`
+          );
+        }
         if (tokenRow && !tokenRow.isNative && tokenRow.tokenPolicy && !tokenRow.tokenPolicy.exists) {
           throw new Error(
             `Set a ${params.symbol} spending limit above first before sending ${params.symbol} via zero-fee ZK proof.`
           );
         }
 
-        const effectiveOwner = passkeyAccountId || deviceOwner.ownerAddress;
         const scale = 10 ** Math.max(0, Math.min(12, params.decimals));
         const amountBaseUnits = BigInt(Math.max(1, Math.round(params.amountUi * scale)));
         const resolvedVaultVersion: 'v1' | 'v2' =
@@ -737,7 +1104,14 @@ export function useStellarVaultRail({
         setSendingZk(false);
       }
     },
-    [network, passkeyAccountId, deviceOwner, vaultData, silentAutoProvision, fetchVault]
+    [
+      network,
+      passkeyAccountId,
+      deviceOwner,
+      assertLocalStellarKeyMatchesCanonical,
+      silentAutoProvision,
+      fetchVault,
+    ]
   );
 
   const requestTestnetFaucet = useCallback(async () => {
@@ -766,9 +1140,18 @@ export function useStellarVaultRail({
     }
   }, [deviceOwner, network, fetchVault]);
 
-  const fallbackBalanceXlm = Number(vaultData?.vault?.nativeBalanceXlm ?? 0);
   const nativeSacFallback = getStellarNativeSacClient(network);
   const usdcSacFallback = getStellarUsdcSacClient(network);
+  const rawNativeToken = Array.isArray(vaultData?.tokens)
+    ? vaultData.tokens.find((t) => t.isNative || String(t.symbol || '').toUpperCase() === 'XLM')
+    : undefined;
+  const fallbackBalanceXlm = Number(
+    rawNativeToken?.amount ?? vaultData?.vault?.nativeBalanceXlm ?? 0
+  );
+  const fallbackValueUsd =
+    (rawNativeToken && rawNativeToken.valueUsd !== undefined ? rawNativeToken.valueUsd : null) ??
+    vaultData?.vault?.nativeValueUsd ??
+    null;
   const tokens: StellarVaultTokenClient[] =
     Array.isArray(vaultData?.tokens) && vaultData.tokens.length > 0
       ? vaultData.tokens
@@ -780,7 +1163,7 @@ export function useStellarVaultRail({
             decimals: 7,
             amount: fallbackBalanceXlm,
             formattedBalance: `${fallbackBalanceXlm.toFixed(4)} XLM`,
-            valueUsd: vaultData?.vault?.nativeValueUsd ?? null,
+            valueUsd: fallbackValueUsd,
             isNative: true,
           },
           ...(usdcSacFallback
@@ -801,6 +1184,8 @@ export function useStellarVaultRail({
   return {
     deviceOwner,
     ownerAddress: activeOwnerAddress,
+    canonicalOwnerAddress,
+    needsKeyImport,
     passkeyAccountId,
     passkeyCredentialIdHex,
     passkeyRpId,
@@ -814,7 +1199,7 @@ export function useStellarVaultRail({
     rpcWarning: vaultData?.rpcWarning || null,
     tokens,
     balanceXlm: fallbackBalanceXlm,
-    valueUsd: vaultData?.vault?.nativeValueUsd ?? null,
+    valueUsd: fallbackValueUsd,
     dailyCapXlm: Number(vaultData?.vault?.dailyCapXlm ?? 20),
     maxTxXlm: Number(vaultData?.vault?.maxTxXlm ?? 5),
     spentTodayXlm: Number(vaultData?.vault?.spentTodayXlm ?? 0),
@@ -837,6 +1222,8 @@ export function useStellarVaultRail({
       setLastTxUrl(null);
     },
     refreshStellarVault,
+    reloadDeviceOwner: () => setReloadSeq((n) => n + 1),
+    rebindToLocalDeviceKey,
     enableOnChainPasskeyGuardrail,
     rebindStellarPasskeyForCurrentDomain,
     updateXlmPolicy,

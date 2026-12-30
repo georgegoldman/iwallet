@@ -21,6 +21,8 @@ export interface LiveChatMessage {
   a2uiSurfaces?: any[];
   workerTrace?: any;
   pendingZkIntentId?: string;
+  hasPendingAction?: boolean;
+  liveExecutionOwned?: boolean;
   fromLiveTool?: boolean;
   animateReveal?: boolean;
   [key: string]: any;
@@ -71,7 +73,11 @@ const hasAuthoritativeTool = (m: LiveChatMessage): boolean =>
   Array.isArray(m.steps) &&
   m.steps.some((s) => {
     const tool = String(s?.tool || '');
-    return BALANCE_TOOLS.has(tool) || tool.startsWith('solana_');
+    return (
+      BALANCE_TOOLS.has(tool) ||
+      tool.startsWith('solana_') ||
+      tool.startsWith('near_intents_')
+    );
   });
 
 function defaultMakeId(): string {
@@ -173,11 +179,15 @@ export function applyFinalOutputTranscript<T extends LiveChatMessage>(
     const sameTurnBubble =
       hasStableId(last) && nowMs - (last.createdAtMs ?? nowMs) <= SAME_TURN_USER_LOOKBACK_MS;
 
-    // Authoritative live-chain balance / Solana CoinGecko replies and interactive A2UI/Studio
-    // display captions stay verbatim as the execution engine produced them (identical to text mode).
+    // Authoritative live-chain balance / Solana / NEAR Intents replies, interactive A2UI/Studio
+    // captions, pending action prompts, and client-owned live execution progress/error bubbles
+    // stay verbatim and are NEVER overwritten by Gemini Live's shorter spoken summary.
     if (
-      (hasAuthoritativeTool(last) || (hasInteractiveUi && Boolean(last.text?.trim()))) &&
-      (last.fromLiveTool || sameTurnBubble)
+      (last.liveExecutionOwned ||
+        last.hasPendingAction ||
+        hasAuthoritativeTool(last) ||
+        (hasInteractiveUi && Boolean(last.text?.trim()))) &&
+      (last.liveExecutionOwned || last.fromLiveTool || sameTurnBubble)
     ) {
       const updated = [...prev];
       updated[lastIdx] = {
@@ -284,7 +294,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
     list[agentIdx] = {
       ...existing,
       id: aId,
-      text: existing.text?.trim() ? existing.text : payload.reply,
+      text: existing.liveExecutionOwned || existing.text?.trim() ? existing.text : payload.reply,
       createdAtMs: existing.createdAtMs ?? nowMs,
       steps: steps.length > 0 ? steps : existing.steps,
       receipts: receipts.length > 0 ? receipts : existing.receipts,
@@ -293,6 +303,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
       ...(a2uiSurfaces ? { a2uiSurfaces } : existing.a2uiSurfaces ? { a2uiSurfaces: existing.a2uiSurfaces } : {}),
       ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
       ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
+      ...(payload.hasPendingAction ? { hasPendingAction: true } : {}),
       fromLiveTool: true,
     };
   } else {
@@ -308,7 +319,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
       list[agentIdx] = {
         ...last,
         id: aId,
-        text: payload.reply || last.text,
+        text: last.liveExecutionOwned ? last.text : payload.reply || last.text,
         createdAtMs: last.createdAtMs ?? nowMs,
         steps: steps.length > 0 ? steps : last.steps,
         receipts: receipts.length > 0 ? receipts : last.receipts,
@@ -317,6 +328,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
         ...(a2uiSurfaces ? { a2uiSurfaces } : last.a2uiSurfaces ? { a2uiSurfaces: last.a2uiSurfaces } : {}),
         ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
         ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
+        ...(payload.hasPendingAction ? { hasPendingAction: true } : {}),
         animateReveal: false,
         fromLiveTool: true,
       };
@@ -339,6 +351,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
         ...(a2uiSurfaces ? { a2uiSurfaces } : {}),
         ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
         ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
+        ...(payload.hasPendingAction ? { hasPendingAction: true } : {}),
         animateReveal: true,
         fromLiveTool: true,
       } as unknown as T;

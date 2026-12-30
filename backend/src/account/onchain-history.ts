@@ -566,7 +566,11 @@ function classifyAndEnrichHistoryEntry(params: {
     const amt = formatRawCoinAmount(deposit.data.amount, coinType);
     const senderProfile = lookupDirectoryProfile(sender, directoryByAddress);
     const isStageCall = moveCalls.some(
-      (c) => c.function === 'receive_funds_v2' || c.function === 'receive_coin_v2'
+      (c) =>
+        c.function === 'receive_funds_v2' ||
+        c.function === 'receive_coin_v2' ||
+        c.function === 'receive_funds' ||
+        c.function === 'receive_coin'
     );
     const title = isStageCall
       ? `Staged ${amt.formatted} into Vault`
@@ -1017,7 +1021,22 @@ export function normalizeHistoryNodes(params: {
 
   const protocolFilter = params.protocol?.trim().toLowerCase();
   const actionFilter = params.action?.trim().toLowerCase();
+  const includeInternalStaging = Boolean(actionFilter && actionFilter.includes('stage'));
   const filtered = mapped.filter((entry) => {
+    // Hide pure internal vault auto-staging housekeeping txs (`vault::receive_coin` / `receive_coin_v2` /
+    // `receive_funds` / `receive_funds_v2`) so users never see duplicate or leftover-change "Deposited into Vault" rows.
+    if (!includeInternalStaging && entry.action === 'stage_received_assets') {
+      const onlyInternalStageCalls =
+        entry.moveCalls.length > 0 &&
+        entry.moveCalls.every(
+          (c) =>
+            c.function === 'receive_coin' ||
+            c.function === 'receive_coin_v2' ||
+            c.function === 'receive_funds' ||
+            c.function === 'receive_funds_v2'
+        );
+      if (onlyInternalStageCalls) return false;
+    }
     if (protocolFilter && entry.protocol.toLowerCase() !== protocolFilter) return false;
     if (
       actionFilter &&

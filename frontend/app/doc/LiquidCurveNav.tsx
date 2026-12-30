@@ -13,6 +13,16 @@ interface NavLinkItem {
   isExternal?: boolean;
 }
 
+const HOME_NAV_ITEMS: NavLinkItem[] = [
+  { label: 'Hands-Free & Naira', href: '#problems' },
+  { label: 'Debts, Lists & Payroll', href: '#chains' },
+  { label: 'Research & Markets', href: '#markets' },
+  { label: 'Trust & Custody', href: '#custody' },
+  { label: 'FAQ · Why Blockchain?', href: '/doc#faq', isRoute: true },
+  { label: 'Full Docs ↗', href: '/doc', isRoute: true },
+  { label: 'Terms & Fees', href: '/terms', isRoute: true },
+];
+
 const PRIMARY_NAV_ITEMS: NavLinkItem[] = [
   { label: 'Voice & Chat', href: '#voice-chat' },
   { label: 'Send & Split', href: '#payments' },
@@ -28,6 +38,7 @@ const PRIMARY_NAV_ITEMS: NavLinkItem[] = [
 
 const SECONDARY_NAV_ITEMS: NavLinkItem[] = [
   { label: 'Launch Studio ↗', href: '/login', isRoute: true },
+  { label: 'Docs', href: '/doc', isRoute: true },
   { label: 'Log in', href: '/login', isRoute: true },
   { label: 'Sign up', href: '/signup', isRoute: true },
   { label: 'X (@iwalletfi) ↗', href: 'https://x.com/iwalletfi', isExternal: true },
@@ -121,10 +132,11 @@ function buildLiquidCurtainPath(
   return `${buildSmoothCurvePath(pts)} L ${(w + 10).toFixed(2)} ${h.toFixed(2)} L ${(w + 10).toFixed(2)} 0 Z`;
 }
 
-export default function LiquidCurveNav() {
+export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' | 'doc' } = {}) {
   const router = useRouter();
   const { theme } = useStudioTheme();
   const isLight = !theme.isDark;
+  const activeNavItems = context === 'home' ? HOME_NAV_ITEMS : PRIMARY_NAV_ITEMS;
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [overlayInteractive, setOverlayInteractive] = useState(false);
@@ -364,11 +376,8 @@ export default function LiquidCurveNav() {
   const handleNavClick = useCallback(
     (item: NavLinkItem, e: React.MouseEvent<HTMLAnchorElement>) => {
       if (item.isRoute) {
-        e.preventDefault();
+        // Let Next's Link start navigation while the menu closes.
         toggleMenu(false);
-        window.setTimeout(() => {
-          router.push(item.href);
-        }, isMobileViewport ? 140 : 220);
         return;
       }
       if (item.href.startsWith('#')) {
@@ -382,12 +391,12 @@ export default function LiquidCurveNav() {
           }, isMobileViewport ? 180 : 320);
         } else {
           window.setTimeout(() => {
-            router.push(`/${item.href}`);
+            router.push(context === 'home' ? `/${item.href}` : `/doc${item.href}`);
           }, isMobileViewport ? 140 : 220);
         }
       }
     },
-    [router, toggleMenu, isMobileViewport]
+    [context, router, toggleMenu, isMobileViewport]
   );
 
   // =========================================================================
@@ -488,11 +497,11 @@ export default function LiquidCurveNav() {
           }
           .iw-mobile-link {
             display: inline-block;
-            font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+            font-family: var(--iw-font-sans);
             font-size: clamp(23px, 6.4vw, 31px);
-            font-weight: 400;
+            font-weight: 500;
             line-height: 1.28;
-            letter-spacing: -0.015em;
+            letter-spacing: -0.025em;
             color: #ffffff;
             text-decoration: none;
             text-align: center;
@@ -595,7 +604,7 @@ export default function LiquidCurveNav() {
 
           <nav aria-label="Main navigation" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <ul className="iw-mobile-list">
-              {PRIMARY_NAV_ITEMS.map((item, idx) => (
+              {activeNavItems.map((item, idx) => (
                 <li key={item.label}>
                   <Link
                     href={item.href}
@@ -782,11 +791,11 @@ export default function LiquidCurveNav() {
         }
         .iw-liquid-primary-link {
           display: inline-block;
-          font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
-          font-size: clamp(28px, 3.6vw, 44px);
-          font-weight: 400;
+          font-family: var(--iw-font-sans);
+          font-size: clamp(28px, 3.6vw, 42px);
+          font-weight: 500;
           line-height: 1.24;
-          letter-spacing: -0.02em;
+          letter-spacing: -0.03em;
           color: #ffffff;
           text-decoration: none;
           transition:
@@ -862,7 +871,7 @@ export default function LiquidCurveNav() {
           <div className="iw-liquid-grid">
             <nav className="iw-liquid-nav-col" aria-label="Main navigation">
               <ul className="iw-liquid-primary-list">
-                {PRIMARY_NAV_ITEMS.map((item, idx) => {
+                {activeNavItems.map((item, idx) => {
                   const staggerOffset = idx * 0.065;
                   const localP = Math.max(
                     0,

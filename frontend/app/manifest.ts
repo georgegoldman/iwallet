@@ -3,10 +3,10 @@ import type { MetadataRoute } from 'next';
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: '/',
-    name: 'iWallet — Multi-Chain Smart Wallet',
+    name: 'iWallet — Naira & Multi-Chain Crypto',
     short_name: 'iWallet',
     description:
-      'One intelligent, non-custodial multi-chain smart wallet for autonomous finance, real-time market intelligence, and voice execution.',
+      'Built from the ground up starting with Naira (₦) in Nigeria, across Stellar & Sui — quick low-fee DEX routing, no seed phrases.',
     start_url: '/',
     scope: '/',
     display: 'standalone',

@@ -135,7 +135,7 @@ function ToggleSwitch({
           height: 18,
           borderRadius: '50%',
           background: '#ffffff',
-          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.22)',
+          boxShadow: '0 1px 3px var(--hig-surface-secondary)',
           transition: 'transform 180ms ease',
         }}
       />
@@ -390,7 +390,7 @@ export default function WatchersSettingsTab({
                 color: active ? theme.textPrimary : theme.textMuted,
                 boxShadow: active
                   ? theme.isDark
-                    ? '0 1px 4px rgba(0,0,0,0.45)'
+                    ? '0 1px 4px var(--hig-surface-secondary)'
                     : '0 1px 3px rgba(15,23,42,0.08)'
                   : 'none',
               }}

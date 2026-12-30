@@ -245,4 +245,75 @@ describe('onchain-history formatting & row enrichment', () => {
     assert.match(rows[0]!.subtitle, /Returned 2\.3967 SUI unfilled/i);
     assert.equal(rows[0]!.amountFormatted, '+4.4738 DBUSDC');
   });
+
+  it('hides internal auto-staging housekeeping txs (vault::receive_coin / receive_funds) so deposits are never duplicated or confused with withdrawals', () => {
+    const myVault = '0x1111111111111111111111111111111111111111111111111111111111111111';
+    const sponsor = '0x551bedcbc17a5b243273e142156b0656c8750e1a3e216f1329c010793c9efdd7';
+    const externalSender = '0x8eb7766ec1b9dd1deef1eb32dbef72bf4fb92920c837f3f3a89d12238b664bb5';
+
+    const internalStageNode = {
+      digest: 'TxInternalStageHousekeeping11111111111111111',
+      sender: { address: sponsor },
+      kind: {
+        __typename: 'ProgrammableTransaction',
+        commands: {
+          nodes: [
+            {
+              __typename: 'MoveCallCommand',
+              function: {
+                module: { package: { address: '0x6b85' }, name: 'vault' },
+                name: 'receive_coin',
+              },
+            },
+          ],
+        },
+      },
+      effects: {
+        status: 'SUCCESS',
+        timestamp: '2026-12-30T18:05:16.864Z',
+        checkpoint: { sequenceNumber: 201 },
+        balanceChanges: {
+          nodes: [
+            { owner: { address: myVault }, coinType: { repr: '0xdba3::usdc::USDC' }, amount: '-814266' },
+          ],
+        },
+        events: {
+          nodes: [
+            {
+              contents: {
+                type: { repr: '0x6b85::vault::VaultDepositEvent' },
+                json: { coin_type: '0xdba3::usdc::USDC', amount: '814266', vault_id: myVault },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const realIncomingNode = {
+      digest: 'TxRealExternalDeposit22222222222222222222222',
+      sender: { address: externalSender },
+      kind: { __typename: 'ProgrammableTransaction', commands: { nodes: [] } },
+      effects: {
+        status: 'SUCCESS',
+        timestamp: '2026-12-30T17:30:33.000Z',
+        checkpoint: { sequenceNumber: 200 },
+        balanceChanges: {
+          nodes: [
+            { owner: { address: externalSender }, coinType: { repr: '0xdba3::usdc::USDC' }, amount: '-520000' },
+            { owner: { address: myVault }, coinType: { repr: '0xdba3::usdc::USDC' }, amount: '520000' },
+          ],
+        },
+        events: { nodes: [] },
+      },
+    };
+
+    const rows = normalizeHistoryNodes({
+      identityId: myVault,
+      nodes: [internalStageNode, realIncomingNode],
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.digest, 'TxRealExternalDeposit22222222222222222222222');
+    assert.equal(rows[0]!.direction, 'IN');
+  });
 });

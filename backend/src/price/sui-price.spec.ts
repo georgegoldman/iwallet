@@ -203,4 +203,96 @@ describe('Real-Time SUI Price Engine & MCP Tool (sui-price)', () => {
     assert.equal(payload.walletValuation.usdcBalance, 15);
     assert.equal(payload.walletValuation.estimatedTotalFiatValue, 52.5); // $37.50 + $15.00
   });
+
+  it('falls back cleanly to DeFiLlama and GeckoTerminal when Pyth (401), Coinbase (ENOTFOUND), and CoinGecko (timeout) fail', async () => {
+    const mockFetch: PriceFetchFn = async (url) => {
+      if (url.includes('hermes.pyth.network')) return jsonResponse({ error: 'unauthorized' }, 401);
+      if (url.includes('exchange.coinbase.com')) throw new Error('fetch failed');
+      if (url.includes('api.coingecko.com')) throw new Error('The operation was aborted due to timeout');
+      if (url.includes('coins.llama.fi')) {
+        return jsonResponse({
+          coins: {
+            'coingecko:sui': { price: 0.5612, timestamp: 1_798_638_602 },
+          },
+        });
+      }
+      if (url.includes('api.geckoterminal.com')) {
+        return jsonResponse({
+          data: {
+            attributes: {
+              token_prices: { '0x2::sui::SUI': '0.5614' },
+              h24_price_change_percentage: { '0x2::sui::SUI': '1.87' },
+              h24_volume_usd: { '0x2::sui::SUI': '178000000' },
+              market_cap_usd: { '0x2::sui::SUI': '2335000000' },
+            },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const quote = await fetchRealtimeSuiPrice({
+      currency: 'USD',
+      fetchFn: mockFetch,
+    });
+
+    assert.equal(quote.source, 'defillama');
+    assert.equal(quote.priceUsd, 0.5612);
+    assert.equal(quote.change24hPct, 1.87);
+    assert.equal(quote.volume24hUsd, 178_000_000);
+    assert.equal(quote.marketCapUsd, 2_335_000_000);
+    assert.deepEqual(quote.sourcesUsed, ['defillama', 'geckoterminal']);
+  });
+
+  it('falls back to CoinPaprika + MEXC + Gate.io + Binance when Pyth, Coinbase, and CoinGecko time out', async () => {
+    const mockFetch: PriceFetchFn = async (url) => {
+      if (
+        url.includes('hermes.pyth.network') ||
+        url.includes('exchange.coinbase.com') ||
+        url.includes('api.coingecko.com') ||
+        url.includes('coins.llama.fi') ||
+        url.includes('api.geckoterminal.com')
+      ) {
+        throw new Error('The operation was aborted due to timeout');
+      }
+      if (url.includes('api.coinpaprika.com')) {
+        return jsonResponse({
+          last_updated: '2026-12-30T13:54:05Z',
+          quotes: {
+            USD: {
+              price: 0.5604,
+              percent_change_24h: 1.23,
+              volume_24h: 105_442_639,
+              market_cap: 2_330_968_488,
+            },
+          },
+        });
+      }
+      if (url.includes('api.mexc.com')) {
+        return jsonResponse({
+          lastPrice: '0.5627',
+          openPrice: '0.5514',
+          highPrice: '0.5638',
+          lowPrice: '0.5435',
+          priceChangePercent: '0.0204',
+          volume: '8774202.77',
+          quoteVolume: '4853065.00',
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const quote = await fetchRealtimeSuiPrice({
+      currency: 'USD',
+      fetchFn: mockFetch,
+    });
+
+    assert.equal(quote.source, 'coinpaprika');
+    assert.equal(quote.priceUsd, 0.5604);
+    assert.equal(quote.change24hPct, 1.23);
+    assert.equal(quote.high24hUsd, 0.5638);
+    assert.equal(quote.low24hUsd, 0.5435);
+    assert.equal(quote.marketCapUsd, 2_330_968_488);
+    assert.deepEqual(quote.sourcesUsed, ['coinpaprika', 'mexc']);
+  });
 });

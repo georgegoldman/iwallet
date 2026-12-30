@@ -79,6 +79,7 @@ export interface SpatialConversationStageProps {
   isLiveConnecting: boolean;
   isLiveMuted: boolean;
   hasOverlayCards: boolean;
+  hasActiveBottomPill?: boolean;
   searchQuery?: string;
   matchedTurnKeys?: ReadonlySet<string>;
   activeJumpTurnKey?: string | null;
@@ -1009,6 +1010,7 @@ const SpatialConversationStage = React.memo(
         isLiveConnecting,
         isLiveMuted,
         hasOverlayCards,
+        hasActiveBottomPill = false,
         searchQuery = '',
         matchedTurnKeys,
         activeJumpTurnKey = null,
@@ -1664,7 +1666,9 @@ const SpatialConversationStage = React.memo(
           overscrollBehaviorY: 'contain',
           display: 'flex',
           flexDirection: 'column',
-          padding: isMobile ? '76px 10px 96px' : '78px 20px 100px',
+          padding: isMobile
+            ? `76px 10px ${hasActiveBottomPill ? 148 : 108}px`
+            : `78px 20px ${hasActiveBottomPill ? 152 : 112}px`,
           boxSizing: 'border-box',
           scrollPaddingTop: isMobile ? 76 : 82,
           opacity: isStageActive ? 1 : 0,
@@ -2328,7 +2332,9 @@ const SpatialConversationStage = React.memo(
           aria-label={viewingHistoricalWindow ? 'Return to latest messages' : 'Scroll to bottom'}
           style={{
             position: 'absolute',
-            bottom: isMobile ? 86 : 90,
+            bottom: isMobile
+              ? (hasActiveBottomPill ? 132 : 88)
+              : (hasActiveBottomPill ? 136 : 92),
             right: isMobile ? 14 : 24,
             zIndex: 30,
             display: 'inline-flex',

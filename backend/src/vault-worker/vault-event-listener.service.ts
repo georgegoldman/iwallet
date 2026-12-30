@@ -20,6 +20,7 @@ import {
   type ActiveVaultIdentityDescriptor,
 } from '../db.js';
 import { fetchRealtimeSuiPrice } from '../price/sui-price.js';
+import { registerVaultAutoStageTriggerHook } from './auto-stage-bus.js';
 
 // ============================================================================
 // BCS SCHEMAS FOR `iwallet::prototype` EVENTS (matching prototype.move)
@@ -381,8 +382,8 @@ export interface VaultEventListenerDeps {
 }
 
 const MAX_SEEN_KEYS = 2_048;
-const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
-const DEFAULT_DIRECTORY_REFRESH_MS = 5 * 60_000;
+const DEFAULT_SWEEP_INTERVAL_MS = 20_000;
+const DEFAULT_DIRECTORY_REFRESH_MS = 60_000;
 const DEFAULT_FALLBACK_EVENT_POLL_MS = 15_000;
 const STAGE_COOLDOWN_MS = 2_000;
 
@@ -413,6 +414,7 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
   private directoryTimer: ReturnType<typeof setInterval> | null = null;
   private fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
   private unregisterLocalStageHook: (() => void) | null = null;
+  private unregisterAutoStageTriggerHook: (() => void) | null = null;
 
   static createForTest(deps: VaultEventListenerDeps): VaultEventListenerService {
     const svc = new VaultEventListenerService();
@@ -484,6 +486,20 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
     this.unregisterLocalStageHook = registerVaultStagingNotificationHook((payload) =>
       this.handleInProcessStageNotification(payload)
     );
+    this.unregisterAutoStageTriggerHook = registerVaultAutoStageTriggerHook(
+      (identityId, reason, opts) => {
+        if (!this.isKnownVault(identityId)) {
+          this.registerKnownVault({
+            identityId,
+            userAddress: null,
+            agentName: opts?.agentName || null,
+            suinsName: null,
+            authorizedGmail: null,
+          });
+        }
+        this.nudgeVaultStaging(identityId, reason);
+      }
+    );
 
     await this.refreshKnownVaultDirectory().catch(() => {});
     await this.seedInitialEventCursors().catch(() => {});
@@ -530,6 +546,10 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
     if (this.unregisterLocalStageHook) {
       this.unregisterLocalStageHook();
       this.unregisterLocalStageHook = null;
+    }
+    if (this.unregisterAutoStageTriggerHook) {
+      this.unregisterAutoStageTriggerHook();
+      this.unregisterAutoStageTriggerHook = null;
     }
   }
 
@@ -989,7 +1009,7 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
 
   private async runEventSubscriptionLoop(): Promise<void> {
     let backoffMs = 2_000;
-    let loggedStreamFallback = false;
+    let lastStreamResetLogAt = 0;
 
     while (!this.destroyed) {
       const abort = new AbortController();
@@ -1048,7 +1068,6 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
             receivedFirstFrame = true;
             this.eventStreamConnected = true;
             backoffMs = 2_000;
-            loggedStreamFallback = false;
             // Replay any gap between our last cursor and the stream's start watermark
             void this.catchUpEventsFromCursors();
           }
@@ -1075,8 +1094,9 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
       } catch (err) {
         this.eventStreamConnected = false;
         if (this.destroyed || abort.signal.aborted) break;
-        if (!loggedStreamFallback) {
-          loggedStreamFallback = true;
+        const now = Date.now();
+        if (now - lastStreamResetLogAt > 10 * 60_000) {
+          lastStreamResetLogAt = now;
           const msg = err instanceof Error ? err.message : String(err);
           console.error(
             `[VaultWorker] gRPC subscribeEvents stream reset (${msg.slice(0, 120)}); cursor catch-up active.`

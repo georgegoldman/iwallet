@@ -3,6 +3,7 @@ dns.setDefaultResultOrder('ipv4first');
 import 'dotenv/config';
 import { Injectable } from '@nestjs/common';
 import { SuiGrpcClient } from '@mysten/sui/grpc';
+import { createResilientSuiGrpcFetch } from '../utils/sui-grpc-fetch.js';
 import { Transaction } from '@mysten/sui/transactions';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import {
@@ -179,6 +180,7 @@ const activeGasStationNetwork: SuiNetworkId = SUI_NETWORK;
 export const gasStationClient = new SuiGrpcClient({
   baseUrl: getSuiRpcUrl(activeGasStationNetwork),
   network: activeGasStationNetwork,
+  fetch: createResilientSuiGrpcFetch(),
 });
 
 /**

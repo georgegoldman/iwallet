@@ -4,6 +4,7 @@ import {
   type AgentTurnResult,
 } from '../../agent/agent.service.js';
 import {
+  groundCrossChainIntent,
   isPureLiveBalanceFastPathEligible,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
@@ -44,6 +45,7 @@ export type AgentServiceLike = Pick<AgentService, 'runAgentTurn'> &
       | 'readOnChainHistoryFast'
       | 'readDeepBookFast'
       | 'executeDirectSendFast'
+      | 'executeNearIntentsFast'
     >
   >;
 
@@ -76,6 +78,22 @@ function formatBlackboardSliceForPrompt(slice: BlackboardSlice): string {
           summary: out.summary,
         }))
       )}`
+    );
+  }
+  if (slice.transactionFlow && slice.transactionFlow.complexityScore >= 3) {
+    parts.push(
+      `Transaction flow: ${JSON.stringify({
+        complexity: slice.transactionFlow.complexity,
+        score: slice.transactionFlow.complexityScore,
+        boundRails: slice.transactionFlow.boundRails,
+        stages: slice.transactionFlow.stages.map((s) => ({
+          step: s.step,
+          specialist: s.specialist,
+          capability: s.capability,
+          rail: s.rail,
+          purpose: s.purpose,
+        })),
+      })}`
     );
   }
   if (slice.serverAuthorizedExternal) {
@@ -247,8 +265,10 @@ function mapTurnResultToTaskResult(
 ): TaskResult {
   const errorCode = detectPlaybookErrorCode(turnRes);
   const hasPendingZkOnly =
-    Array.isArray(turnRes.pendingZkIntents) &&
-    turnRes.pendingZkIntents.length > 0 &&
+    ((Array.isArray(turnRes.pendingZkIntents) && turnRes.pendingZkIntents.length > 0) ||
+      Boolean(turnRes.pendingStellarZkIntent) ||
+      Boolean(turnRes.pendingSolanaZkIntent) ||
+      Boolean(turnRes.pendingNearIntentsSwap)) &&
     (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
   const hasPendingPasskeyOnly =
     (turnRes.pendingOwnerSend?.mode === 'prepared' ||
@@ -286,6 +306,9 @@ function mapTurnResultToTaskResult(
     pendingOwnerSend: turnRes.pendingOwnerSend ?? null,
     pendingTrustedRecipient: turnRes.pendingTrustedRecipient ?? null,
     pendingSolanaPtbPolicy: turnRes.pendingSolanaPtbPolicy ?? null,
+    pendingStellarZkIntent: turnRes.pendingStellarZkIntent ?? null,
+    pendingSolanaZkIntent: turnRes.pendingSolanaZkIntent ?? null,
+    pendingNearIntentsSwap: turnRes.pendingNearIntentsSwap ?? null,
     pendingDeposit: turnRes.pendingDeposit ?? null,
     policyId: turnRes.policyId || '',
     updatedVoicePersona: turnRes.updatedVoicePersona ?? null,
@@ -627,6 +650,62 @@ export class SpecialistRegistry {
                   signal: ctx.signal,
                   targetUser: pureHist.targetUser,
                 })
+              );
+              return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+            }
+          }
+
+          // Zero-LLM direct NEAR Intents fast path for exact grounded cross-chain sends/swaps/quotes
+          if (
+            (ctx.task.capability === 'near_intents_prepare_swap' ||
+              ctx.task.capability === 'near_intents_quote_swap') &&
+            !ctx.pendingConfirmation &&
+            typeof this.agentService.executeNearIntentsFast === 'function'
+          ) {
+            const inputs = ctx.task.inputs || {};
+            const groundedFromInputs =
+              inputs._groundedCrossChain &&
+              typeof inputs._groundedCrossChain === 'object'
+                ? (inputs._groundedCrossChain as ReturnType<typeof groundCrossChainIntent>)
+                : null;
+            const grounded = groundedFromInputs || groundCrossChainIntent(ctx.task.goal);
+            if (
+              grounded &&
+              grounded.confidence === 'exact' &&
+              grounded.originAsset &&
+              grounded.destinationAsset &&
+              typeof grounded.amount === 'number' &&
+              grounded.amount > 0
+            ) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              let advancedMemory = ctx.slice.sharedMemory;
+              const turnRes = await runWithExecutionContext(execCtx, () =>
+                this.agentService.executeNearIntentsFast!(
+                  execCtx,
+                  ctx.task.goal,
+                  {
+                    ...grounded,
+                    action:
+                      ctx.task.capability === 'near_intents_quote_swap'
+                        ? 'quote_swap'
+                        : 'prepare_swap',
+                  },
+                  {
+                    sharedMemory: ctx.slice.sharedMemory,
+                    onMemoryAdvance: (next) => {
+                      advancedMemory = next;
+                      ctx.onMemoryAdvance?.(next);
+                    },
+                    onProgress: ctx.onProgress,
+                    persistence: 'client-owned',
+                    turnId: ctx.artifactId,
+                    signal: ctx.signal,
+                    cancelWindow: ctx.cancelWindow,
+                  }
+                )
               );
               return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
             }

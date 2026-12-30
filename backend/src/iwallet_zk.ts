@@ -23,8 +23,13 @@ import {
 import { currentUser, requireUser, type AuthUser } from './auth/user-context.js';
 import { withIdentityTxQueue } from './iwallet/identity-tx-queue.js';
 import {
+  registerVaultAutoStageFallbackRunner,
+  triggerAutoStageVaultIncoming,
+} from './vault-worker/auto-stage-bus.js';
+import {
   appendSuiPlatformFeeSplit,
   recordPlatformFeeEvent,
+  resolveAssetNotionalUsd,
   type PlatformFeeReceipt,
 } from './fees/platform-fee.js';
 import {
@@ -221,8 +226,16 @@ export function appendUnstageToVaultAddress(
     coinType: string;
     bagKey: string;
     packageId?: string;
+    force?: boolean;
   }
 ): void {
+  // Keep leftover change safely inside `staged_balances` when automatic incoming staging is active.
+  // Unstaging leftovers onto `AddressOwner(identityId)` causes `VaultEventListenerService` to
+  // immediately restage the user's own leftover change back into `staged_balances` (wasting gas
+  // and emitting false "Vault Deposit Received" notifications). Only unstage when explicitly forced.
+  if (!params.force && String(process.env.IWALLET_UNSTAGE_LEFTOVERS || '').trim().toLowerCase() !== 'true') {
+    return;
+  }
   const packageId = params.packageId || IWALLET_PACKAGE_ID;
   if (isCleanVaultAbi()) {
     tx.moveCall({
@@ -2815,6 +2828,19 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     if (item) tokenHoldings.push(item);
   }
 
+  // Automatically stage any incoming Receiving<Coin<T>> or Address Balances in the background
+  // whenever a vault portfolio read spots un-staged deposits (0 gas when empty).
+  if (
+    vaultObjectId &&
+    (BigInt(suiHolding.receivingRaw || '0') > 0n ||
+      BigInt(usdcHolding.receivingRaw || '0') > 0n ||
+      tokenHoldings.some((t) => BigInt(t.receivingRaw || '0') > 0n))
+  ) {
+    triggerAutoStageVaultIncoming(vaultObjectId, 'portfolio_read', {
+      agentName: agent.name,
+    });
+  }
+
   const agentRecord = agent as StoredIWalletAgent;
 
   // Run trailing metadata DB lookups in parallel instead of sequentially
@@ -3196,6 +3222,17 @@ export async function getLiveVaultBalancesFast(
       balanceFormatted: h.balanceFormatted,
       formattedBalance: h.formattedBalance,
     });
+  }
+
+  // Automatically stage any incoming Receiving<Coin<T>> or Address Balances spotted during
+  // fast live balance reads (chat / voice / studio header) so deposits credit with 0 user effort.
+  if (
+    vaultObjectId &&
+    (BigInt(suiH.receivingRaw || '0') > 0n ||
+      BigInt(usdcH.receivingRaw || '0') > 0n ||
+      tokens.some((t) => BigInt(t.receivingRaw || '0') > 0n))
+  ) {
+    triggerAutoStageVaultIncoming(vaultObjectId, 'fast_balance_read');
   }
 
   return {
@@ -3586,6 +3623,12 @@ export async function stageVaultIncomingAssetsByIdentityId(
     };
   });
 }
+
+registerVaultAutoStageFallbackRunner((identityId, opts) =>
+  stageVaultIncomingAssetsByIdentityId(identityId, {
+    agentName: opts?.agentName ?? null,
+  })
+);
 
 export interface PublicVaultBalanceSnapshot {
   hasIWallet: boolean;
@@ -5473,9 +5516,14 @@ export async function withdrawWithIWalletZkProof(params: {
     if (isGasStationSuiTopUp) {
       appendGasStationSuiFunding(tx, withdrawnCoin);
     } else {
+      const transferNotionalUsd = await resolveAssetNotionalUsd({
+        symbol: resolvedAsset.symbol,
+        amount: Number(amountBase) / divisor,
+      });
       const feeSplit = appendSuiPlatformFeeSplit(tx, {
         coin: withdrawnCoin,
         grossRaw: amountBase,
+        notionalUsd: transferNotionalUsd,
         fallbackTreasuryAddress: agentAddress,
         skipIfRecipientMatches: recipient,
         assetSymbol: resolvedAsset.symbol,
@@ -6964,11 +7012,11 @@ export async function onboardGooglePasskeyUser(params: {
 }) {
   const caller = requireUser();
   if (!caller.gmail) {
-    throw new Error('Google sign-in is required to onboard an account.');
+    throw new Error('Authentication is required to onboard an account.');
   }
   const cleanGmail = caller.gmail.trim().toLowerCase();
   if (params.gmail && String(params.gmail).trim().toLowerCase() !== cleanGmail) {
-    throw new Error('Forbidden: you can only onboard your own authenticated Google account.');
+    throw new Error('Forbidden: you can only onboard your own authenticated account.');
   }
 
   const wantsSeal = params.sealMode === 'agent-seal' || Boolean(params.sealDelegation);

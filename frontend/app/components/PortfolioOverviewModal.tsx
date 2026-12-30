@@ -6,10 +6,11 @@ import { useStudioTheme } from '../providers';
 import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
+import { TokenLogo } from './TokenLogo';
 
 export interface PortfolioAssetRowClient {
   id: string;
-  chain: 'sui' | 'stellar' | 'solana';
+  chain: 'sui' | 'stellar' | 'solana' | 'evm' | 'cardano';
   networkLabel: string;
   symbol: string;
   name: string;
@@ -28,9 +29,14 @@ export interface PortfolioOverviewModalProps {
   suiTotalUsd: number;
   stellarTotalUsd?: number;
   solanaTotalUsd: number;
+  evmTotalUsd?: number;
+  cardanoTotalUsd?: number;
   suiNetworkLabel: string;
   stellarNetworkLabel?: string;
   solanaClusterLabel: string;
+  solanaBound?: boolean;
+  evmBound?: boolean;
+  cardanoBound?: boolean;
   stellarComingSoon?: boolean;
   solanaComingSoon?: boolean;
   stellarTestingAssets?: PortfolioAssetRowClient[];
@@ -52,6 +58,11 @@ const COINGECKO_PRICE_IDS: Record<string, string> = {
   SUI: 'sui',
   XLM: 'stellar',
   SOL: 'solana',
+  ADA: 'cardano',
+  BNB: 'binancecoin',
+  ETH: 'ethereum',
+  POL: 'polygon-ecosystem-token',
+  ARB: 'arbitrum',
   USDC: 'usd-coin',
   DBUSDC: 'usd-coin',
   USDT: 'tether',
@@ -136,9 +147,14 @@ export default function PortfolioOverviewModal({
   suiTotalUsd,
   stellarTotalUsd = 0,
   solanaTotalUsd,
+  evmTotalUsd = 0,
+  cardanoTotalUsd = 0,
   suiNetworkLabel,
   stellarNetworkLabel = 'Mainnet',
   solanaClusterLabel,
+  solanaBound = false,
+  evmBound = false,
+  cardanoBound = false,
   stellarComingSoon = false,
   solanaComingSoon = false,
   stellarTestingAssets = [],
@@ -157,7 +173,7 @@ export default function PortfolioOverviewModal({
 }: PortfolioOverviewModalProps) {
   const { theme } = useStudioTheme();
   const isDark = theme.isDark;
-  const [chainFilter, setChainFilter] = useState<'all' | 'sui' | 'stellar' | 'solana'>('all');
+  const [chainFilter, setChainFilter] = useState<'all' | 'sui' | 'stellar' | 'solana' | 'evm' | 'cardano'>('all');
   const [showTestingPreview, setShowTestingPreview] = useState<Record<'stellar' | 'solana', boolean>>({
     stellar: false,
     solana: false,
@@ -224,15 +240,15 @@ export default function PortfolioOverviewModal({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const cardBg = isDark ? 'rgba(18, 19, 25, 0.74)' : 'rgba(255, 255, 255, 0.72)';
-  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.74)';
-  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.44)';
-  const rowBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.52)';
-  const rowBorder = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
-  const textPrimary = isDark ? '#f4f4f5' : '#0f1117';
-  const textSecondary = isDark ? '#a1a1aa' : '#52525b';
-  const activeChipBorder = isDark ? 'rgba(251, 52, 1, 0.48)' : 'rgba(251, 52, 1, 0.42)';
-  const activeChipBg = isDark ? 'rgba(251, 52, 1, 0.14)' : 'rgba(255, 239, 233, 0.72)';
+  const cardBg = 'var(--hig-surface)';
+  const cardBorder = 'var(--hig-separator)';
+  const subtleBg = 'var(--hig-fill-secondary)';
+  const rowBg = 'var(--hig-surface-secondary)';
+  const rowBorder = 'var(--hig-separator)';
+  const textPrimary = 'var(--hig-label)';
+  const textSecondary = 'var(--hig-label-secondary)';
+  const activeChipBorder = 'var(--hig-tint-border)';
+  const activeChipBg = 'var(--hig-tint-soft)';
 
   const handleRefreshClick = () => {
     if (!onRefresh) return;
@@ -282,9 +298,9 @@ export default function PortfolioOverviewModal({
         style={{
           position: 'absolute',
           inset: 0,
-          background: isDark ? 'rgba(6, 7, 10, 0.50)' : 'rgba(15, 23, 42, 0.22)',
-          backdropFilter: 'blur(12px) saturate(140%)',
-          WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+          background: isDark ? 'rgba(0, 0, 0, 0.56)' : 'rgba(0, 0, 0, 0.24)',
+          backdropFilter: 'blur(16px) saturate(150%)',
+          WebkitBackdropFilter: 'blur(16px) saturate(150%)',
         }}
       />
       <div
@@ -296,17 +312,15 @@ export default function PortfolioOverviewModal({
           height: isMobile ? 'min(84dvh, 580px)' : 'min(80dvh, 580px)',
           display: 'flex',
           flexDirection: 'column',
-          borderRadius: 24,
+          borderRadius: 'var(--hig-radius-xl, 24px)',
           background: cardBg,
-          backdropFilter: 'blur(34px) saturate(190%)',
-          WebkitBackdropFilter: 'blur(34px) saturate(190%)',
           border: `1px solid ${cardBorder}`,
-          boxShadow: isDark
-            ? '0 28px 80px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-            : '0 28px 80px rgba(15, 23, 42, 0.16), 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75)',
+          boxShadow: 'var(--hig-shadow-sheet)',
           overflow: 'hidden',
           color: textPrimary,
-          animation: 'iwGlassModalIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both',
+          fontFamily: 'var(--iw-font-sans)',
+          fontVariantNumeric: 'tabular-nums',
+          animation: 'iwGlassModalIn 210ms var(--hig-ease) both',
         }}
       >
         {/* Header (locked height) */}
@@ -335,8 +349,8 @@ export default function PortfolioOverviewModal({
                   width: 34,
                   height: 34,
                   borderRadius: '50%',
-                  background: isDark ? 'rgba(244, 152, 128, 0.24)' : '#ffd9cc',
-                  color: isDark ? '#ffe0d6' : '#6e1e08',
+                  background: 'var(--hig-fill-secondary)',
+                  color: 'var(--hig-label)',
                   fontSize: 13,
                   fontWeight: 700,
                   display: 'inline-flex',
@@ -411,11 +425,11 @@ export default function PortfolioOverviewModal({
               onClick={onClose}
               aria-label="Close portfolio"
               style={{
-                width: 30,
-                height: 30,
-                borderRadius: 9,
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
                 border: 'none',
-                background: 'transparent',
+                background: 'var(--hig-fill-secondary)',
                 color: textSecondary,
                 cursor: 'pointer',
                 fontSize: 19,
@@ -533,11 +547,11 @@ export default function PortfolioOverviewModal({
             </div>
           </div>
 
-          {/* Interactive per-chain summary chips (Sui, Stellar, Solana — chains not yet on Mainnet show Coming Soon) */}
+          {/* Interactive per-chain summary chips (All Mainnet rails: Sui, Stellar, Solana, EVM, Cardano) */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))',
+              gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))',
               gap: 8,
             }}
           >
@@ -592,7 +606,6 @@ export default function PortfolioOverviewModal({
                 gap: 6,
                 cursor: 'pointer',
                 textAlign: 'left',
-                opacity: stellarComingSoon ? 0.85 : 1,
                 transition: 'background 150ms ease, border-color 150ms ease',
               }}
             >
@@ -600,39 +613,20 @@ export default function PortfolioOverviewModal({
                 <StellarLogo size={14} variant="brand" />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>Stellar</div>
-                  <div style={{ fontSize: 10, color: textSecondary }}>
-                    {stellarComingSoon ? 'Mainnet' : stellarNetworkLabel}
-                  </div>
+                  <div style={{ fontSize: 10, color: textSecondary }}>{stellarNetworkLabel}</div>
                 </div>
               </div>
-              {stellarComingSoon ? (
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: 650,
-                    padding: '2px 6px',
-                    borderRadius: 999,
-                    background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)',
-                    color: textSecondary,
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  Coming Soon
-                </span>
-              ) : (
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    fontVariantNumeric: 'tabular-nums',
-                    color: textPrimary,
-                    flexShrink: 0,
-                  }}
-                >
-                  {formatUsdBalance(stellarTotalUsd)}
-                </span>
-              )}
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: textPrimary,
+                  flexShrink: 0,
+                }}
+              >
+                {formatUsdBalance(stellarTotalUsd)}
+              </span>
             </button>
 
             <button
@@ -649,7 +643,6 @@ export default function PortfolioOverviewModal({
                 gap: 6,
                 cursor: 'pointer',
                 textAlign: 'left',
-                opacity: solanaComingSoon ? 0.85 : 1,
                 transition: 'background 150ms ease, border-color 150ms ease',
               }}
             >
@@ -658,38 +651,95 @@ export default function PortfolioOverviewModal({
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>Solana</div>
                   <div style={{ fontSize: 10, color: textSecondary }}>
-                    {solanaComingSoon ? 'Mainnet' : solanaClusterLabel}
+                    {solanaBound ? solanaClusterLabel : 'Mainnet · $0'}
                   </div>
                 </div>
               </div>
-              {solanaComingSoon ? (
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: 650,
-                    padding: '2px 6px',
-                    borderRadius: 999,
-                    background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)',
-                    color: textSecondary,
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  Coming Soon
-                </span>
-              ) : (
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    fontVariantNumeric: 'tabular-nums',
-                    color: textPrimary,
-                    flexShrink: 0,
-                  }}
-                >
-                  {formatUsdBalance(solanaTotalUsd)}
-                </span>
-              )}
+              <span
+                style={{
+                  fontSize: solanaBound ? 12 : 10.5,
+                  fontWeight: solanaBound ? 700 : 600,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: solanaBound ? textPrimary : textSecondary,
+                  flexShrink: 0,
+                }}
+              >
+                {solanaBound ? formatUsdBalance(solanaTotalUsd) : 'Not set up'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setChainFilter((prev) => (prev === 'evm' ? 'all' : 'evm'))}
+              style={{
+                padding: '9px 11px',
+                borderRadius: 12,
+                background: chainFilter === 'evm' ? activeChipBg : subtleBg,
+                border: `1px solid ${chainFilter === 'evm' ? activeChipBorder : 'transparent'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                cursor: 'pointer',
+                textAlign: 'left',
+                transition: 'background 150ms ease, border-color 150ms ease',
+              }}
+            >
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <TokenLogo token="BNB" size={14} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>BNB · EVM</div>
+                  <div style={{ fontSize: 10, color: textSecondary }}>4 Mainnets</div>
+                </div>
+              </div>
+              <span
+                style={{
+                  fontSize: evmBound ? 12 : 10.5,
+                  fontWeight: evmBound ? 700 : 600,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: evmBound ? textPrimary : textSecondary,
+                  flexShrink: 0,
+                }}
+              >
+                {evmBound ? formatUsdBalance(evmTotalUsd) : 'Not set up'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setChainFilter((prev) => (prev === 'cardano' ? 'all' : 'cardano'))}
+              style={{
+                padding: '9px 11px',
+                borderRadius: 12,
+                background: chainFilter === 'cardano' ? activeChipBg : subtleBg,
+                border: `1px solid ${chainFilter === 'cardano' ? activeChipBorder : 'transparent'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                cursor: 'pointer',
+                textAlign: 'left',
+                transition: 'background 150ms ease, border-color 150ms ease',
+              }}
+            >
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <TokenLogo token="CARDANO" size={14} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>Cardano</div>
+                  <div style={{ fontSize: 10, color: textSecondary }}>Mainnet · $0</div>
+                </div>
+              </div>
+              <span
+                style={{
+                  fontSize: cardanoBound ? 12 : 10.5,
+                  fontWeight: cardanoBound ? 700 : 600,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: cardanoBound ? textPrimary : textSecondary,
+                  flexShrink: 0,
+                }}
+              >
+                {cardanoBound ? formatUsdBalance(cardanoTotalUsd) : 'Not set up'}
+              </span>
             </button>
           </div>
 
@@ -709,10 +759,12 @@ export default function PortfolioOverviewModal({
           >
             {(
               [
-                ['all', `All Assets (${assets.length})`],
+                ['all', `All (${assets.length})`],
                 ['sui', 'Sui'],
-                ['stellar', stellarComingSoon ? 'Stellar · Soon' : 'Stellar'],
-                ['solana', solanaComingSoon ? 'Solana · Soon' : 'Solana'],
+                ['stellar', 'Stellar'],
+                ['solana', 'Solana'],
+                ['evm', 'EVM'],
+                ['cardano', 'Cardano'],
               ] as const
             ).map(([id, label]) => {
               const active = chainFilter === id;
@@ -727,7 +779,7 @@ export default function PortfolioOverviewModal({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 5,
-                    padding: '5px 10px',
+                    padding: '5px 9px',
                     borderRadius: 7.5,
                     border: 'none',
                     outline: 'none',
@@ -751,6 +803,8 @@ export default function PortfolioOverviewModal({
                   {id === 'sui' && <SuiLogo size={11} variant="brand" />}
                   {id === 'stellar' && <StellarLogo size={11} variant="brand" />}
                   {id === 'solana' && <SolanaLogo width={11} variant="gradient" />}
+                  {id === 'evm' && <TokenLogo token="BNB" size={11} />}
+                  {id === 'cardano' && <TokenLogo token="CARDANO" size={11} />}
                   <span>{label}</span>
                 </button>
               );
@@ -850,15 +904,62 @@ export default function PortfolioOverviewModal({
             !activeComingSoonChain && (
               <div
                 style={{
-                  padding: '28px 14px',
+                  padding: '24px 16px',
                   textAlign: 'center',
                   fontSize: 12.5,
                   color: textSecondary,
                   borderRadius: 14,
                   border: `1px dashed ${rowBorder}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 10,
                 }}
               >
-                No assets detected on this rail yet. Click <strong>+ Deposit</strong> to fund your vault.
+                {((chainFilter === 'solana' && !solanaBound) ||
+                  (chainFilter === 'evm' && !evmBound) ||
+                  (chainFilter === 'cardano' && !cardanoBound)) ? (
+                  <>
+                    <div>
+                      Bind a{' '}
+                      <strong style={{ color: textPrimary }}>
+                        {chainFilter === 'solana'
+                          ? 'Solana'
+                          : chainFilter === 'evm'
+                            ? 'BNB · EVM'
+                            : 'Cardano'}{' '}
+                        Mainnet
+                      </strong>{' '}
+                      address at $0 deployment cost to track live balances here.
+                    </div>
+                    {onOpenVaultSettings && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenVaultSettings();
+                        }}
+                        style={{
+                          minHeight: 36,
+                          padding: '0 14px',
+                          borderRadius: 'var(--hig-radius-pill, 9999px)',
+                          border: 'none',
+                          background: 'var(--hig-tint)',
+                          color: '#ffffff',
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Set up in Balances &amp; Limits
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div>
+                    No assets detected on this rail yet. Click <strong>+ Deposit</strong> to fund your wallet.
+                  </div>
+                )}
               </div>
             )
           ) : (
@@ -894,6 +995,10 @@ export default function PortfolioOverviewModal({
                       <SuiLogo size={15} variant="brand" />
                     ) : asset.chain === 'stellar' ? (
                       <StellarLogo size={14} variant="light" />
+                    ) : asset.chain === 'evm' ? (
+                      <TokenLogo token="BNB" size={15} />
+                    ) : asset.chain === 'cardano' ? (
+                      <TokenLogo token="CARDANO" size={15} />
                     ) : (
                       <SolanaLogo width={14} variant="gradient" />
                     )}

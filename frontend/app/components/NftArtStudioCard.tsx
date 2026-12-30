@@ -880,24 +880,24 @@ export default function NftArtStudioCard({
               display: 'flex',
               flexDirection: 'column',
               gap: 12,
-              color: '#f5f5f5',
+              color: 'var(--hig-label)',
             }
           : {
               position: 'relative',
               width: '100%',
               borderRadius: variant === 'inline' ? 18 : 14,
-              background: 'rgba(14, 14, 14, 0.96)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
+              background: 'var(--hig-surface)',
+              border: '1px solid var(--hig-separator)',
               boxShadow:
                 variant === 'inline'
-                  ? '0 18px 48px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-                  : '0 8px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+                  ? '0 18px 48px var(--hig-surface-secondary), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+                  : '0 8px 24px var(--hig-surface-secondary), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
               padding: isMobile ? 12 : 14,
               display: 'flex',
               flexDirection: 'column',
               gap: 12,
               overflow: 'hidden',
-              color: '#f8fafc',
+              color: 'var(--hig-label)',
             }
       }
     >
@@ -913,7 +913,7 @@ export default function NftArtStudioCard({
             height: 210,
             borderRadius: '50%',
             background:
-              'radial-gradient(circle, rgba(251, 52, 1, 0.22) 0%, rgba(179, 35, 0, 0.12) 45%, transparent 72%)',
+              'radial-gradient(circle, var(--hig-tint-soft) 0%, rgba(179, 35, 0, 0.12) 45%, transparent 72%)',
             pointerEvents: 'none',
           }}
         />
@@ -953,7 +953,7 @@ export default function NftArtStudioCard({
                 }}
                 style={{
                   background: 'transparent',
-                  border: '1px solid rgba(255, 255, 255, 0.12)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 6,
                   padding: '4px 10px',
                   color: '#d4d4d4',
@@ -975,7 +975,7 @@ export default function NftArtStudioCard({
                 }}
                 style={{
                   background: 'transparent',
-                  border: '1px solid rgba(255, 255, 255, 0.12)',
+                  border: '1px solid var(--hig-separator)',
                   borderRadius: 6,
                   padding: '4px 10px',
                   color: '#a3a3a3',
@@ -1031,7 +1031,7 @@ export default function NftArtStudioCard({
                         background: '#111111',
                         border: isSelected
                           ? '2px solid #fb3401'
-                          : '1px solid rgba(255, 255, 255, 0.06)',
+                          : '1px solid var(--hig-separator)',
                         cursor: isSlotsFull ? 'not-allowed' : 'pointer',
                         opacity: isSlotsFull ? 0.38 : 1,
                         transition: 'border-color 0.14s ease, opacity 0.14s ease',
@@ -1179,7 +1179,7 @@ export default function NftArtStudioCard({
                     background: '#111111',
                     border: thumb.picked
                       ? '1.5px solid #fb3401'
-                      : '1px solid rgba(255, 255, 255, 0.12)',
+                      : '1px solid var(--hig-separator)',
                     marginLeft: idx === 0 ? 0 : -8,
                     position: 'relative',
                     zIndex: 3 - idx,
@@ -1200,7 +1200,7 @@ export default function NftArtStudioCard({
                 style={{
                   fontSize: 13,
                   fontWeight: 500,
-                  color: '#f5f5f5',
+                  color: 'var(--hig-label)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -1232,9 +1232,9 @@ export default function NftArtStudioCard({
               fontSize: 12,
               fontWeight: 500,
               cursor: 'pointer',
-              background: 'rgba(255, 255, 255, 0.08)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              color: '#f5f5f5',
+              background: 'var(--hig-fill-tertiary)',
+              border: '1px solid var(--hig-separator)',
+              color: 'var(--hig-label)',
               flexShrink: 0,
             }}
           >
@@ -1273,13 +1273,13 @@ export default function NftArtStudioCard({
                     maxWidth: 820,
                     maxHeight: isMobile ? '92vh' : '86vh',
                     background: '#0a0a0a',
-                    border: '1px solid rgba(255, 255, 255, 0.09)',
+                    border: '1px solid var(--hig-separator)',
                     borderRadius: 14,
                     boxShadow: '0 24px 72px rgba(0, 0, 0, 0.72)',
                     display: 'flex',
                     flexDirection: 'column',
                     overflow: 'hidden',
-                    color: '#f5f5f5',
+                    color: 'var(--hig-label)',
                   }}
                 >
                   <div
@@ -1289,11 +1289,11 @@ export default function NftArtStudioCard({
                       justifyContent: 'space-between',
                       gap: 12,
                       padding: isMobile ? '14px 16px' : '16px 20px',
-                      borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+                      borderBottom: '1px solid var(--hig-separator)',
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                      <span style={{ fontSize: 14.5, fontWeight: 500, color: '#f5f5f5' }}>
+                      <span style={{ fontSize: 14.5, fontWeight: 500, color: 'var(--hig-label)' }}>
                         {lockedCollectionLabel}
                       </span>
                       <span style={{ fontSize: 12, color: '#737373' }}>
@@ -1368,7 +1368,7 @@ export default function NftArtStudioCard({
                           }}
                           style={{
                             background: 'transparent',
-                            border: '1px solid rgba(255, 255, 255, 0.12)',
+                            border: '1px solid var(--hig-separator)',
                             borderRadius: 6,
                             padding: '4px 10px',
                             color: '#d4d4d4',
@@ -1390,7 +1390,7 @@ export default function NftArtStudioCard({
                           }}
                           style={{
                             background: 'transparent',
-                            border: '1px solid rgba(255, 255, 255, 0.12)',
+                            border: '1px solid var(--hig-separator)',
                             borderRadius: 6,
                             padding: '4px 10px',
                             color: '#a3a3a3',
@@ -1436,7 +1436,7 @@ export default function NftArtStudioCard({
                               background: '#111111',
                               border: isSelected
                                 ? '2px solid #fb3401'
-                                : '1px solid rgba(255, 255, 255, 0.06)',
+                                : '1px solid var(--hig-separator)',
                               cursor: isSlotsFull ? 'not-allowed' : 'pointer',
                               opacity: isSlotsFull ? 0.38 : 1,
                               display: 'block',
@@ -1521,7 +1521,7 @@ export default function NftArtStudioCard({
                       justifyContent: 'flex-end',
                       gap: 8,
                       padding: isMobile ? '12px 16px' : '13px 20px',
-                      borderTop: '1px solid rgba(255, 255, 255, 0.07)',
+                      borderTop: '1px solid var(--hig-separator)',
                       background: '#0a0a0a',
                     }}
                   >
@@ -1579,7 +1579,7 @@ export default function NftArtStudioCard({
                 fontFamily: 'monospace',
                 letterSpacing: '0.12em',
                 fontWeight: 700,
-                color: '#ff8d69',
+                color: 'var(--hig-tint)',
                 textTransform: 'uppercase',
               }}
             >
@@ -1591,9 +1591,9 @@ export default function NftArtStudioCard({
                 fontWeight: 700,
                 padding: '2px 7px',
                 borderRadius: 999,
-                background: 'rgba(251, 52, 1, 0.16)',
-                border: '1px solid rgba(251, 52, 1, 0.42)',
-                color: '#ffddd1',
+                background: 'var(--hig-tint-soft)',
+                border: '1px solid var(--hig-tint-border)',
+                color: 'var(--hig-tint)',
               }}
             >
               {templateDisplayBadge(effectiveTemplate)}
@@ -1609,8 +1609,8 @@ export default function NftArtStudioCard({
         <div
           style={{
             display: 'inline-flex',
-            background: 'rgba(255, 255, 255, 0.04)',
-            border: '1px solid rgba(255, 255, 255, 0.12)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 10,
             padding: 3,
             gap: 3,
@@ -1625,7 +1625,7 @@ export default function NftArtStudioCard({
               fontSize: 10.5,
               fontWeight: 700,
               cursor: 'pointer',
-              border: mode === 'dicebear' ? '1px solid rgba(251, 52, 1, 0.6)' : '1px solid transparent',
+              border: mode === 'dicebear' ? '1px solid var(--hig-tint-border)' : '1px solid transparent',
               background:
                 mode === 'dicebear'
                   ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.32), rgba(179, 35, 0, 0.26))'
@@ -1645,7 +1645,7 @@ export default function NftArtStudioCard({
               fontSize: 10.5,
               fontWeight: 700,
               cursor: 'pointer',
-              border: mode === 'upload' ? '1px solid rgba(251, 52, 1, 0.6)' : '1px solid transparent',
+              border: mode === 'upload' ? '1px solid var(--hig-tint-border)' : '1px solid transparent',
               background:
                 mode === 'upload'
                   ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.32), rgba(179, 35, 0, 0.26))'
@@ -1680,9 +1680,9 @@ export default function NftArtStudioCard({
                 type="button"
                 onClick={handleAutoCurate}
                 style={{
-                  background: 'rgba(251, 52, 1, 0.14)',
-                  border: '1px solid rgba(251, 52, 1, 0.42)',
-                  color: '#ffddd1',
+                  background: 'var(--hig-tint-soft)',
+                  border: '1px solid var(--hig-tint-border)',
+                  color: 'var(--hig-tint)',
                   borderRadius: 999,
                   padding: '3px 9px',
                   fontSize: 10,
@@ -1726,8 +1726,8 @@ export default function NftArtStudioCard({
                       : 'rgba(255,255,255,0.04)',
                   border:
                     !styleSearch && activeCategory === 'recommended'
-                      ? '1px solid rgba(251, 52, 1, 0.62)'
-                      : '1px solid rgba(255,255,255,0.1)',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
                   color: !styleSearch && activeCategory === 'recommended' ? '#fff1ec' : '#cbd5e1',
                   flexShrink: 0,
                 }}
@@ -1738,7 +1738,7 @@ export default function NftArtStudioCard({
                   style={{
                     fontSize: 9.5,
                     opacity: 0.78,
-                    background: 'rgba(0,0,0,0.32)',
+                    background: 'var(--hig-surface-secondary)',
                     padding: '1px 5px',
                     borderRadius: 999,
                   }}
@@ -1770,8 +1770,8 @@ export default function NftArtStudioCard({
                       : 'rgba(255,255,255,0.04)',
                   border:
                     !styleSearch && activeCategory === 'animated'
-                      ? '1px solid rgba(251, 52, 1, 0.65)'
-                      : '1px solid rgba(255,255,255,0.1)',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
                   color: !styleSearch && activeCategory === 'animated' ? '#fff1ec' : '#cbd5e1',
                   flexShrink: 0,
                 }}
@@ -1782,7 +1782,7 @@ export default function NftArtStudioCard({
                   style={{
                     fontSize: 9.5,
                     opacity: 0.78,
-                    background: 'rgba(0,0,0,0.32)',
+                    background: 'var(--hig-surface-secondary)',
                     padding: '1px 5px',
                     borderRadius: 999,
                   }}
@@ -1814,8 +1814,8 @@ export default function NftArtStudioCard({
                       : 'rgba(255,255,255,0.04)',
                   border:
                     !styleSearch && activeCategory === 'expressive'
-                      ? '1px solid rgba(251, 52, 1, 0.65)'
-                      : '1px solid rgba(255,255,255,0.1)',
+                      ? '1px solid var(--hig-tint-border)'
+                      : '1px solid var(--hig-separator)',
                   color: !styleSearch && activeCategory === 'expressive' ? '#fff1ec' : '#cbd5e1',
                   flexShrink: 0,
                 }}
@@ -1826,7 +1826,7 @@ export default function NftArtStudioCard({
                   style={{
                     fontSize: 9.5,
                     opacity: 0.78,
-                    background: 'rgba(0,0,0,0.32)',
+                    background: 'var(--hig-surface-secondary)',
                     padding: '1px 5px',
                     borderRadius: 999,
                   }}
@@ -1864,10 +1864,10 @@ export default function NftArtStudioCard({
                       cursor: 'pointer',
                       fontSize: 11,
                       fontWeight: 700,
-                      background: isActive ? 'rgba(251, 52, 1, 0.22)' : 'rgba(255,255,255,0.035)',
+                      background: isActive ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.035)',
                       border: isActive
-                        ? '1px solid rgba(251, 52, 1, 0.62)'
-                        : '1px solid rgba(255,255,255,0.1)',
+                        ? '1px solid var(--hig-tint-border)'
+                        : '1px solid var(--hig-separator)',
                       color: isActive ? '#ffffff' : 'rgba(226,232,240,0.78)',
                       boxShadow: isActive ? '0 0 14px rgba(251, 52, 1, 0.28)' : 'none',
                       flexShrink: 0,
@@ -1891,7 +1891,7 @@ export default function NftArtStudioCard({
                       style={{
                         fontSize: 9.5,
                         opacity: 0.72,
-                        background: 'rgba(0,0,0,0.32)',
+                        background: 'var(--hig-surface-secondary)',
                         padding: '1px 5px',
                         borderRadius: 999,
                       }}
@@ -1906,7 +1906,7 @@ export default function NftArtStudioCard({
             {activeCategoryMeta && !styleSearch && (
               <div style={{ fontSize: 10.5, color: 'rgba(148,163,184,0.88)' }}>
                 {activeCategoryMeta.icon}{' '}
-                <strong style={{ color: '#e2e8f0' }}>{activeCategoryMeta.name}:</strong>{' '}
+                <strong style={{ color: 'var(--hig-label)' }}>{activeCategoryMeta.name}:</strong>{' '}
                 {activeCategoryMeta.tagline}
               </div>
             )}
@@ -1964,9 +1964,9 @@ export default function NftArtStudioCard({
                   style={{
                     width: '100%',
                     background: 'rgba(5, 8, 16, 0.72)',
-                    border: '1px solid rgba(255,255,255,0.14)',
+                    border: '1px solid var(--hig-separator)',
                     borderRadius: 8,
-                    color: '#f8fafc',
+                    color: 'var(--hig-label)',
                     fontSize: 10.5,
                     padding: '4px 24px 4px 8px',
                     outline: 'none',
@@ -2069,15 +2069,15 @@ export default function NftArtStudioCard({
                         borderRadius: 15,
                         cursor: 'pointer',
                         background: isSelected
-                          ? 'linear-gradient(155deg, rgba(251, 52, 1, 0.24), rgba(122, 24, 0, 0.22))'
+                          ? 'linear-gradient(155deg, var(--hig-tint-soft), rgba(122, 24, 0, 0.22))'
                           : isHover
                             ? 'rgba(255,255,255,0.065)'
                             : 'rgba(255,255,255,0.028)',
                         border: isSelected
                           ? '1.5px solid rgba(251, 52, 1, 0.85)'
                           : isHover
-                            ? '1px solid rgba(251, 52, 1, 0.48)'
-                            : '1px solid rgba(255,255,255,0.1)',
+                            ? '1px solid var(--hig-tint-border)'
+                            : '1px solid var(--hig-separator)',
                         boxShadow: isSelected ? '0 0 24px rgba(251, 52, 1, 0.32)' : 'none',
                         transform: isHover ? 'translateY(-2px)' : 'none',
                         transition: 'all 0.18s ease',
@@ -2092,7 +2092,7 @@ export default function NftArtStudioCard({
                           borderRadius: 11,
                           overflow: 'hidden',
                           background: 'rgba(9, 13, 24, 0.72)',
-                          border: '1px solid rgba(255,255,255,0.08)',
+                          border: '1px solid var(--hig-separator)',
                         }}
                       >
                         <img
@@ -2117,8 +2117,8 @@ export default function NftArtStudioCard({
                               padding: '2px 6px',
                               borderRadius: 999,
                               background: 'rgba(33, 6, 0, 0.9)',
-                              border: '1px solid rgba(251, 52, 1, 0.62)',
-                              color: '#ff8d69',
+                              border: '1px solid var(--hig-tint-border)',
+                              color: 'var(--hig-tint)',
                               backdropFilter: 'blur(6px)',
                             }}
                           >
@@ -2136,7 +2136,7 @@ export default function NftArtStudioCard({
                               borderRadius: 999,
                               background: 'rgba(61, 12, 0, 0.88)',
                               border: '1px solid rgba(255, 141, 105, 0.56)',
-                              color: '#ffddd1',
+                              color: 'var(--hig-tint)',
                               backdropFilter: 'blur(6px)',
                             }}
                           >
@@ -2155,7 +2155,7 @@ export default function NftArtStudioCard({
                               borderRadius: 999,
                               background: 'rgba(33, 6, 0, 0.88)',
                               border: '1px solid rgba(255, 92, 43, 0.6)',
-                              color: '#ffb9a1',
+                              color: 'var(--hig-tint)',
                               backdropFilter: 'blur(6px)',
                             }}
                           >
@@ -2172,13 +2172,13 @@ export default function NftArtStudioCard({
                               height: 22,
                               borderRadius: '50%',
                               background: 'linear-gradient(135deg, #fb3401, #dc2c00)',
-                              color: '#fff',
+                              color: 'var(--hig-label)',
                               fontSize: 11,
                               fontWeight: 900,
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
-                              boxShadow: '0 2px 10px rgba(0,0,0,0.48)',
+                              boxShadow: '0 2px 10px var(--hig-surface-secondary)',
                             }}
                           >
                             ✓
@@ -2241,7 +2241,7 @@ export default function NftArtStudioCard({
                               : 'rgba(255,255,255,0.08)',
                             border: isSelected
                               ? '1px solid #d42b00'
-                              : '1px solid rgba(255,255,255,0.18)',
+                              : '1px solid var(--hig-separator)',
                             color: '#ffffff',
                             whiteSpace: 'nowrap',
                           }}
@@ -2271,7 +2271,7 @@ export default function NftArtStudioCard({
           <div
             style={{
               background: 'rgba(5, 8, 16, 0.56)',
-              border: '1px solid rgba(255, 255, 255, 0.09)',
+              border: '1px solid var(--hig-separator)',
               borderRadius: 11,
               padding: '8px 10px',
               display: 'flex',
@@ -2314,9 +2314,9 @@ export default function NftArtStudioCard({
                     fontWeight: 800,
                     padding: '2px 8px',
                     borderRadius: 999,
-                    background: 'rgba(16,185,129,0.18)',
-                    border: '1px solid rgba(52,211,153,0.48)',
-                    color: '#6ee7b7',
+                    background: 'var(--hig-green-soft)',
+                    border: '1px solid var(--hig-green-border)',
+                    color: 'var(--hig-green)',
                   }}
                 >
                   <span>
@@ -2330,7 +2330,7 @@ export default function NftArtStudioCard({
                     style={{
                       background: 'transparent',
                       border: 'none',
-                      color: '#fca5a5',
+                      color: 'var(--hig-red)',
                       cursor: 'pointer',
                       fontSize: 10,
                       padding: 0,
@@ -2359,7 +2359,7 @@ export default function NftArtStudioCard({
                         background: pal.swatchCss,
                         border: active
                           ? '2px solid #fff1ec'
-                          : '1px solid rgba(255,255,255,0.22)',
+                          : '1px solid var(--hig-separator)',
                         boxShadow: active ? '0 0 8px rgba(251, 52, 1, 0.78)' : 'none',
                         cursor: 'pointer',
                         padding: 0,
@@ -2436,7 +2436,7 @@ export default function NftArtStudioCard({
                 ? '1.5px dashed rgba(251, 52, 1, 0.9)'
                 : '1.5px dashed rgba(251, 52, 1, 0.42)',
               background: dragActive
-                ? 'rgba(251, 52, 1, 0.14)'
+                ? 'var(--hig-tint-soft)'
                 : 'rgba(255, 255, 255, 0.025)',
               padding: '18px 14px',
               textAlign: 'center',
@@ -2449,7 +2449,7 @@ export default function NftArtStudioCard({
             }}
           >
             <div style={{ fontSize: 22 }}>{uploading ? '⏳' : '🖼️'}</div>
-            <div style={{ fontSize: 12, fontWeight: 800, color: '#f8fafc' }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--hig-label)' }}>
               {uploading
                 ? uploadProgressText || 'Hosting your NFT collection artwork…'
                 : 'Drop a Single NFT Image or Full Collection Batch'}
@@ -2464,9 +2464,9 @@ export default function NftArtStudioCard({
                 fontWeight: 700,
                 padding: '4px 12px',
                 borderRadius: 999,
-                background: 'rgba(251, 52, 1, 0.18)',
-                border: '1px solid rgba(251, 52, 1, 0.48)',
-                color: '#ffddd1',
+                background: 'var(--hig-tint-soft)',
+                border: '1px solid var(--hig-tint-border)',
+                color: 'var(--hig-tint)',
               }}
             >
               {uploadedAssets.length > 0 ? '+ Add More Images' : 'Browse Images / Collection'}
@@ -2490,9 +2490,9 @@ export default function NftArtStudioCard({
                 flex: 1,
                 minWidth: 200,
                 background: 'rgba(10, 10, 10, 0.92)',
-                border: '1px solid rgba(255, 255, 255, 0.14)',
+                border: '1px solid var(--hig-separator)',
                 borderRadius: 8,
-                color: '#f5f5f5',
+                color: 'var(--hig-label)',
                 fontSize: 11,
                 padding: '7px 10px',
                 outline: 'none',
@@ -2506,7 +2506,7 @@ export default function NftArtStudioCard({
                 background: imageUrlInput.trim() ? '#d42b00' : 'rgba(255, 255, 255, 0.05)',
                 border: imageUrlInput.trim()
                   ? '1px solid #d42b00'
-                  : '1px solid rgba(255, 255, 255, 0.12)',
+                  : '1px solid var(--hig-separator)',
                 color: imageUrlInput.trim() ? '#ffffff' : 'rgba(255, 255, 255, 0.4)',
                 borderRadius: 8,
                 padding: '7px 11px',
@@ -2524,7 +2524,7 @@ export default function NftArtStudioCard({
             <div
               style={{
                 fontSize: 11,
-                color: '#fca5a5',
+                color: 'var(--hig-red)',
                 background: 'rgba(239, 68, 68, 0.12)',
                 border: '1px solid rgba(239, 68, 68, 0.35)',
                 borderRadius: 8,
@@ -2543,13 +2543,13 @@ export default function NftArtStudioCard({
                   justifyContent: 'space-between',
                   alignItems: 'center',
                   fontSize: 10.5,
-                  color: '#cbd5e1',
+                  color: 'var(--hig-label-secondary)',
                 }}
               >
                 <span>
-                  <strong style={{ color: '#6ee7b7' }}>✓ {uploadedAssets.length} hosted</strong> · Mapped 1:1 to minted editions (#1–#{uploadedAssets.length})
+                  <strong style={{ color: 'var(--hig-green)' }}>✓ {uploadedAssets.length} hosted</strong> · Mapped 1:1 to minted editions (#1–#{uploadedAssets.length})
                   {activePickedUploadUrls.length > 0 && (
-                    <strong style={{ color: '#ff8d69', marginLeft: 6 }}>
+                    <strong style={{ color: 'var(--hig-tint)', marginLeft: 6 }}>
                       · {activePickedUploadUrls.length}/{effectiveMintQty} Unit Picked
                     </strong>
                   )}
@@ -2559,8 +2559,8 @@ export default function NftArtStudioCard({
                     type="button"
                     onClick={() => setDeckOpen(true)}
                     style={{
-                      background: 'rgba(251, 52, 1, 0.22)',
-                      border: '1px solid rgba(251, 52, 1, 0.56)',
+                      background: 'var(--hig-tint-soft)',
+                      border: '1px solid var(--hig-tint-border)',
                       color: '#fff1ec',
                       borderRadius: 7,
                       padding: '3px 9px',
@@ -2580,7 +2580,7 @@ export default function NftArtStudioCard({
                     style={{
                       background: 'transparent',
                       border: 'none',
-                      color: '#fca5a5',
+                      color: 'var(--hig-red)',
                       fontSize: 10.5,
                       fontWeight: 700,
                       cursor: 'pointer',
@@ -2605,7 +2605,7 @@ export default function NftArtStudioCard({
                       position: 'relative',
                       borderRadius: 10,
                       overflow: 'hidden',
-                      border: '1px solid rgba(52, 211, 153, 0.42)',
+                      border: '1px solid var(--hig-green-border)',
                       background: 'rgba(9, 13, 24, 0.8)',
                       display: 'flex',
                       flexDirection: 'column',
@@ -2628,7 +2628,7 @@ export default function NftArtStudioCard({
                           padding: '1px 5px',
                           borderRadius: 5,
                           background: 'rgba(5, 8, 16, 0.85)',
-                          color: '#6ee7b7',
+                          color: 'var(--hig-green)',
                         }}
                       >
                         #{idx + 1}
@@ -2645,8 +2645,8 @@ export default function NftArtStudioCard({
                           height: 18,
                           borderRadius: '50%',
                           border: 'none',
-                          background: 'rgba(15,23,42,0.85)',
-                          color: '#fca5a5',
+                          background: 'var(--hig-surface)',
+                          color: 'var(--hig-red)',
                           fontSize: 10,
                           fontWeight: 800,
                           cursor: 'pointer',
@@ -2722,7 +2722,7 @@ export default function NftArtStudioCard({
             flexDirection: 'column',
             gap: 5,
             paddingTop: 8,
-            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+            borderTop: '1px solid var(--hig-separator)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -2755,10 +2755,10 @@ export default function NftArtStudioCard({
                 border: projectUrlHasInvalidDraft
                   ? '1px solid rgba(251, 52, 1, 0.72)'
                   : normalizedProjectUrl
-                    ? '1px solid rgba(251, 52, 1, 0.45)'
-                    : '1px solid rgba(255, 255, 255, 0.14)',
+                    ? '1px solid var(--hig-tint-border)'
+                    : '1px solid var(--hig-separator)',
                 borderRadius: 8,
-                color: '#f5f5f5',
+                color: 'var(--hig-label)',
                 fontSize: 11,
                 padding: '7px 10px',
                 outline: 'none',
@@ -2770,8 +2770,8 @@ export default function NftArtStudioCard({
                 onClick={() => setProjectUrlInput('')}
                 title="Clear custom link (revert to iWallet default)"
                 style={{
-                  background: 'rgba(255,255,255,0.06)',
-                  border: '1px solid rgba(255,255,255,0.14)',
+                  background: 'var(--hig-surface-secondary)',
+                  border: '1px solid var(--hig-separator)',
                   color: 'rgba(226,232,240,0.75)',
                   borderRadius: 8,
                   padding: '6px 9px',
@@ -2806,7 +2806,7 @@ export default function NftArtStudioCard({
             flexWrap: 'wrap',
             gap: 8,
             paddingTop: 8,
-            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+            borderTop: '1px solid var(--hig-separator)',
             fontSize: 10.5,
             color: 'rgba(203, 213, 225, 0.78)',
           }}
@@ -2830,19 +2830,19 @@ export default function NftArtStudioCard({
             {mode === 'upload' ? (
               uploadedAssets.length > 0 ? (
                 <span>
-                  <strong style={{ color: '#a7f3d0' }}>
+                  <strong style={{ color: 'var(--hig-green)' }}>
                     {uploadedAssets.length} custom image{uploadedAssets.length > 1 ? 's' : ''} synced
                   </strong>{' '}
                   with your agent
                 </span>
               ) : (
-                <span style={{ color: '#ffb9a1' }}>
+                <span style={{ color: 'var(--hig-tint)' }}>
                   Upload an image or paste an image URL above — it syncs straight to your agent
                 </span>
               )
             ) : (
               <span>
-                <strong style={{ color: '#ffddd1' }}>{activeStyleDesc.name}</strong>{' '}
+                <strong style={{ color: 'var(--hig-tint)' }}>{activeStyleDesc.name}</strong>{' '}
                 <span style={{ color: 'rgba(148, 163, 184, 0.85)' }}>
                   ({format.toUpperCase()}
                   {hasActiveExpressionAnim

@@ -131,3 +131,65 @@ test('AuthService.verifySession populates sessionExpMs and AuthController.sessio
   assert.match(rotatedCookie, new RegExp(`iwallet_session=${refreshBody.token}`));
   assert.match(rotatedCookie, /;\s*Secure\b/i);
 });
+
+test('1,000 concurrent sign-ins stay isolated and logouts never affect other users', async () => {
+  const auth = AuthService.createForTest();
+  const totalUsers = 1000;
+  const logoutCount = 200;
+
+  const sessions = await Promise.all(
+    Array.from({ length: totalUsers }, (_, idx) =>
+      auth.loginWithGoogle(`tok-${idx}`, {
+        expectedNonce: `nonce-${idx}`,
+        verifyFn: async () => ({
+          email: `user${idx}@example.com`,
+          emailVerified: true,
+          sub: `sub-${idx}`,
+          name: `User ${idx}`,
+          nonce: `nonce-${idx}`,
+          tokenFingerprint: `fp-${idx}`,
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        }),
+        resolveFn: async (gmail) => ({
+          address: `0x${idx.toString(16).padStart(64, '0')}`,
+          agentId: `0x${(idx + 10_000).toString(16).padStart(64, '0')}`,
+          agentName: gmail.split('@')[0],
+        }),
+      })
+    )
+  );
+
+  assert.equal(sessions.length, totalUsers);
+  const uniqueJtis = new Set(sessions.map((s) => s.jti));
+  assert.equal(uniqueJtis.size, totalUsers);
+
+  // Simultaneously revoke the first 200 users
+  const revokeResults = await Promise.all(
+    sessions.slice(0, logoutCount).map((s) => auth.revokeSessionToken(s.token))
+  );
+  assert.ok(revokeResults.every(Boolean));
+
+  // Verify revoked users are rejected and the other 800 remain valid with exact identity isolation
+  const checks = await Promise.allSettled(
+    sessions.map((s) => auth.verifySession(s.token))
+  );
+
+  for (let i = 0; i < totalUsers; i += 1) {
+    const res = checks[i]!;
+    if (i < logoutCount) {
+      assert.equal(res.status, 'rejected', `expected user ${i} to be revoked`);
+    } else {
+      assert.equal(res.status, 'fulfilled', `expected user ${i} to stay signed in`);
+      if (res.status === 'fulfilled') {
+        assert.equal(res.value.gmail, `user${i}@example.com`);
+        assert.equal(res.value.address, `0x${i.toString(16).padStart(64, '0')}`);
+        assert.equal(res.value.agentId, `0x${(i + 10_000).toString(16).padStart(64, '0')}`);
+      }
+    }
+  }
+
+  assert.equal(
+    auth.sessionRegistry.getActiveSessionsSnapshot().length,
+    totalUsers - logoutCount
+  );
+});

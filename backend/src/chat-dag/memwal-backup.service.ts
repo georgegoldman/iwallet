@@ -37,6 +37,7 @@ import {
   type MemWalBackupStatusSnapshot,
   type StoredMemWalBackupPrefs,
 } from './memwal-backup.types.js';
+import { isEphemeralWatcherMemoryEntry } from '../shared/alert-delivery.engine.js';
 import { MemWalChatSyncService } from './memwal-chat-sync.service.js';
 
 const SCHEDULER_INTERVAL_MS = 30 * 60 * 1000; // Check every 30 minutes for due Daily/Weekly/Monthly backups
@@ -265,7 +266,15 @@ export class MemWalBackupService implements OnModuleInit, OnModuleDestroy {
       return { facts: [], semanticMemories: [] };
     }
     if (this.deps?.fetchMemorySnapshot) {
-      return this.deps.fetchMemorySnapshot(user);
+      const snap = await this.deps.fetchMemorySnapshot(user);
+      return {
+        facts: Array.isArray(snap.facts)
+          ? snap.facts.filter((f) => !isEphemeralWatcherMemoryEntry(f))
+          : [],
+        semanticMemories: Array.isArray(snap.semanticMemories)
+          ? snap.semanticMemories.filter((m) => !isEphemeralWatcherMemoryEntry(m))
+          : [],
+      };
     }
     if (!this.memory) {
       return { facts: [], semanticMemories: [] };
@@ -273,9 +282,15 @@ export class MemWalBackupService implements OnModuleInit, OnModuleDestroy {
     try {
       const snap = await this.memory.getSnapshot(user);
       return {
-        facts: Array.isArray(snap.facts) ? (snap.facts as Array<Record<string, any>>) : [],
+        facts: Array.isArray(snap.facts)
+          ? (snap.facts as Array<Record<string, any>>).filter(
+              (f) => !isEphemeralWatcherMemoryEntry(f)
+            )
+          : [],
         semanticMemories: Array.isArray(snap.semanticMemories)
-          ? (snap.semanticMemories as Array<Record<string, any>>)
+          ? (snap.semanticMemories as Array<Record<string, any>>).filter(
+              (m) => !isEphemeralWatcherMemoryEntry(m)
+            )
           : [],
       };
     } catch {

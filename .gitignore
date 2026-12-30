@@ -83,3 +83,4 @@ nft-protocol/build/
 prediction-protocol/build/
 autopilot-protocol/build/
 .local-nft-art/
+.wrangler/

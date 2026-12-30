@@ -3,8 +3,10 @@ import { describe, it } from 'node:test';
 import {
   Account,
   Address,
+  Asset,
   Contract,
   Keypair,
+  Operation,
   SorobanDataBuilder,
   StrKey,
   TransactionBuilder,
@@ -14,6 +16,8 @@ import {
   computeStellarIntentHash,
   deriveStellarVaultContractId,
   i128ToLe16,
+  validateClassicSdexSelfSwapTx,
+  validateClassicXlmToUsdcConvertTx,
   validateFeeBumpInnerTransaction,
 } from './stellar-vault.service.js';
 import {
@@ -260,6 +264,95 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
         }),
       /rejected unauthorized target/
     );
+
+    // 5. Official SAC deposit strictly into the signer's own derived vault is allowed; arbitrary targets/sources/zero amounts rejected
+    const sacContract = new Contract(sampleTokenId);
+    const validDepositTx = buildTx(
+      '500000',
+      sacContract.call(
+        'transfer',
+        Address.fromString(sampleOwner).toScVal(),
+        Address.fromString(expectedVault).toScVal(),
+        nativeToScVal(10_000_000n, { type: 'i128' })
+      ),
+      300_000
+    );
+    const depositOk = validateFeeBumpInnerTransaction({
+      parsed: validDepositTx,
+      factoryContractId: sampleFactoryId,
+      networkPassphrase: netPass,
+      allowedDepositTokenContracts: [sampleTokenId],
+      maxFeeBumpStroops: 5_000_000,
+      maxResourceFeeStroops: 4_500_000,
+    });
+    assert.equal(depositOk.isVaultDepositTransfer, true);
+    assert.equal(depositOk.depositTargetVaultId, expectedVault);
+
+    const wrongDestDepositTx = buildTx(
+      '500000',
+      sacContract.call(
+        'transfer',
+        Address.fromString(sampleOwner).toScVal(),
+        Address.fromString(sampleOtherOwner).toScVal(),
+        nativeToScVal(10_000_000n, { type: 'i128' })
+      )
+    );
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: wrongDestDepositTx,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          allowedDepositTokenContracts: [sampleTokenId],
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /DEPOSIT_VAULT_MISMATCH/
+    );
+
+    const wrongSourceDepositTx = buildTx(
+      '500000',
+      sacContract.call(
+        'transfer',
+        Address.fromString(sampleOtherOwner).toScVal(),
+        Address.fromString(expectedVault).toScVal(),
+        nativeToScVal(10_000_000n, { type: 'i128' })
+      )
+    );
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: wrongSourceDepositTx,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          allowedDepositTokenContracts: [sampleTokenId],
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /DEPOSIT_SOURCE_MISMATCH/
+    );
+
+    const zeroAmountDepositTx = buildTx(
+      '500000',
+      sacContract.call(
+        'transfer',
+        Address.fromString(sampleOwner).toScVal(),
+        Address.fromString(expectedVault).toScVal(),
+        nativeToScVal(0n, { type: 'i128' })
+      )
+    );
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: zeroAmountDepositTx,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          allowedDepositTokenContracts: [sampleTokenId],
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /DEPOSIT_AMOUNT_INVALID/
+    );
   });
 
   it('routes Stellar chat & voice intents cleanly into stellar_rail without Sui or Solana collision', () => {
@@ -400,6 +493,222 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
         clientDataJsonHex: '7b7d',
         signature64Hex: '22'.repeat(63),
       })
+    );
+  });
+
+  it('enforces anti-drain Stellar SDEX XLM->USDC self-conversion validator (allows 1-op & 2-op self converts, rejects hijacks)', () => {
+    const netPass = 'Public Global Stellar Network ; September 2015';
+    const usdcIssuer = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+    const rogueIssuer = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 0x99)).publicKey();
+    const usdc = new Asset('USDC', usdcIssuer);
+    const rogueUsdc = new Asset('USDC', rogueIssuer);
+
+    // 1. Valid 2-op tx: changeTrust(official USDC) + pathPaymentStrictReceive(XLM -> official USDC, destination === source)
+    const tx2Op = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: usdc }))
+      .addOperation(
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax: '9.0000000',
+          destination: sampleOwner,
+          destAsset: usdc,
+          destAmount: '1.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+
+    const ok2 = validateClassicXlmToUsdcConvertTx({
+      parsed: tx2Op,
+      usdcIssuer,
+      maxFeeBumpStroops: 5_000_000,
+    });
+    assert.equal(ok2.hasChangeTrust, true);
+    assert.equal(ok2.destAmountUsdc, '1.0000000');
+
+    // 2. Valid 1-op tx (when trustline already exists)
+    const tx1Op = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax: '9.0000000',
+          destination: sampleOwner,
+          destAsset: usdc,
+          destAmount: '1.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+    const ok1 = validateClassicXlmToUsdcConvertTx({
+      parsed: tx1Op,
+      usdcIssuer,
+      maxFeeBumpStroops: 5_000_000,
+    });
+    assert.equal(ok1.hasChangeTrust, false);
+
+    // 3. Rejects destination !== signer (anti-drain!)
+    const drainTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax: '9.0000000',
+          destination: sampleOtherOwner,
+          destAsset: usdc,
+          destAmount: '1.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicXlmToUsdcConvertTx({
+          parsed: drainTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /SDEX_DESTINATION_MISMATCH/
+    );
+
+    // 4. Rejects spoofed USDC issuer
+    const spoofTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: rogueUsdc }))
+      .addOperation(
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax: '9.0000000',
+          destination: sampleOwner,
+          destAsset: rogueUsdc,
+          destAmount: '1.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicXlmToUsdcConvertTx({
+          parsed: spoofTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /official Stellar USDC trustline/i
+    );
+
+    // 5. Rejects plain payment operation
+    const payTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.payment({
+          destination: sampleOwner,
+          asset: Asset.native(),
+          amount: '1.0000000',
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicXlmToUsdcConvertTx({
+          parsed: payTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /Rejected unauthorized Stellar operation/
+    );
+
+    // 6. Rejects fee above relayer cap
+    const highFeeTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '9000000',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax: '9.0000000',
+          destination: sampleOwner,
+          destAsset: usdc,
+          destAmount: '1.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicXlmToUsdcConvertTx({
+          parsed: highFeeTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /FEE_BUMP_CAP_EXCEEDED/
+    );
+
+    // 7. Bidirectional strict-send SDEX validator allows USDC -> XLM to self and rejects drain to third party
+    const usdcToXlmTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.pathPaymentStrictSend({
+          sendAsset: usdc,
+          sendAmount: '2.0000000',
+          destination: sampleOwner,
+          destAsset: Asset.native(),
+          destMin: '15.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+    const okRev = validateClassicSdexSelfSwapTx({
+      parsed: usdcToXlmTx,
+      usdcIssuer,
+      maxFeeBumpStroops: 5_000_000,
+    });
+    assert.equal(okRev.fromSymbol, 'USDC');
+    assert.equal(okRev.toSymbol, 'XLM');
+
+    const badDestRevTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.pathPaymentStrictSend({
+          sendAsset: usdc,
+          sendAmount: '2.0000000',
+          destination: sampleOtherOwner,
+          destAsset: Asset.native(),
+          destMin: '15.0000000',
+          path: [],
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicSdexSelfSwapTx({
+          parsed: badDestRevTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /SDEX_DESTINATION_MISMATCH/
     );
   });
 });

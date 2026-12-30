@@ -1,12 +1,15 @@
 import {
   classifyTurnDomains,
+  groundCrossChainIntent,
   isPlatformBuyDiscoveryQuery,
   parseBrowseNftMarketplaceFastPath,
   parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
+  selectNearIntentsSubIntentTools,
   selectSolanaSubIntentTools,
+  selectStellarSubIntentTools,
   type TurnDomain,
 } from '../agent/context-engine.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
@@ -23,6 +26,7 @@ import {
 import { resolveTransferRecipient } from '../suins_match.js';
 import { evaluateRiskGuard } from './risk-guard.js';
 import type { SpecialistRegistry } from './specialists/registry.js';
+import type { TransactionFlowBlueprint } from './transaction-flow.js';
 import type {
   OrchestratorNarrationPhase,
   OrchestratorNarrationPriority,
@@ -177,6 +181,46 @@ const MAJOR_SPOT_TOKEN_SET = new Set([
   'DBTC',
 ]);
 
+const NON_SUI_DIRECT_FAST_LANE_ASSETS = new Set([
+  'XLM',
+  'LUMENS',
+  'STELLAR',
+  'AQUA',
+  'SHX',
+  'YXLM',
+  'YUSDC',
+  'BLND',
+  'SOL',
+  'SOLANA',
+  'JUP',
+  'BONK',
+  'WIF',
+  'JITOSOL',
+  'ETH',
+  'WETH',
+  'NEAR',
+  'WNEAR',
+  'AVAX',
+  'POL',
+  'MATIC',
+  'ARB',
+  'OP',
+  'TRX',
+  'TRON',
+  'TON',
+  'APT',
+  'BNB',
+  'DOGE',
+  'XRP',
+  'ADA',
+  'LTC',
+]);
+
+function pickNearIntentsFastLaneCapability(request: string): string {
+  const picked = selectNearIntentsSubIntentTools(request);
+  return picked[0] || 'near_intents_prepare_swap';
+}
+
 const CONVERSATIONAL_CONFIRM_FOLLOWUP_RE =
   /^\s*(?:(?:yes|yeah|yep|yup|ya|sure|ok(?:ay)?|confirm(?:ed)?|approve[ds]?|proceed|go\s+ahead|do\s+it|send\s+it|execute(?:\s+it)?|that(?:'s|\s+is)\s+(?:right|correct|the\s+(?:right|correct|current)\s+(?:recipient|recipe|one|person|address)))\b|.*\b(?:confirm(?:ation)?|approve|widget\s+that\s+i\s+can\s+click|click\s+to\s+confirm)\b)/i;
 
@@ -298,10 +342,48 @@ export function normalizeMisroutedSpotCurveTasks(
   });
 }
 
+const FAST_LANE_COMMIT_CAPABILITIES = new Set<string>([
+  'stellar_prepare_zk_transfer',
+  'solana_prepare_zk_transfer',
+  'near_intents_prepare_swap',
+  'naira_offramp_create',
+]);
+
+function pickNairaOnrampCapability(
+  request: string
+): 'naira_onramp_create' | 'naira_onramp_quote' | 'naira_onramp_status' {
+  const isStatus =
+    /\b(?:status|sta\s*tus|check|track|pending|did\s+(?:it|my)|history|orders?|update(?:\s+(?:in|of|on))?\s+(?:the\s+|my\s+)?(?:transaction|deposit|order|on[- ]?ramp)|what(?:'s|\s+is|\s+was)\s+the\s+update)\b/i.test(
+      request
+    );
+  const isQuoteOnly =
+    /\b(?:rate|quote|how\s+much|price|estimate)\b/i.test(request) &&
+    !/\b(?:deposit|fund|top\s*up|buy|create|generate|open|start|on[- ]?ramp)\b/i.test(request);
+  return isStatus ? 'naira_onramp_status' : isQuoteOnly ? 'naira_onramp_quote' : 'naira_onramp_create';
+}
+
+function pickNairaOfframpCapability(
+  request: string
+): 'naira_offramp_create' | 'naira_offramp_quote' | 'naira_offramp_status' {
+  const isStatus =
+    /\b(?:status|sta\s*tus|check|track|pending|did\s+(?:it|my)|history|orders?|update(?:\s+(?:in|of|on))?\s+(?:the\s+|my\s+)?(?:transaction|payout|order|cash[- ]?out|off[- ]?ramp)|what(?:'s|\s+is|\s+was)\s+the\s+update)\b/i.test(
+      request
+    ) &&
+    !/\b(?:opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gtb|uba|access|zenith|first\s*bank|\d{10})\b/i.test(
+      request
+    );
+  const isQuoteOnly =
+    /\b(?:rate|quote|how\s+much|price|estimate)\b/i.test(request) &&
+    !/\b(?:off[- ]?ramp|cash\s*out|withdraw|send|create|start|pay)\b/i.test(request);
+  return isStatus ? 'naira_offramp_status' : isQuoteOnly ? 'naira_offramp_quote' : 'naira_offramp_create';
+}
+
 /**
  * Fast-lane detector for single read-only domains (balance, price, forecast, intel, chart,
  * history, read-only DeepBook, read-only NFT intel, read-only launchpad curve feed).
  * Runs with 0 ms planner latency.
+ * Never returns fund-moving commit capabilities (those route through `detectDirectSingleCommitFastLane`
+ * -> `executeDag` so deterministic Risk Guard approves them and sets `riskGuardApproved: true`).
  */
 export function detectReadOnlyFastLane(
   request: string,
@@ -309,15 +391,53 @@ export function detectReadOnlyFastLane(
   sourceTool?: string,
   selectedNftArtwork?: any
 ): FastLaneMatch | null {
-  // Pure Solana + CoinGecko turns ALWAYS route to the isolated Solana specialist before
-  // `delegate_market_research` (Sui-only) or Sui fast-paths can intercept them.
+  // Pure Solana + CoinGecko, Stellar/XLM, and cross-chain NEAR Intents READ-ONLY turns route
+  // to their isolated specialist before Sui-only fast-paths or `delegate_market_research`.
   const preDomains = classifyTurnDomains(request, history);
   if (preDomains.size === 1 && preDomains.has('solana_rail')) {
     const pickedSolTools = selectSolanaSubIntentTools(request, history);
+    const capability = pickedSolTools[0] || 'solana_coingecko_due_diligence';
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) return null;
     return {
       specialist: 'solana',
-      capability: pickedSolTools[0] || 'solana_coingecko_due_diligence',
+      capability,
       domain: 'solana_rail',
+    };
+  }
+  if (preDomains.size === 1 && preDomains.has('stellar_rail')) {
+    const pickedStellarTools = selectStellarSubIntentTools(request);
+    const capability = pickedStellarTools[0] || 'stellar_get_zk_vault';
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) return null;
+    return {
+      specialist: 'stellar',
+      capability,
+      domain: 'stellar_rail',
+    };
+  }
+  if (preDomains.size === 1 && preDomains.has('near_intents')) {
+    const capability = pickNearIntentsFastLaneCapability(request);
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) return null;
+    return {
+      specialist: 'wallet',
+      capability,
+      domain: 'near_intents',
+    };
+  }
+  if (preDomains.size === 1 && preDomains.has('naira_onramp')) {
+    const capability = pickNairaOnrampCapability(request);
+    return {
+      specialist: 'onramp',
+      capability,
+      domain: 'naira_onramp',
+    };
+  }
+  if (preDomains.size === 1 && preDomains.has('naira_offramp')) {
+    const capability = pickNairaOfframpCapability(request);
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) return null;
+    return {
+      specialist: 'offramp',
+      capability,
+      domain: 'naira_offramp',
     };
   }
 
@@ -410,13 +530,109 @@ export function detectReadOnlyFastLane(
  */
 export function detectDirectSingleCommitFastLane(
   request: string,
-  _history?: Array<{ role: 'user' | 'assistant'; content: string }>,
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>,
   pendingConfirmation?: unknown
 ): PlannedTaskSpec | null {
   if (pendingConfirmation) return null;
   const clean = String(request || '').trim();
-  if (!clean || clean.length > 160) return null;
+  if (!clean) return null;
+
+  // 0. Isolated non-Sui / cross-chain commit fast-lanes (Stellar ZK / auto-bridge, Solana ZK, NEAR Intents)
+  // Feed straight into `executeDag` so deterministic Risk Guard evaluates them and sets `riskGuardApproved: true`!
+  const preDomains = classifyTurnDomains(clean, history);
+  if (preDomains.size === 1 && preDomains.has('stellar_rail')) {
+    const pickedStellar = selectStellarSubIntentTools(clean);
+    const capability = pickedStellar[0] || 'stellar_get_zk_vault';
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
+      return {
+        id: 'fast_stellar_1',
+        specialist: 'stellar',
+        capability,
+        goal: clean,
+        inputs: {},
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+    return null;
+  }
+  if (preDomains.size === 1 && preDomains.has('solana_rail')) {
+    const pickedSol = selectSolanaSubIntentTools(clean, history);
+    const capability = pickedSol[0] || 'solana_coingecko_due_diligence';
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
+      return {
+        id: 'fast_solana_1',
+        specialist: 'solana',
+        capability,
+        goal: clean,
+        inputs: {},
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+    return null;
+  }
+  if (preDomains.size === 1 && preDomains.has('near_intents')) {
+    const capability = pickNearIntentsFastLaneCapability(clean);
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
+      const grounded = groundCrossChainIntent(clean);
+      const groundedInputs: Record<string, unknown> =
+        grounded &&
+        grounded.confidence === 'exact' &&
+        grounded.originAsset &&
+        grounded.destinationAsset &&
+        typeof grounded.amount === 'number' &&
+        grounded.amount > 0
+          ? {
+              originAsset: grounded.originAsset,
+              ...(grounded.originChain ? { originChain: grounded.originChain } : {}),
+              destinationAsset: grounded.destinationAsset,
+              ...(grounded.destinationChain ? { destinationChain: grounded.destinationChain } : {}),
+              amount: grounded.amount,
+              ...(grounded.swapType ? { swapType: grounded.swapType } : {}),
+              ...(grounded.recipient ? { recipient: grounded.recipient } : {}),
+              _groundedCrossChain: grounded,
+            }
+          : {};
+      return {
+        id: 'fast_near_intents_1',
+        specialist: 'wallet',
+        capability,
+        goal: clean,
+        inputs: groundedInputs,
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+    return null;
+  }
+
+  if (preDomains.size === 1 && preDomains.has('naira_offramp')) {
+    const capability = pickNairaOfframpCapability(clean);
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
+      return {
+        id: 'fast_naira_offramp_1',
+        specialist: 'offramp',
+        capability,
+        goal: clean,
+        inputs: {},
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+    return null;
+  }
+
+  if (clean.length > 160) return null;
   if (DIRECT_COMMIT_COMPOUND_OR_ALIAS_RE.test(clean)) return null;
+  // Never hijack multi-domain Stellar/XLM, Solana/SOL, or cross-chain NEAR Intents requests onto Sui-only direct commits
+  if (
+    preDomains.has('stellar_rail') ||
+    preDomains.has('solana_rail') ||
+    preDomains.has('near_intents')
+  ) {
+    return null;
+  }
 
   // 1. Direct single swap ("Swap 2 SUI to USDC", "Convert 5 SUI into DEEP")
   const swapMatch = clean.match(
@@ -432,7 +648,9 @@ export function detectDirectSingleCommitFastLane(
       amount > 0 &&
       fromAsset !== toAsset &&
       !FIAT_CODES_SET.has(fromAsset) &&
-      !FIAT_CODES_SET.has(toAsset)
+      !FIAT_CODES_SET.has(toAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(fromAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(toAsset)
     ) {
       const preferredVenue =
         venueRaw === 'deepbook'
@@ -518,15 +736,20 @@ export function detectDirectSingleCommitFastLane(
     }
   }
 
-  // 3. Direct explicit single send ("Send 1 SUI to @david", "Transfer 2.5 USDC to alice.sui", "Send 0.2 SUI to 0x...")
+  // 3. Direct explicit single send ("Send 1 SUI to @david", "send 0.02 sui @test", "Transfer 2.5 USDC to alice.sui", "Send 0.2 SUI to 0x...")
   const sendMatch = clean.match(
-    /^(?:please\s+)?(?:send|transfer|pay|tip)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\s+to\s+(@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{16,64})\s*[.!]?$/i
+    /^(?:please\s+)?(?:send|transfer|pay|tip)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\s+(?:to\s+)?(@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{16,64})\s*[.!]?$/i
   );
   if (sendMatch) {
     const amount = Number(sendMatch[1]);
     const asset = sendMatch[2]!.toUpperCase();
     const recipient = sendMatch[3]!.trim();
-    if (Number.isFinite(amount) && amount > 0 && !FIAT_CODES_SET.has(asset)) {
+    if (
+      Number.isFinite(amount) &&
+      amount > 0 &&
+      !FIAT_CODES_SET.has(asset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(asset)
+    ) {
       return {
         id: 'fast_send_1',
         specialist: 'wallet',
@@ -559,6 +782,7 @@ export interface SchedulerRunInput {
   activeHistoryContext?: any;
   selectedNftArtwork?: any;
   blackboard: OrchestratorBlackboard;
+  flowBlueprint?: TransactionFlowBlueprint | null;
   policyMaxAmount?: number | null;
   trustedRecipients?: string[];
   onProgress?: (event: any) => void;
@@ -739,7 +963,16 @@ export class OrchestratorScheduler {
         input.blackboard.recordTaskResult(res);
         input.onTaskStatus?.(speculativeTask, res.status, res);
         return {
-          status: res.status === 'cancelled' ? 'cancelled' : res.status === 'failed' ? 'failed' : 'done',
+          status:
+            res.status === 'cancelled'
+              ? 'cancelled'
+              : res.status === 'failed'
+                ? 'failed'
+                : res.status === 'awaiting_device'
+                  ? 'awaiting_device'
+                  : res.status === 'awaiting_user'
+                    ? 'awaiting_user'
+                    : 'done',
           usedFastLane: true,
           plannerMs: 0,
           iterations: 1,
@@ -777,9 +1010,10 @@ export class OrchestratorScheduler {
       }
     }
 
-    // 1B. Zero-planner single-step commit fast-lane (explicit swap or explicit @user/.sui/0x send)
-    // Feeds straight into executeDag so Risk Guard, external pauses, cancel window, and
-    // SPLIT_BAG_BALANCE auto-recovery all run identically with 0 ms planner latency.
+    // 1B. Zero-planner single-step commit fast-lane OR Orchestrator deterministic transaction flow
+    // (explicit swap, explicit @user/.sui/0x send, OR cross-chain/multi-rail flow from TransactionFlowBlueprint).
+    // Feeds straight into executeDag so Risk Guard, external pauses, cancel window, Blackboard flow
+    // context, and SPLIT_BAG_BALANCE auto-recovery all run identically with 0 ms planner latency.
     const directCommitTask = detectDirectSingleCommitFastLane(
       input.request,
       input.history,
@@ -793,11 +1027,26 @@ export class OrchestratorScheduler {
       });
     }
 
+    if (
+      !input.pendingConfirmation &&
+      input.flowBlueprint &&
+      (input.flowBlueprint.executionStrategy === 'orchestrated_flow' ||
+        input.flowBlueprint.executionStrategy === 'fast_lane_commit') &&
+      input.flowBlueprint.tasks.length > 0
+    ) {
+      return this.executeDag(input.flowBlueprint.tasks, input, {
+        plannerMs: 0,
+        initialIterations: 1,
+        usedFastLane: input.flowBlueprint.executionStrategy === 'fast_lane_commit',
+      });
+    }
+
     // 2. Ask LLM Orchestrator Planner to decompose intent into a validated specialist DAG
     const planRes = await this.planner.plan({
       request: input.request,
       recentHistory: input.history,
       sourceHint: input.sourceTool,
+      flowContext: input.flowBlueprint ?? input.blackboard.getTransactionFlow(),
       signal: input.signal,
     });
 
@@ -827,7 +1076,11 @@ export class OrchestratorScheduler {
     const plan: OrchestratorPlan = planRes.plan;
     if (plan.status === 'out_of_scope') {
       const reasonRaw = String(plan.outOfScopeReason || '');
+      const domains = classifyTurnDomains(input.request, input.history);
       if (
+        domains.has('stellar_rail') ||
+        domains.has('solana_rail') ||
+        domains.has('near_intents') ||
         isPlatformBuyDiscoveryQuery(input.request) ||
         isConversationalConfirmationOrFollowup(input.request) ||
         input.sourceTool === 'user_decision' ||
@@ -1197,6 +1450,7 @@ export class OrchestratorScheduler {
         const replan = await this.planner.plan({
           request: input.request,
           recentHistory: input.history,
+          flowContext: input.flowBlueprint ?? input.blackboard.getTransactionFlow(),
           replanContext: {
             failedTask: replanTrigger.task,
             error: replanTrigger.res.errorMessage || replanTrigger.res.reply,

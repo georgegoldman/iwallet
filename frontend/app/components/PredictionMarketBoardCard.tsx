@@ -3,7 +3,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useStudioTheme } from '../providers';
 import { getBackendBaseUrl } from '../lib/googleAuth';
-import { IWALLET_PLATFORM_FEE_PCT } from '../utils/constants';
+import { estimateTieredPlatformFee } from '../utils/constants';
 import type { A2UIActionDescriptor } from '../lib/a2ui';
 import PredictionOddsChart, { type OddsHistoryPayloadClient } from './PredictionOddsChart';
 
@@ -104,7 +104,7 @@ function formatCompactUsd(v: number): string {
 function gradePalette(grade: string, isDark: boolean) {
   if (grade === 'S') {
     return {
-      bg: isDark ? 'rgba(251, 52, 1, 0.16)' : '#ffefe9',
+      bg: isDark ? 'var(--hig-tint-soft)' : '#ffefe9',
       border: isDark ? 'rgba(251, 52, 1, 0.36)' : 'rgba(251, 52, 1, 0.3)',
       color: isDark ? '#ff8d69' : '#d42b00',
     };
@@ -454,7 +454,7 @@ export default function PredictionMarketBoardCard({
                           background:
                             m.grading.riskLevel === 'LOW'
                               ? isDark
-                                ? 'rgba(16,185,129,0.12)'
+                                ? 'var(--hig-green-soft)'
                                 : '#ecfdf5'
                               : m.grading.riskLevel === 'MEDIUM'
                                 ? isDark
@@ -528,7 +528,7 @@ export default function PredictionMarketBoardCard({
                         padding: '6px 10px',
                         borderRadius: 8,
                         border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.35)' : '#a7f3d0'}`,
-                        background: isDark ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5',
+                        background: isDark ? 'var(--hig-green-soft)' : '#ecfdf5',
                         color: isDark ? '#34d399' : '#047857',
                         fontSize: 11.5,
                         fontWeight: 650,
@@ -720,7 +720,7 @@ export default function PredictionMarketBoardCard({
                                 padding: '3px 7px',
                                 borderRadius: 6,
                                 border: `1px solid ${stakeUsd === amt ? '#fb3401' : border}`,
-                                background: stakeUsd === amt ? (isDark ? 'rgba(251, 52, 1, 0.14)' : '#ffefe9') : 'transparent',
+                                background: stakeUsd === amt ? (isDark ? 'var(--hig-tint-soft)' : '#ffefe9') : 'transparent',
                                 color: stakeUsd === amt ? (isDark ? '#ff8d69' : '#d42b00') : mutedText,
                                 fontSize: 10.5,
                                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -834,7 +834,10 @@ export default function PredictionMarketBoardCard({
                               color: mutedText,
                             }}
                           >
-                            {IWALLET_PLATFORM_FEE_PCT}% iWallet fee
+                            {(() => {
+                              const predFee = estimateTieredPlatformFee(stakeNum || 10, 'prediction');
+                              return `${predFee.formattedRatePct} fee ($${predFee.feeUsd.toFixed(4)} · ${predFee.tierLabel} Tier)`;
+                            })()}
                           </span>
                         </div>
                       </div>

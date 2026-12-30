@@ -30,13 +30,13 @@ export default function SiteFooter({
           box-sizing: border-box;
         }
         .iw-site-footer {
-          --iwf-bg: #f9fafb;
-          --iwf-border: #eceef2;
-          --iwf-border-subtle: #f1f2f5;
-          --iwf-text: #111827;
-          --iwf-text-muted: #6b7280;
-          --iwf-text-subtle: #9ca3af;
-          --iwf-accent-text: #d42b00;
+          --iwf-bg: var(--hig-bg-grouped, #f5f5f7);
+          --iwf-border: var(--hig-separator, rgba(60, 60, 67, 0.12));
+          --iwf-border-subtle: var(--hig-separator, rgba(60, 60, 67, 0.12));
+          --iwf-text: var(--hig-label, #1d1d1f);
+          --iwf-text-muted: var(--hig-label-secondary, #6e6e73);
+          --iwf-text-subtle: var(--hig-label-tertiary, #86868b);
+          --iwf-accent-text: var(--hig-tint, #d42b00);
 
           position: relative;
           z-index: 2;
@@ -45,16 +45,11 @@ export default function SiteFooter({
           border-top: 1px solid var(--iwf-border);
           padding: 48px 28px calc(32px + env(safe-area-inset-bottom, 0px));
           transition: background-color 0.25s ease, border-color 0.25s ease;
-          font-family: inherit;
+          font-family: var(--iw-font-sans);
+          -webkit-font-smoothing: antialiased;
         }
         html[data-theme="dark"] .iw-site-footer {
-          --iwf-bg: #080808;
-          --iwf-border: rgba(255, 255, 255, 0.08);
-          --iwf-border-subtle: rgba(255, 255, 255, 0.06);
-          --iwf-text: #f5f5f5;
-          --iwf-text-muted: #7c7c7c;
-          --iwf-text-subtle: #5a5a5a;
-          --iwf-accent-text: #ff5c2b;
+          --iwf-bg: var(--hig-bg, #000000);
         }
         .iw-site-footer-grid {
           max-width: 1060px;
@@ -149,8 +144,8 @@ export default function SiteFooter({
               maxWidth: 270,
             }}
           >
-            One intelligent, non-custodial multi-chain smart wallet for autonomous finance,
-            real-time market intelligence, and voice execution.
+            Built from the ground up for Nigeria (₦ NGN) and live Stellar &amp; Sui assets —
+            quick low-fee DEX routing, no seed phrases.
           </p>
         </div>
 
@@ -158,6 +153,9 @@ export default function SiteFooter({
           <div className="iw-site-footer-heading">Platform</div>
           <Link href={studioHref} className="iw-site-footer-link">
             Studio
+          </Link>
+          <Link href="/doc" className="iw-site-footer-link">
+            Docs
           </Link>
           {onScrollToClause ? (
             <a
@@ -200,11 +198,11 @@ export default function SiteFooter({
         </div>
 
         <div className="iw-site-footer-col">
-          <div className="iw-site-footer-heading">Capabilities</div>
-          <span style={{ color: 'var(--iwf-text-muted)' }}>Multi-Chain ZK Vaults</span>
-          <span style={{ color: 'var(--iwf-text-muted)' }}>Graded Prediction Markets</span>
-          <span style={{ color: 'var(--iwf-text-muted)' }}>Multi-Chain Perpetuals</span>
-          <span style={{ color: 'var(--iwf-text-muted)' }}>Multi-Chain MultiSig Treasuries</span>
+          <div className="iw-site-footer-heading">What it solves</div>
+          <span style={{ color: 'var(--iwf-text-muted)' }}>Direct Naira (₦ NGN) Rails</span>
+          <span style={{ color: 'var(--iwf-text-muted)' }}>Pay in Any Token</span>
+          <span style={{ color: 'var(--iwf-text-muted)' }}>Gas-Optimized DEX Routing</span>
+          <span style={{ color: 'var(--iwf-text-muted)' }}>24/7 Capped Trade Agent</span>
         </div>
 
         <div className="iw-site-footer-col">
@@ -228,7 +226,7 @@ export default function SiteFooter({
             <span>@iwalletfi</span>
           </a>
           <span style={{ color: 'var(--iwf-text-subtle)' }}>
-            Autonomous 24/7 Infrastructure
+            Nigeria (₦) · Sui · Stellar
           </span>
         </div>
       </div>

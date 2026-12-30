@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import ThemeBootScreen from '../../components/ThemeBootScreen';
 import {
+  completeAppleCookieCallback,
   getStoredGoogleSession,
   processGoogleOAuthCallbackHash,
 } from '../../lib/googleAuth';
@@ -20,9 +21,8 @@ function toSafeSignInErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message.trim() : '';
   if (!raw) return GENERIC_SIGN_IN_ERROR;
 
-  // Explicitly safe, user-actionable messages
   if (/cancelled or denied/i.test(raw)) {
-    return 'Google sign-in was cancelled. Please try again when ready.';
+    return 'Sign-in was cancelled. Please try again when ready.';
   }
   if (/already been used|already exchanged/i.test(raw)) {
     return 'This sign-in link has already been used. Please sign in again.';
@@ -33,14 +33,16 @@ function toSafeSignInErrorMessage(err: unknown): string {
   if (/too many sign-in attempts|slow down/i.test(raw)) {
     return 'Too many sign-in attempts. Please wait a minute and try again.';
   }
-  if (/could not verify your google account email/i.test(raw)) {
-    return 'We could not verify your Google account email. Please try again.';
+  if (/could not verify your .*email/i.test(raw)) {
+    return 'We could not verify your account email. Please try again.';
+  }
+  if (/restore your apple sign-in session/i.test(raw)) {
+    return 'We could not finish Apple sign-in. Please try again.';
   }
   if (/temporarily unable to complete sign-in|temporarily unavailable/i.test(raw)) {
     return GENERIC_SIGN_IN_ERROR;
   }
 
-  // Never echo arbitrary/unknown error text that might expose backend clues
   return GENERIC_SIGN_IN_ERROR;
 }
 
@@ -51,7 +53,24 @@ export default function AuthCallbackPage() {
   useEffect(() => {
     let mounted = true;
     async function run() {
+      const searchParams = new URLSearchParams(window.location.search || '');
+      const provider = (searchParams.get('provider') || '').trim().toLowerCase();
       const hash = window.location.hash || '';
+
+      if (provider === 'apple') {
+        try {
+          await completeAppleCookieCallback();
+          if (!mounted) return;
+          sessionStorage.removeItem('iwallet_latest_receipt');
+          window.history.replaceState({}, document.title, window.location.pathname);
+          router.replace('/');
+        } catch (err) {
+          if (!mounted) return;
+          setAuthError(toSafeSignInErrorMessage(err));
+        }
+        return;
+      }
+
       if (!hash.includes('id_token=') && !hash.includes('error=')) {
         if (!mounted) return;
         router.replace('/login');
@@ -104,7 +123,7 @@ export default function AuthCallbackPage() {
           maxWidth: 400,
           background: 'var(--iw-surface)',
           border: '1px solid rgba(244, 63, 94, 0.35)',
-          borderRadius: 14,
+          borderRadius: 4,
           padding: '24px 22px',
           display: 'flex',
           flexDirection: 'column',
@@ -126,7 +145,7 @@ export default function AuthCallbackPage() {
             border: '1px solid #111827',
             color: '#ffffff',
             padding: '10px 20px',
-            borderRadius: 10,
+            borderRadius: 2,
             fontSize: 12.5,
             fontWeight: 600,
             textDecoration: 'none',

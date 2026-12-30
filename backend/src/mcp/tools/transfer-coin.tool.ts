@@ -8,7 +8,7 @@ import {
   type PlatformRecipientResolution,
   type SuiNSResolveResultLike,
 } from '../../suins_match.js';
-import { type AuthUser } from '../../auth/user-context.js';
+import { getAuthPrincipalKey, type AuthUser } from '../../auth/user-context.js';
 import {
   sendAgentAsset,
   stageIWalletReceivedCoins,
@@ -19,12 +19,58 @@ import {
   prepareIWalletOwnerDirectSend,
   prepareIWalletTrustedRecipientUpdate,
 } from '../../account/account-lifecycle.js';
-import { listTrustedRecipientsOnChain } from '../../iwallet_zk.js';
+import { getIWalletVaultPortfolio, listTrustedRecipientsOnChain } from '../../iwallet_zk.js';
 import { getLatestPolicyFromDb } from '../../db.js';
 import { resolveAgentMemoryScope } from '../../memory/memory.scope.js';
 import { listAgentFactsFromDb } from '../../memory/memory.store.js';
 import { extractTargetFromFactValue } from '../../agent/entity-extract.js';
+import {
+  SUI_USDC_MAINNET_TYPE,
+  getSolanaCluster,
+  getSolanaEnvironmentConfig,
+  getSolanaUsdcMint,
+  getStellarEnvironmentConfig,
+  getStellarNetwork,
+  getSuiNetwork,
+  isValidStellarAccountId,
+  isValidStellarContractId,
+} from '../../utils/constants.js';
+import {
+  isValidSolanaBase58Address,
+  lookupCrossChainBindingForUser,
+  resolveCrossChainRecipient,
+} from '../../cross-chain/cross-chain-directory.js';
+import {
+  STELLAR_STROOPS_PER_XLM,
+  StellarVaultService,
+  resolveBoundStellarDeviceOwnerForUser,
+  resolveBoundStellarOwnerForUser,
+} from '../../stellar/stellar-vault.service.js';
+import {
+  SolanaVaultService,
+  resolveBoundSolanaOwnerForUser,
+} from '../../solana/solana-vault.service.js';
+import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
+import { nearIntentsServiceSingleton } from '../../near-intents/near-intents.service.js';
+import { spotProtocolRouterSingleton } from '../../router/spot-router.service.js';
+import { executeStellarPrepareZkTransfer } from './stellar.tool.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
+
+let cachedTransferStellarSvc: StellarVaultService | null = null;
+function getTransferStellarSvc(): StellarVaultService {
+  if (!cachedTransferStellarSvc) {
+    cachedTransferStellarSvc = new StellarVaultService(new CoinGeckoAnalystService());
+  }
+  return cachedTransferStellarSvc;
+}
+
+let cachedTransferSolanaSvc: SolanaVaultService | null = null;
+function getTransferSolanaSvc(): SolanaVaultService {
+  if (!cachedTransferSolanaSvc) {
+    cachedTransferSolanaSvc = new SolanaVaultService(new CoinGeckoAnalystService());
+  }
+  return cachedTransferSolanaSvc;
+}
 
 export const transferCoinSchema = {
   recipientAddress: z
@@ -117,6 +163,8 @@ export interface TransferToolDeps {
    * NEVER exposed in the MCP/Zod tool schema so an LLM cannot bypass external confirmation.
    */
   serverAuthorizedExternal?: boolean;
+  /** Disable cross-chain Stellar -> Sui NEAR Intents fallback (used by direct low-level zk-send calls). */
+  disableCrossChainAutoBridge?: boolean;
   prepareOwnerDirectSendFn?: typeof prepareIWalletOwnerDirectSend;
 }
 
@@ -216,6 +264,36 @@ export async function executeTransferCoin(
     const selfVaultId = activeIWallet?.identity_id || user.agentId || null;
 
     let rawInput = recipientAddress ? recipientAddress.trim() : '';
+    const cleanAssetUpper = String(asset || 'SUI').trim().toUpperCase().replace(/^\$/, '');
+    const isStellarAssetOrTarget =
+      !deps?.sendAssetFn &&
+      (cleanAssetUpper === 'XLM' ||
+        cleanAssetUpper === 'LUMENS' ||
+        cleanAssetUpper === 'STELLAR' ||
+        isValidStellarContractId(String(asset || '').trim()) ||
+        isValidStellarAccountId(rawInput) ||
+        isValidStellarContractId(rawInput));
+    if (isStellarAssetOrTarget) {
+      const numericAmt =
+        typeof amount === 'number'
+          ? amount
+          : typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount.trim())
+            ? Number(amount.trim())
+            : NaN;
+      if (!rawInput) {
+        throw new Error(
+          'RECIPIENT_REQUIRED: Specify the destination @username (e.g. @david) or Stellar G.../C... address to send XLM.'
+        );
+      }
+      if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+        throw new Error('Specify a positive amount of XLM/USDC to send on Stellar.');
+      }
+      return executeStellarPrepareZkTransfer({
+        recipientAddress: rawInput,
+        amount: numericAmt,
+        asset: String(asset || 'XLM').trim() || 'XLM',
+      });
+    }
     if (!rawInput) {
       throw new Error(
         'RECIPIENT_REQUIRED: Specify the destination @username, .iwallet.sui name, external .sui domain, or 0x... Sui address before sending.'
@@ -326,16 +404,358 @@ export async function executeTransferCoin(
       (await getPolicy(user.address || activeIWallet?.identity_id || '')) || undefined;
 
     const sendFn = deps?.sendAssetFn ?? sendAgentAsset;
-    const result = await sendFn({
-      recipientAddress: resolvedRecipient,
-      recipientSuinsName: resolvedSuinsName,
-      asset,
-      amount,
-      amountRaw,
-      agentName: resolvedAgentName,
-      policyObjectId: resolvedPolicyId,
-      enforcePolicy,
-    });
+    let result: any;
+    try {
+      result = await sendFn({
+        recipientAddress: resolvedRecipient,
+        recipientSuinsName: resolvedSuinsName,
+        asset,
+        amount,
+        amountRaw,
+        agentName: resolvedAgentName,
+        policyObjectId: resolvedPolicyId,
+        enforcePolicy,
+      });
+    } catch (sendErr) {
+      const sendErrMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+      const numericAmount =
+        typeof amount === 'number'
+          ? amount
+          : typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount.trim())
+            ? Number(amount.trim())
+            : NaN;
+      const canTryStellarAutoBridge =
+        !deps?.sendAssetFn &&
+        !deps?.disableCrossChainAutoBridge &&
+        getSuiNetwork() === 'mainnet' &&
+        getStellarNetwork() === 'mainnet' &&
+        Boolean(selfVaultId && /^0x[0-9a-fA-F]{16,64}$/.test(selfVaultId)) &&
+        Number.isFinite(numericAmount) &&
+        numericAmount > 0 &&
+        /INSUFFICIENT_IWALLET_BALANCE|insufficient\s+.*balance|does\s+not\s+hold\s+enough|no\s+.*balance/i.test(
+          sendErrMsg
+        );
+
+      if (canTryStellarAutoBridge && selfVaultId) {
+        const shortfall = sendErrMsg.match(/currently holds ([\d.]+) ([\w$]+), which is not enough to pull ([\d.]+) /i);
+        const balanceMessage = shortfall
+          ? `Your Sui vault has ${shortfall[1]} ${shortfall[2]}. The transfer needs ${shortfall[3]} ${shortfall[2]}.`
+          : 'Your Sui vault has insufficient funds for this transfer.';
+        const bridgeUnavailable = (reason: string) =>
+          asError('Error sending asset', `INSUFFICIENT_IWALLET_BALANCE: ${balanceMessage} ${reason} Nothing was sent.`);
+        try {
+          const keys = [user.gmail, user.address, user.agentId, user.sub, selfVaultId];
+          let deviceG = resolveBoundStellarDeviceOwnerForUser(keys);
+          let stellarOwner = resolveBoundStellarOwnerForUser(keys) || deviceG;
+          if (!deviceG || !stellarOwner) {
+            const d1 = await lookupCrossChainBindingForUser({
+              chain: 'stellar',
+              network: 'mainnet',
+              keys,
+            }).catch(() => null);
+            if (d1?.owner_address) {
+              if (!stellarOwner) stellarOwner = d1.owner_address;
+              if (!deviceG && isValidStellarAccountId(d1.owner_address)) {
+                deviceG = d1.owner_address;
+              }
+            }
+          }
+          // If the user's Stellar Vault is owned by a CAP-0051 Passkey Smart-Account (`C...`) and
+          // deviceG isn't in worker memory yet, recover their on-chain RecoveryEd25519 G... signer directly!
+          if (!deviceG && stellarOwner && isValidStellarContractId(stellarOwner)) {
+            const { StellarPasskeyService } = await import('../../stellar/stellar-passkey.service.js');
+            const pkStatus = await new StellarPasskeyService()
+              .getPasskeyAccountStatus(stellarOwner, 'mainnet')
+              .catch(() => null);
+            if (pkStatus?.recoveryAccountId && isValidStellarAccountId(pkStatus.recoveryAccountId)) {
+              deviceG = pkStatus.recoveryAccountId;
+            }
+          }
+
+          const rawAssetClean = String(asset || 'SUI').trim();
+          const upperAsset = rawAssetClean.toUpperCase();
+          const finalHandle =
+            resolution.status === 'platform_exact' ? `@${resolution.label}` : null;
+          const isGenericMultiChainUsdc =
+            upperAsset === 'USDC' &&
+            !rawAssetClean.includes('::') &&
+            resolution.status === 'platform_exact' &&
+            Boolean(finalHandle);
+
+          // Intelligent Multi-Vault Asset Check FIRST (Zero-Bridge Fast Path!):
+          // For chain-agnostic USDC transfers to an on-platform @username, inspect the user's
+          // Stellar AI Vault and Solana AI Vault BEFORE bridging. If either AI vault ALREADY holds
+          // the full USDC amount (unpaused & within spending caps) and the recipient exists on that
+          // chain, send directly from that AI vault with 0 bridging!
+          let cachedStellarSnap: Awaited<ReturnType<StellarVaultService['getVaultByOwner']>> | null = null;
+          if (
+            stellarOwner &&
+            (isValidStellarAccountId(stellarOwner) || isValidStellarContractId(stellarOwner))
+          ) {
+            cachedStellarSnap = await getTransferStellarSvc()
+              .getVaultByOwner(stellarOwner, 'mainnet')
+              .catch(() => null);
+          }
+
+          if (isGenericMultiChainUsdc && finalHandle) {
+            // 1A. Check Stellar AI Vault for ready USDC balance
+            const stellarCfg = getStellarEnvironmentConfig('mainnet');
+            const stUsdcRow = cachedStellarSnap?.tokens?.find(
+              (t) => t.symbol.toUpperCase() === 'USDC'
+            );
+            const stUsdcBal = Number(stUsdcRow?.vaultAmount ?? 0);
+            const stUsdcPolicy = stUsdcRow?.tokenPolicy;
+            const stPolicyOk = Boolean(
+              stUsdcPolicy?.exists &&
+                !stUsdcPolicy.paused &&
+                numericAmount <= stUsdcPolicy.maxTx &&
+                numericAmount <= stUsdcPolicy.remainingDaily
+            );
+            if (
+              stellarOwner &&
+              cachedStellarSnap?.exists &&
+              cachedStellarSnap.vault &&
+              !cachedStellarSnap.vault.paused &&
+              cachedStellarSnap.vaultContractId &&
+              stellarCfg.usdcSacId &&
+              stUsdcBal + 1e-7 >= numericAmount &&
+              stPolicyOk
+            ) {
+              const stRecipient = await resolveCrossChainRecipient({
+                rawRecipient: finalHandle,
+                chain: 'stellar',
+                network: 'mainnet',
+                user,
+              }).catch(() => null);
+              if (stRecipient && stRecipient.status === 'resolved') {
+                const amountBaseUnits = BigInt(
+                  Math.max(1, Math.round(numericAmount * STELLAR_STROOPS_PER_XLM))
+                );
+                return asText({
+                  status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
+                  executed: false,
+                  pendingStellarZkIntent: {
+                    intentId: `stellar-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                    ownerAddress: stellarOwner,
+                    vaultContractId: cachedStellarSnap.vaultContractId,
+                    tokenContractId: stellarCfg.usdcSacId,
+                    symbol: 'USDC',
+                    decimals: 7,
+                    recipientAddress: stRecipient.targetAddress,
+                    recipientHandle: stRecipient.handle,
+                    ...(stRecipient.domain ? { recipientDomain: stRecipient.domain } : {}),
+                    shortRecipient: stRecipient.displayLabel,
+                    amountUi: numericAmount,
+                    amountBaseUnits: amountBaseUnits.toString(),
+                    network: 'mainnet',
+                    vaultVersion: cachedStellarSnap.vaultVersion || 'v2',
+                    explorerVaultUrl: cachedStellarSnap.explorerVaultUrl,
+                    autoExecute: true,
+                    isExternalRecipient: false,
+                    createdAt: Date.now(),
+                  },
+                  guidedReply: `Sending ${numericAmount} USDC to ${finalHandle} from your Stellar AI Vault (0 gas, no bridge needed)…`,
+                });
+              }
+            }
+
+            // 1B. Check Solana AI Vault for ready USDC balance
+            const solCluster = getSolanaCluster();
+            const solCfg = getSolanaEnvironmentConfig(solCluster);
+            if (solCluster === 'mainnet-beta' && solCfg.vaultConfigured) {
+              let solOwner = resolveBoundSolanaOwnerForUser(keys);
+              if (!solOwner) {
+                const solD1 = await lookupCrossChainBindingForUser({
+                  chain: 'solana',
+                  network: solCluster,
+                  keys,
+                }).catch(() => null);
+                if (solD1?.owner_address && isValidSolanaBase58Address(solD1.owner_address)) {
+                  solOwner = solD1.owner_address;
+                }
+              }
+              if (solOwner && isValidSolanaBase58Address(solOwner)) {
+                const solSnap = await getTransferSolanaSvc()
+                  .getVaultByOwner(solOwner, solCluster)
+                  .catch(() => null);
+                const usdcMint = getSolanaUsdcMint(solCluster);
+                const solUsdcRow = solSnap?.tokens?.find(
+                  (t) => !t.isNative && (t.mint === usdcMint || t.symbol.toUpperCase() === 'USDC')
+                );
+                const solSplPol = solUsdcRow?.splPolicy;
+                const solPolicyOk = Boolean(
+                  solSplPol?.exists &&
+                    !solSplPol.paused &&
+                    numericAmount <= solSplPol.maxTx &&
+                    numericAmount <= solSplPol.remainingDaily
+                );
+                if (
+                  solSnap?.exists &&
+                  solSnap.vault &&
+                  !solSnap.vault.paused &&
+                  solSnap.vaultPda &&
+                  solSnap.treasuryPda &&
+                  solUsdcRow &&
+                  solUsdcRow.amount + 1e-7 >= numericAmount &&
+                  solPolicyOk
+                ) {
+                  const solRecipient = await resolveCrossChainRecipient({
+                    rawRecipient: finalHandle,
+                    chain: 'solana',
+                    network: solCluster,
+                    user,
+                  }).catch(() => null);
+                  if (solRecipient && solRecipient.status === 'resolved') {
+                    const decimals = solUsdcRow.decimals ?? 6;
+                    const amountBaseUnits = BigInt(
+                      Math.max(1, Math.round(numericAmount * 10 ** decimals))
+                    );
+                    return asText({
+                      status: 'REQUIRES_CLIENT_SOLANA_ZK_PROOF',
+                      executed: false,
+                      pendingSolanaZkIntent: {
+                        intentId: `sol-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                        ownerAddress: solOwner,
+                        vaultPda: solSnap.vaultPda,
+                        treasuryPda: solSnap.treasuryPda,
+                        recipientAddress: solRecipient.targetAddress,
+                        recipientHandle: solRecipient.handle,
+                        ...(solRecipient.domain ? { recipientDomain: solRecipient.domain } : {}),
+                        shortRecipient: solRecipient.displayLabel,
+                        isNative: false,
+                        mintAddress: solUsdcRow.mint,
+                        tokenProgramId: solUsdcRow.tokenProgramId || null,
+                        symbol: 'USDC',
+                        decimals,
+                        amountUi: numericAmount,
+                        amountBaseUnits: amountBaseUnits.toString(),
+                        cluster: solCluster,
+                        explorerVaultUrl: solSnap.vault?.explorerVaultUrl || null,
+                        createdAt: Date.now(),
+                      },
+                      guidedReply: `Sending ${numericAmount} USDC to ${finalHandle} from your Solana AI Vault (0 gas, no bridge needed)…`,
+                    });
+                  }
+                }
+              }
+            }
+          }
+
+          if (
+            deviceG &&
+            isValidStellarAccountId(deviceG) &&
+            stellarOwner &&
+            (isValidStellarAccountId(stellarOwner) || isValidStellarContractId(stellarOwner))
+          ) {
+            const stellarSnap =
+              cachedStellarSnap || (await getTransferStellarSvc().getVaultByOwner(stellarOwner, 'mainnet'));
+            if (!stellarSnap.programConfigured || stellarSnap.rpcWarning) {
+              return bridgeUnavailable('I couldn’t verify the linked Stellar vault. Check Stellar settings and try again.');
+            }
+            const xlmRow = stellarSnap?.tokens?.find((t) => t.symbol.toUpperCase() === 'XLM');
+            const usdcRow = stellarSnap?.tokens?.find((t) => t.symbol.toUpperCase() === 'USDC');
+
+            const isDirectBridgeSuiAsset =
+              upperAsset === 'SUI' ||
+              /^0x0*2::sui::SUI$/i.test(rawAssetClean) ||
+              upperAsset === 'USDC' ||
+              rawAssetClean.toLowerCase() === SUI_USDC_MAINNET_TYPE.toLowerCase();
+
+            // Read exact existing Sui AI Vault balance so NEAR Intents complements ONLY the shortfall!
+            let existingSuiVaultBalance = shortfall ? Number(shortfall[1]) : NaN;
+            if (!Number.isFinite(existingSuiVaultBalance)) {
+              const suiPortfolio = await getIWalletVaultPortfolio().catch(() => null);
+              if (suiPortfolio) {
+                if (upperAsset === 'SUI' || /^0x0*2::sui::SUI$/i.test(rawAssetClean)) {
+                  existingSuiVaultBalance = Number(suiPortfolio.sui?.totalAvailableSui ?? 0);
+                } else if (
+                  upperAsset === 'USDC' ||
+                  rawAssetClean.toLowerCase() === SUI_USDC_MAINNET_TYPE.toLowerCase()
+                ) {
+                  existingSuiVaultBalance = Number(suiPortfolio.usdc?.balanceHuman ?? 0);
+                } else {
+                  const matchedCoin = [
+                    ...(Array.isArray((suiPortfolio as any).tokens) ? (suiPortfolio as any).tokens : []),
+                    ...(Array.isArray((suiPortfolio as any).otherCoins) ? (suiPortfolio as any).otherCoins : []),
+                  ].find(
+                    (c: any) =>
+                      String(c?.symbol || '').toUpperCase() === upperAsset ||
+                      String(c?.coinType || '').toLowerCase() === rawAssetClean.toLowerCase()
+                  );
+                  existingSuiVaultBalance = Number(
+                    matchedCoin?.balanceHuman ?? matchedCoin?.balance ?? 0
+                  );
+                }
+              }
+            }
+            if (!Number.isFinite(existingSuiVaultBalance) || existingSuiVaultBalance < 0) {
+              existingSuiVaultBalance = 0;
+            }
+            const effectiveShortfallUi =
+              existingSuiVaultBalance > 1e-6 && existingSuiVaultBalance + 1e-7 < numericAmount
+                ? Math.max(0.0001, Number((numericAmount - existingSuiVaultBalance).toFixed(6)))
+                : numericAmount;
+
+            let desiredSymbol = upperAsset;
+            let estimatedBridgeUsdcNeeded: number | null = null;
+            if (!isDirectBridgeSuiAsset) {
+              const spotQuote = await spotProtocolRouterSingleton
+                .getBestSwapQuote({
+                  fromAsset: rawAssetClean,
+                  toAsset: 'USDC',
+                  amount: effectiveShortfallUi,
+                  slippageBps: 150,
+                })
+                .catch(() => null);
+              if (spotQuote?.bestRoute?.estimatedOutput && spotQuote.bestRoute.estimatedOutput > 0) {
+                desiredSymbol = spotQuote.fromToken.symbol || upperAsset;
+                // Add 6% Sui DEX slippage + protocol fee cushion so post-bridge USDC->desiredAsset yields >= exact shortfall
+                estimatedBridgeUsdcNeeded = Number(
+                  (spotQuote.bestRoute.estimatedOutput * 1.06).toFixed(4)
+                );
+              }
+            }
+
+            const autoPlan = await nearIntentsServiceSingleton.planSuiAutoBridgeFromStellar({
+              user,
+              principalKey: getAuthPrincipalKey(user),
+              suiVaultId: selfVaultId,
+              existingSuiVaultBalance,
+              stellarVaultOwnerAddress: stellarOwner,
+              stellarDeviceG: deviceG,
+              stellarVaultContractId: stellarSnap?.vaultContractId || null,
+              stellarVaultExists: Boolean(stellarSnap?.exists && stellarSnap?.vault),
+              stellarVaultXlmBalance: Number(xlmRow?.vaultAmount ?? xlmRow?.amount ?? 0),
+              stellarVaultUsdcBalance: Number(usdcRow?.vaultAmount ?? usdcRow?.amount ?? 0),
+              desiredAsset: rawAssetClean,
+              desiredSymbol,
+              transferAmountUi: numericAmount,
+              transferAmountRaw: amountRaw || null,
+              estimatedBridgeUsdcNeeded,
+              finalRecipientAddress: resolvedRecipient,
+              finalRecipientHandle: finalHandle,
+              finalRecipientDomain: resolvedSuinsName || null,
+              finalRecipientDisplay: resolution.displayLabel,
+              isExternalRecipient: resolution.isExternal,
+            });
+
+            if (autoPlan.kind === 'near_intents_auto_bridge') {
+              return asText({
+                status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
+                executed: false,
+                pendingNearIntentsSwap: autoPlan.pendingNearIntentsSwap,
+                guidedReply: autoPlan.guidedReply,
+              });
+            }
+            return bridgeUnavailable(autoPlan.reason);
+          }
+          return bridgeUnavailable('I couldn’t identify a linked Stellar signing account. Check Stellar settings.');
+        } catch {
+          return bridgeUnavailable('I couldn’t verify the Stellar balance or get a bridge quote. Try again in a moment.');
+        }
+      }
+      throw sendErr;
+    }
     return asText({
       ...(result && typeof result === 'object' ? result : { result }),
       isExternal: resolution.isExternal,

@@ -110,7 +110,7 @@ function renderLinkedMemoLine(line: string, lineKey: number) {
 
 function verdictStyle(verdict?: string | null) {
   if (verdict === 'ALLOW') {
-    return { bg: 'rgba(16, 185, 129, 0.16)', fg: '#34d399', border: 'rgba(16, 185, 129, 0.4)' };
+    return { bg: 'var(--hig-green-soft)', fg: '#34d399', border: 'rgba(16, 185, 129, 0.4)' };
   }
   if (verdict === 'CAUTION') {
     return { bg: 'rgba(245, 158, 11, 0.16)', fg: '#fbbf24', border: 'rgba(245, 158, 11, 0.4)' };
@@ -449,7 +449,7 @@ export default function SolanaRailPanel({
 
   const pal = isDark
     ? {
-        cardBg: 'rgba(14, 14, 14, 0.88)',
+        cardBg: 'var(--hig-surface)',
         subBg: 'rgba(255, 255, 255, 0.04)',
         rowBg: 'rgba(255, 255, 255, 0.04)',
         border: 'rgba(255, 186, 120, 0.22)',
@@ -457,12 +457,12 @@ export default function SolanaRailPanel({
         text: '#fff7ed',
         muted: 'rgba(255, 247, 237, 0.65)',
         accent: '#ffa88c',
-        accentBg: 'rgba(251, 52, 1, 0.14)',
+        accentBg: 'var(--hig-tint-soft)',
         accentBorder: 'rgba(251, 52, 1, 0.35)',
         inputBg: 'rgba(255, 255, 255, 0.06)',
         inputBorder: 'rgba(255, 255, 255, 0.14)',
         green: '#34d399',
-        greenBg: 'rgba(16, 185, 129, 0.12)',
+        greenBg: 'var(--hig-green-soft)',
         greenBorder: 'rgba(16, 185, 129, 0.32)',
         btnGhostBg: 'rgba(255, 255, 255, 0.08)',
         btnGhostText: '#fff7ed',
@@ -1056,7 +1056,7 @@ export default function SolanaRailPanel({
 
   // Market / Studio Drawer mode (4th tab alongside Tokens & DEX, Sui NFTs, Curves)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, color: '#fff7ed' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, color: 'var(--hig-label)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: '#ffa88c' }}>
           Solana ZK Rail + CoinGecko Guard
@@ -1069,8 +1069,8 @@ export default function SolanaRailPanel({
             fontSize: 10.5,
             fontWeight: 700,
             color: '#34d399',
-            background: 'rgba(16,185,129,0.12)',
-            border: '1px solid rgba(16,185,129,0.3)',
+            background: 'var(--hig-green-soft)',
+            border: '1px solid var(--hig-green-border)',
             padding: '3px 8px',
             borderRadius: 999,
             textDecoration: 'none',
@@ -1092,9 +1092,9 @@ export default function SolanaRailPanel({
                 fontSize: 10.5,
                 padding: '4px 8px',
                 borderRadius: 999,
-                background: 'rgba(255,255,255,0.05)',
-                border: '1px solid rgba(255,255,255,0.12)',
-                color: '#e2e8f0',
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-label)',
                 cursor: 'pointer',
                 textAlign: 'left',
               }}
@@ -1123,8 +1123,8 @@ export default function SolanaRailPanel({
               padding: '6px 6px',
               borderRadius: 8,
               border: subTab === k ? '1px solid #fb3401' : '1px solid rgba(255,255,255,0.1)',
-              background: subTab === k ? 'rgba(251,52,1,0.22)' : 'rgba(255,255,255,0.03)',
-              color: subTab === k ? '#fff1ec' : '#94a3b8',
+              background: subTab === k ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.03)',
+              color: subTab === k ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
               fontSize: 11,
               fontWeight: 700,
               cursor: 'pointer',
@@ -1140,7 +1140,7 @@ export default function SolanaRailPanel({
       {txReceipt && (
         <div style={{ fontSize: 11.5, color: '#34d399', display: 'flex', justifyContent: 'space-between', gap: 6 }}>
           <span>{txReceipt.label}</span>
-          <a href={txReceipt.explorerUrl} target="_blank" rel="noreferrer" style={{ color: '#6ee7b7', fontWeight: 700 }}>
+          <a href={txReceipt.explorerUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--hig-green)', fontWeight: 700 }}>
             Explorer
           </a>
         </div>
@@ -1187,7 +1187,7 @@ export default function SolanaRailPanel({
             <ShimmerListRows count={3} dark compact label="Auditing Solana token" />
           )}
           {ddResult && (
-            <div style={{ padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', fontSize: 11.5 }}>
+            <div style={{ padding: 10, borderRadius: 10, background: 'var(--hig-surface-secondary)', border: '1px solid rgba(255,255,255,0.1)', fontSize: 11.5 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
                 <strong>
                   {ddResult.token?.name} ({ddResult.token?.symbol})
@@ -1197,7 +1197,7 @@ export default function SolanaRailPanel({
                 </span>
               </div>
               {ddResult.memo ? (
-                <div style={{ color: '#e2e8f0' }}>
+                <div style={{ color: 'var(--hig-label)' }}>
                   {String(ddResult.memo)
                     .split('\n')
                     .filter(Boolean)
@@ -1222,7 +1222,7 @@ export default function SolanaRailPanel({
                 </>
               )}
               {whyResult?.drivers?.length > 0 && (
-                <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)', color: '#cbd5e1' }}>
+                <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--hig-separator)', color: 'var(--hig-label-secondary)' }}>
                   <strong>Why Moved:</strong>
                   {whyResult.drivers.slice(0, 3).map((d: string, i: number) => (
                     <div key={i} style={{ marginTop: 2 }}>
@@ -1260,7 +1260,7 @@ export default function SolanaRailPanel({
           )}
           {scoutResult && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11.5 }}>
-              <div style={{ color: '#cbd5e1' }}>
+              <div style={{ color: 'var(--hig-label-secondary)' }}>
                 {scoutResult.usedMegafilter ? 'Analyst Pro Megafilter' : 'CoinGecko Onchain'}:{' '}
                 <strong style={{ color: '#34d399' }}>{scoutResult.passedCount} passed</strong> /{' '}
                 {scoutResult.totalScanned} scanned
@@ -1271,7 +1271,7 @@ export default function SolanaRailPanel({
                   style={{
                     padding: 8,
                     borderRadius: 9,
-                    background: 'rgba(255,255,255,0.04)',
+                    background: 'var(--hig-surface-secondary)',
                     border: '1px solid rgba(255,255,255,0.1)',
                   }}
                 >
@@ -1281,7 +1281,7 @@ export default function SolanaRailPanel({
                     </span>
                     <span>${p.priceUsd?.toPrecision?.(4) ?? 'N/A'}</span>
                   </div>
-                  <div style={{ color: '#94a3b8', marginTop: 2 }}>{p.scoutNote}</div>
+                  <div style={{ color: 'var(--hig-label-tertiary)', marginTop: 2 }}>{p.scoutNote}</div>
                 </div>
               ))}
               <div style={{ fontSize: 10.5, color: '#34d399' }}>{scoutResult.attribution}</div>

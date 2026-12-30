@@ -10,11 +10,16 @@ import {
 import {
   backendFetch,
   clearBackendSession,
+  ensureBackendSessionToken,
   exchangeGoogleIdTokenForSession,
   getStoredBackendSessionUser,
   hasActiveGoogleAuthSession,
+  requestAppleAuthorizeUrl,
   revokeBackendSessionOnServer,
+  startEmailOtpSignIn,
   storeSession,
+  verifyEmailOtpSignIn,
+  type EmailOtpStartResult,
 } from './backendFetch';
 import {
   bindLocalZkSecretToIdentityId,
@@ -22,6 +27,7 @@ import {
   saveLocalZkSecret,
 } from './zkClient';
 import { normalizeBackendOrigin, parseApiJsonResponse } from './backendUrl';
+import { normalizeHistoryPanelData } from './historyVoiceCommands';
 
 const LOCAL_BACKEND_URL =
   normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL) || 'http://localhost:3001';
@@ -121,7 +127,7 @@ export interface GoogleAuthSession {
   agentCallName?: string | null;
   agentPronunciation?: string | null;
   gasStationTxDigest?: string | null;
-  authMode: 'google_oauth';
+  authMode: 'google_oauth' | 'apple_oauth' | 'email_otp';
 }
 
 const PROFILE_NAMESPACE_PREFIX = 'iwallet:profile:';
@@ -379,7 +385,14 @@ export async function verifyIIdentityOnChain(
   const reqPromise = (async (): Promise<OnChainIWalletVerification | null> => {
     try {
       const qs = `address=${encodeURIComponent(normalizedAddr)}${force ? '&force=1' : ''}`;
-      const res = await fetch(`/api/balance?${qs}`, { cache: 'no-store' });
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8_000);
+      let res: Response;
+      try {
+        res = await fetch(`/api/balance?${qs}`, { cache: 'no-store', signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
       if (!res.ok) return null;
       const data = await res.json();
       if (!data || data.error) return null;
@@ -512,7 +525,16 @@ export function getStoredGoogleSession(): GoogleAuthSession | null {
     agentCallName: hasVerifiedVault ? safeProfile?.agentCallName || null : null,
     agentPronunciation: hasVerifiedVault ? safeProfile?.agentPronunciation || null : null,
     gasStationTxDigest: scopedSuins ? safeProfile?.gasStationTxDigest || null : null,
-    authMode: 'google_oauth',
+    authMode:
+      safeProfile?.authMode === 'apple_oauth'
+        ? 'apple_oauth'
+        : safeProfile?.authMode === 'email_otp'
+          ? 'email_otp'
+          : backendUser?.method === 'apple'
+            ? 'apple_oauth'
+            : backendUser?.method === 'email'
+              ? 'email_otp'
+              : 'google_oauth',
   };
 }
 
@@ -571,7 +593,7 @@ export function saveGoogleSession(session: GoogleAuthSession): void {
     agentCallName: session.agentCallName?.trim() || null,
     agentPronunciation: session.agentPronunciation?.trim() || null,
     gasStationTxDigest: cleanSuins && session.gasStationTxDigest ? session.gasStationTxDigest : null,
-    authMode: 'google_oauth',
+    authMode: session.authMode || 'google_oauth',
   };
 
   try {
@@ -639,14 +661,6 @@ export function clearGoogleSession(): void {
     if (activeKey) {
       window.localStorage.removeItem(buildNamespacedProfileKey(activeKey));
     }
-    const toRemove: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith(PROFILE_NAMESPACE_PREFIX)) {
-        toRemove.push(k);
-      }
-    }
-    toRemove.forEach((k) => window.localStorage.removeItem(k));
   } catch {
     // ignore
   }
@@ -702,7 +716,29 @@ function formatWebAuthnError(err: unknown, mode: 'create' | 'recover' | 'sign'):
   return err instanceof Error ? err : new Error(msg || 'WebAuthn Passkey operation failed.');
 }
 
-function createPasskeySigner(passkeyPublicKey: string, rpIdOverride?: string): PasskeyKeypair {
+function base64UrlToUint8Array(raw: string): Uint8Array<ArrayBuffer> | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  try {
+    const b64 = clean.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    const bin = atob(b64 + pad);
+    const buf = new ArrayBuffer(bin.length);
+    const out = new Uint8Array(buf);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function createPasskeySigner(
+  passkeyPublicKey: string,
+  rpIdOverride?: string,
+  passkeyCredentialId?: string | null
+): PasskeyKeypair {
   if (typeof window === 'undefined' || !window.PublicKeyCredential) {
     throw new Error('WebAuthn Passkeys are not supported in this browser.');
   }
@@ -711,17 +747,65 @@ function createPasskeySigner(passkeyPublicKey: string, rpIdOverride?: string): P
     throw new Error('Missing Passkey public key. Recover or create a Passkey profile first.');
   }
   const pk = new PasskeyPublicKey(cleanPk);
-  const provider = new BrowserPasskeyProvider('iWallet', {
+  const rpId = (rpIdOverride || resolveWebAuthnRpId()).trim();
+  const activeSession = getStoredGoogleSession();
+  const resolvedCredId =
+    (passkeyCredentialId || '').trim() ||
+    (activeSession?.passkeyPublicKey?.trim() === cleanPk
+      ? (activeSession.passkeyCredentialId || '').trim()
+      : '');
+  const credBytes = resolvedCredId ? base64UrlToUint8Array(resolvedCredId) : null;
+
+  const rawProvider = new BrowserPasskeyProvider('iWallet', {
     rp: {
       name: 'iWallet',
-      id: (rpIdOverride || resolveWebAuthnRpId()).trim(),
+      id: rpId,
     },
     timeout: 180_000,
     authenticatorSelection: {
       userVerification: 'preferred',
     },
   });
-  return new PasskeyKeypair(pk.toRawBytes(), provider);
+
+  // Pass explicit rpId + allowCredentials so users with multiple emails (e.g. Gmail + Yahoo/Outlook)
+  // on the same device sign immediately with the exact matching Passkey without picking the wrong one.
+  type PasskeyGetResult = Awaited<ReturnType<PasskeyProvider['get']>>;
+  const scopedProvider: PasskeyProvider = {
+    create: () => rawProvider.create(),
+    get: async (challenge): Promise<PasskeyGetResult> => {
+      const challengeBuf = new Uint8Array(new ArrayBuffer(challenge.byteLength));
+      challengeBuf.set(challenge);
+      if (credBytes) {
+        try {
+          const scoped = (await navigator.credentials.get({
+            publicKey: {
+              challenge: challengeBuf,
+              rpId,
+              allowCredentials: [{ id: credBytes, type: 'public-key' }],
+              userVerification: 'preferred',
+              timeout: 180_000,
+            },
+          })) as PasskeyGetResult | null;
+          if (scoped) return scoped;
+        } catch (err) {
+          const name = err instanceof Error ? err.name : '';
+          // Only fall back to discoverable credential picker if the authenticator didn't recognize credId;
+          // if the user explicitly cancelled, propagate immediately instead of double-prompting.
+          if (name === 'AbortError') throw err;
+        }
+      }
+      return (await navigator.credentials.get({
+        publicKey: {
+          challenge: challengeBuf,
+          rpId,
+          userVerification: 'preferred',
+          timeout: 180_000,
+        },
+      })) as PasskeyGetResult;
+    },
+  };
+
+  return new PasskeyKeypair(pk.toRawBytes(), scopedProvider);
 }
 
 /**
@@ -1071,12 +1155,42 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
     intent: pendingTx.intent,
   });
 
+  return hydrateAuthenticatedProfileSession({
+    email: gmail,
+    sub: googleSub,
+    name: googleName,
+    picture: googlePicture,
+    authMode: 'google_oauth',
+  });
+}
+
+async function hydrateAuthenticatedProfileSession(params: {
+  email: string;
+  sub?: string | null;
+  name?: string | null;
+  picture?: string | null;
+  authMode: 'google_oauth' | 'apple_oauth' | 'email_otp';
+}) {
+  const gmail = params.email.trim().toLowerCase();
+  const googleSub = params.sub ? String(params.sub) : null;
+  const googleName = params.name ? String(params.name).trim() : null;
+  const googlePicture = params.picture ? String(params.picture).trim() : null;
+
   migrateLegacyProfileIfPresent();
   const existingUserProfile = readNamespacedProfile(gmail);
   window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, gmail);
 
   try {
-    const checkRes = await backendFetch(`${getBackendBaseUrl()}/api/user-account`);
+    const accountCtrl = new AbortController();
+    const accountTimer = setTimeout(() => accountCtrl.abort(), 12_000);
+    let checkRes: Response;
+    try {
+      checkRes = await backendFetch(`${getBackendBaseUrl()}/api/user-account`, {
+        signal: accountCtrl.signal,
+      });
+    } finally {
+      clearTimeout(accountTimer);
+    }
     if (checkRes.ok) {
       const checkData = await checkRes.json();
       if (checkData?.session?.token && checkData?.session?.expiresAt) {
@@ -1121,7 +1235,7 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
             agentCallName: checkData.account.agentCallName || null,
             agentPronunciation: checkData.account.agentPronunciation || null,
             gasStationTxDigest: checkData.account.gasStationTxDigest || null,
-            authMode: 'google_oauth',
+            authMode: params.authMode,
           };
           saveGoogleSession(restoredSession);
 
@@ -1135,7 +1249,7 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
       }
     }
   } catch {
-    // Proceed with authenticated Google session; onboarding modal provisions Passkey + IIdentityV2
+    // Proceed with authenticated session; onboarding modal provisions Passkey + IIdentityV2
   }
 
   const pendingPk = readTabPendingPasskey(gmail);
@@ -1166,7 +1280,7 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
     onChainVerified: false,
     agentCallName: null,
     agentPronunciation: null,
-    authMode: 'google_oauth',
+    authMode: params.authMode,
   };
   saveGoogleSession(initialSession);
 
@@ -1176,6 +1290,65 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
     receipt: null,
     portfolio: null,
   };
+}
+
+/** Starts Sign in with Apple via server-bound state + nonce and redirects to Apple OIDC. */
+export async function startAppleOAuthRedirect(
+  intent: AuthFlowIntent = 'login'
+): Promise<void> {
+  const backendOrigin = new URL(getBackendBaseUrl()).origin;
+  const redirectUri = `${window.location.origin}/auth/apple/callback`;
+  const { authorizeUrl } = await requestAppleAuthorizeUrl(backendOrigin, {
+    redirectUri,
+    intent,
+  });
+  clearBackendSession();
+  window.location.href = authorizeUrl;
+}
+
+/** Completes Apple `form_post` sign-in after the HttpOnly cookie was set by `/auth/apple/callback`. */
+export async function completeAppleCookieCallback() {
+  const backendOrigin = new URL(getBackendBaseUrl()).origin;
+  const token = await ensureBackendSessionToken(backendOrigin, { forceRefresh: true });
+  const user = getStoredBackendSessionUser();
+  if (!token || !user?.gmail) {
+    throw new Error('Could not restore your Apple sign-in session. Please try again.');
+  }
+  return hydrateAuthenticatedProfileSession({
+    email: user.gmail,
+    sub: user.sub || null,
+    name: user.name || null,
+    picture: user.picture || null,
+    authMode: 'apple_oauth',
+  });
+}
+
+/** Step 1 of Personal Email sign-in: sends a 6-digit verification code to any email address. */
+export async function requestEmailSignInCode(
+  email: string,
+  intent: AuthFlowIntent = 'login'
+): Promise<EmailOtpStartResult> {
+  const backendOrigin = new URL(getBackendBaseUrl()).origin;
+  return startEmailOtpSignIn(backendOrigin, { email, intent });
+}
+
+/** Step 2 of Personal Email sign-in: verifies the 6-digit code and hydrates the user's vault profile. */
+export async function completeEmailOtpSignIn(params: {
+  email: string;
+  code: string;
+  challengeId?: string;
+}) {
+  clearBackendSession();
+  const backendOrigin = new URL(getBackendBaseUrl()).origin;
+  const exchanged = await verifyEmailOtpSignIn(backendOrigin, params);
+  const email = (exchanged.user?.gmail || params.email).trim().toLowerCase();
+  return hydrateAuthenticatedProfileSession({
+    email,
+    sub: exchanged.user?.sub || null,
+    name: exchanged.user?.name || email.split('@')[0] || null,
+    picture: exchanged.user?.picture || null,
+    authMode: 'email_otp',
+  });
 }
 
 /**
@@ -1380,7 +1553,7 @@ export async function provisionAgentIWallet(params: {
     agentPronunciation:
       data.agentPronunciation || params.agentPronunciation || params.agentCallName || null,
     gasStationTxDigest: data.gasStationTxDigest || null,
-    authMode: 'google_oauth',
+    authMode: existing?.authMode || 'google_oauth',
   };
   saveGoogleSession(session);
 
@@ -1717,6 +1890,7 @@ export interface PendingOwnerSendState {
   amountFormatted?: string;
   amount?: string;
   remainingFormatted?: string;
+  offrampOrderId?: string;
 }
 
 export async function resolveTransferRecipientApi(
@@ -2378,7 +2552,6 @@ export async function fetchAccountHistory(params?: {
   addrCursor?: string | null;
   rowOffset?: number;
 }) {
-  const { normalizeHistoryPanelData } = await import('./historyVoiceCommands');
   const qs = new URLSearchParams();
   if (params?.target && params.target.trim()) qs.set('target', params.target.trim());
   if (params?.protocol && params.protocol.trim()) qs.set('protocol', params.protocol.trim());

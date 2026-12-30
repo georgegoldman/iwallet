@@ -424,8 +424,8 @@ export function VaultSendAssetsCard({
     <div
       style={{
         background:
-          'linear-gradient(180deg, rgba(16, 185, 129, 0.08) 0%, rgba(15, 23, 42, 0.72) 100%)',
-        border: '1px solid rgba(52, 211, 153, 0.34)',
+          'var(--hig-surface)',
+        border: '1px solid var(--hig-green-border)',
         borderRadius: 20,
         padding: isMobile ? 18 : 22,
         display: 'flex',
@@ -443,10 +443,10 @@ export function VaultSendAssetsCard({
         }}
       >
         <div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: '#a7f3d0' }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-green)' }}>
             Send Assets (On &amp; Off Platform)
           </div>
-          <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.65)', marginTop: 2 }}>
+          <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', marginTop: 2 }}>
             Send to any <code>@username</code>, <code>.iwallet.sui</code>, external{' '}
             <code>.sui</code> domain, saved contact, or external <code>0x…</code> Sui address.
           </div>
@@ -459,11 +459,11 @@ export function VaultSendAssetsCard({
             borderRadius: 999,
             background: effectiveUsePasskey
               ? 'rgba(255, 148, 41, 0.16)'
-              : 'rgba(16, 185, 129, 0.16)',
+              : 'var(--hig-green-soft)',
             border: effectiveUsePasskey
               ? '1px solid rgba(253, 186, 116, 0.42)'
-              : '1px solid rgba(52, 211, 153, 0.38)',
-            color: effectiveUsePasskey ? '#fed7aa' : '#6ee7b7',
+              : '1px solid var(--hig-green-border)',
+            color: effectiveUsePasskey ? 'var(--hig-orange)' : 'var(--hig-green)',
           }}
         >
           {effectiveUsePasskey ? 'Passkey Direct (No Cap)' : 'ZK Proof (Within Cap)'}
@@ -472,7 +472,7 @@ export function VaultSendAssetsCard({
 
       {/* Recipient input */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+        <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-orange)' }}>
           Recipient (@username, external .sui, or 0x… Sui address)
         </label>
         <input
@@ -484,11 +484,11 @@ export function VaultSendAssetsCard({
           style={{
             width: '100%',
             boxSizing: 'border-box',
-            background: 'rgba(0, 0, 0, 0.36)',
-            border: '1px solid rgba(255, 255, 255, 0.16)',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
             borderRadius: 11,
             padding: '10px 12px',
-            color: '#fff7ed',
+            color: 'var(--hig-label)',
             fontSize: 12.5,
             fontFamily: 'monospace',
             outline: 'none',
@@ -511,13 +511,13 @@ export function VaultSendAssetsCard({
                   fontWeight: 600,
                   background:
                     recipientInput.trim().toLowerCase() === u.handle.toLowerCase()
-                      ? 'rgba(16, 185, 129, 0.24)'
+                      ? 'var(--hig-green-soft)'
                       : 'rgba(255, 255, 255, 0.06)',
                   border:
                     recipientInput.trim().toLowerCase() === u.handle.toLowerCase()
-                      ? '1px solid rgba(52, 211, 153, 0.5)'
-                      : '1px solid rgba(255, 255, 255, 0.12)',
-                  color: '#e2e8f0',
+                      ? '1px solid var(--hig-green-border)'
+                      : '1px solid var(--hig-separator)',
+                  color: 'var(--hig-label)',
                   cursor: 'pointer',
                 }}
               >
@@ -529,7 +529,7 @@ export function VaultSendAssetsCard({
 
         {/* Live on-chain verification badge */}
         {resolvingRecipient && (
-          <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
+          <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>
             Verifying recipient on Sui Testnet…
           </div>
         )}
@@ -547,13 +547,13 @@ export function VaultSendAssetsCard({
               flexWrap: 'wrap',
               background: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? 'rgba(251, 52, 1, 0.14)'
-                  : 'rgba(16, 185, 129, 0.12)'
+                  ? 'var(--hig-tint-soft)'
+                  : 'var(--hig-green-soft)'
                 : 'rgba(244, 63, 94, 0.12)',
               border: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? '1px solid rgba(251, 52, 1, 0.4)'
-                  : '1px solid rgba(52, 211, 153, 0.35)'
+                  ? '1px solid var(--hig-tint-border)'
+                  : '1px solid var(--hig-green-border)'
                 : '1px solid rgba(244, 63, 94, 0.35)',
               color: isRecipientValid
                 ? resolvedRecipient.isExternal
@@ -617,8 +617,8 @@ export function VaultSendAssetsCard({
                   onClick={() => setRecipientInput(resolvedRecipient.suggestions![0].name)}
                   style={{
                     background: 'rgba(16, 185, 129, 0.2)',
-                    border: '1px solid rgba(52, 211, 153, 0.45)',
-                    color: '#a7f3d0',
+                    border: '1px solid var(--hig-green-border)',
+                    color: 'var(--hig-green)',
                     borderRadius: 7,
                     padding: '3px 9px',
                     fontSize: 11,
@@ -642,7 +642,7 @@ export function VaultSendAssetsCard({
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>Asset</label>
+          <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-orange)' }}>Asset</label>
           <select
             disabled={busy || Boolean(preparedPasskeySend)}
             value={selectedBalance?.coinType || ''}
@@ -651,11 +651,11 @@ export function VaultSendAssetsCard({
               setSendAll(false);
             }}
             style={{
-              background: 'rgba(0, 0, 0, 0.42)',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
               borderRadius: 11,
               padding: '10px 11px',
-              color: '#fff7ed',
+              color: 'var(--hig-label)',
               fontSize: 12.5,
               fontWeight: 600,
               outline: 'none',
@@ -665,7 +665,7 @@ export function VaultSendAssetsCard({
               <option
                 key={b.coinType}
                 value={b.coinType}
-                style={{ background: '#141218', color: '#fff7ed' }}
+                style={{ background: '#141218', color: 'var(--hig-label)' }}
               >
                 {b.symbol} — {b.formattedBalance}
               </option>
@@ -675,7 +675,7 @@ export function VaultSendAssetsCard({
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+            <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-orange)' }}>
               Amount ({selectedBalance?.symbol || 'SUI'})
             </label>
             <div style={{ display: 'flex', gap: 4 }}>
@@ -694,8 +694,8 @@ export function VaultSendAssetsCard({
                       q.pct === 1 && sendAll
                         ? 'rgba(16, 185, 129, 0.28)'
                         : 'rgba(255, 255, 255, 0.08)',
-                    border: '1px solid rgba(255, 255, 255, 0.16)',
-                    color: '#fed7aa',
+                    border: '1px solid var(--hig-separator)',
+                    color: 'var(--hig-orange)',
                     borderRadius: 6,
                     padding: '2px 7px',
                     fontSize: 10,
@@ -723,11 +723,11 @@ export function VaultSendAssetsCard({
             style={{
               width: '100%',
               boxSizing: 'border-box',
-              background: 'rgba(0, 0, 0, 0.36)',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
+              background: 'var(--hig-surface-secondary)',
+              border: '1px solid var(--hig-separator)',
               borderRadius: 11,
               padding: '10px 12px',
-              color: '#fff7ed',
+              color: 'var(--hig-label)',
               fontSize: 13,
               fontFamily: 'monospace',
               outline: 'none',
@@ -746,12 +746,12 @@ export function VaultSendAssetsCard({
             gap: 8,
             flexWrap: 'wrap',
             fontSize: 11.2,
-            color: 'rgba(255, 247, 237, 0.72)',
+            color: 'var(--hig-label-secondary)',
           }}
         >
           <span>
             {isRecipientTrusted ? (
-              <span style={{ color: '#6ee7b7' }}>
+              <span style={{ color: 'var(--hig-green)' }}>
                 <strong>Trusted Allowlist (No Agent Cap)</strong> — sends to this address run
                 autonomously via ZK proof with zero Passkey validation.
               </span>
@@ -766,7 +766,7 @@ export function VaultSendAssetsCard({
             ) : (
               <>
                 Remaining agent limit:{' '}
-                <strong style={{ color: '#a7f3d0' }}>
+                <strong style={{ color: 'var(--hig-green)' }}>
                   {formatTrimmedAmount(
                     remainingPolicyInfo.remainingHuman,
                     selectedBalance.decimals
@@ -784,7 +784,7 @@ export function VaultSendAssetsCard({
                 alignItems: 'center',
                 gap: 5,
                 cursor: 'pointer',
-                color: '#fed7aa',
+                color: 'var(--hig-orange)',
                 fontWeight: 600,
               }}
             >
@@ -801,7 +801,7 @@ export function VaultSendAssetsCard({
       )}
 
       {parsedAmountNum > availableHuman + 1e-12 && selectedBalance && (
-        <div style={{ fontSize: 11.5, color: '#fda4af' }}>
+        <div style={{ fontSize: 11.5, color: 'var(--hig-red)' }}>
           Requested amount exceeds your available {selectedBalance.formattedBalance}.
         </div>
       )}
@@ -810,7 +810,7 @@ export function VaultSendAssetsCard({
         <div
           style={{
             fontSize: 11.8,
-            color: '#fda4af',
+            color: 'var(--hig-red)',
             background: 'rgba(244, 63, 94, 0.12)',
             border: '1px solid rgba(244, 63, 94, 0.35)',
             borderRadius: 10,
@@ -826,9 +826,9 @@ export function VaultSendAssetsCard({
         <div
           style={{
             fontSize: 11.8,
-            color: '#6ee7b7',
-            background: 'rgba(16, 185, 129, 0.13)',
-            border: '1px solid rgba(52, 211, 153, 0.36)',
+            color: 'var(--hig-green)',
+            background: 'var(--hig-green-soft)',
+            border: '1px solid var(--hig-green-border)',
             borderRadius: 10,
             padding: '8px 11px',
             lineHeight: 1.45,
@@ -840,7 +840,7 @@ export function VaultSendAssetsCard({
               href={successInfo.txUrl}
               target="_blank"
               rel="noreferrer"
-              style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 700 }}
+              style={{ color: 'var(--hig-tint)', textDecoration: 'underline', fontWeight: 700 }}
             >
               View on Suiscan ↗
             </a>
@@ -904,12 +904,12 @@ export function VaultSendAssetsCard({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div
             style={{
-              background: 'rgba(251, 52, 1, 0.12)',
-              border: '1px solid rgba(251, 52, 1, 0.4)',
+              background: 'var(--hig-tint-soft)',
+              border: '1px solid var(--hig-tint-border)',
               borderRadius: 10,
               padding: '8px 11px',
               fontSize: 11.5,
-              color: '#ffddd1',
+              color: 'var(--hig-tint)',
               lineHeight: 1.45,
             }}
           >
@@ -942,9 +942,9 @@ export function VaultSendAssetsCard({
               disabled={busy}
               onClick={() => setPreparedPasskeySend(null)}
               style={{
-                background: 'rgba(255, 255, 255, 0.08)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                color: '#fed7aa',
+                background: 'var(--hig-fill-tertiary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-orange)',
                 borderRadius: 12,
                 padding: '11px 14px',
                 fontSize: 12,

@@ -536,6 +536,8 @@ export async function getRecentAssetTransfers(
 
 export type VaultTransactionProtocol =
   | 'iwallet'
+  | 'naira_linq'
+  | 'pay_link'
   | 'payroll'
   | 'deepbook'
   | 'memcoin'
@@ -1000,11 +1002,38 @@ export interface IWalletUserAgentRecord {
 }
 
 const LATEST_AGENT_CACHE_TTL_MS = 15_000;
+const MAX_LATEST_AGENT_CACHE_KEYS = 8_000;
+const MAX_AGENTS_LIST_CACHE_KEYS = 4_000;
 const latestAgentCache = new Map<
   string,
   { value: IWalletUserAgentRecord | undefined; expiresAt: number }
 >();
 const latestAgentInFlight = new Map<string, Promise<IWalletUserAgentRecord | undefined>>();
+const agentsListCache = new Map<
+  string,
+  { value: IWalletUserAgentRecord[]; expiresAt: number }
+>();
+const agentsListInFlight = new Map<string, Promise<IWalletUserAgentRecord[]>>();
+
+function pruneBoundedExpiryCache<T extends { expiresAt: number }>(
+  cache: Map<string, T>,
+  maxKeys: number
+): void {
+  if (cache.size <= maxKeys) return;
+  const now = Date.now();
+  for (const [k, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(k);
+  }
+  if (cache.size > maxKeys) {
+    const excess = cache.size - maxKeys;
+    let removed = 0;
+    for (const k of cache.keys()) {
+      cache.delete(k);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
 
 function isLatestAgentCacheEnabled(): boolean {
   return (
@@ -1016,6 +1045,7 @@ function isLatestAgentCacheEnabled(): boolean {
 export function invalidateLatestIWalletAgentCache(keys?: Array<string | null | undefined>): void {
   if (!keys || keys.length === 0) {
     latestAgentCache.clear();
+    agentsListCache.clear();
     return;
   }
   const normalized = new Set(keys.map((k) => (k || '').trim().toLowerCase()).filter(Boolean));
@@ -1029,6 +1059,20 @@ export function invalidateLatestIWalletAgentCache(keys?: Array<string | null | u
       (val?.suins_name && normalized.has(val.suins_name.toLowerCase()))
     ) {
       latestAgentCache.delete(k);
+    }
+  }
+  for (const [k, entry] of agentsListCache.entries()) {
+    if (
+      normalized.has(k) ||
+      entry.value.some(
+        (val) =>
+          (val?.user_address && normalized.has(val.user_address.toLowerCase())) ||
+          (val?.identity_id && normalized.has(val.identity_id.toLowerCase())) ||
+          (val?.authorized_gmail && normalized.has(val.authorized_gmail.toLowerCase())) ||
+          (val?.suins_name && normalized.has(val.suins_name.toLowerCase()))
+      )
+    ) {
+      agentsListCache.delete(k);
     }
   }
 }
@@ -1099,14 +1143,41 @@ export async function saveIWalletUserAgentToDb(params: {
 export async function getIWalletAgentsForUser(userOrGmail: string): Promise<IWalletUserAgentRecord[]> {
   if (!userOrGmail || !userOrGmail.trim()) return [];
   const q = userOrGmail.trim().toLowerCase();
-  return (must(
-    await sb
-      .from('iwallet_user_agents')
-      .select('*')
-      .or(['user_address', 'identity_id', 'authorized_gmail'].map((c) => ciEq(c, q)).join(','))
-      .order('id', { ascending: false }),
-    'getIWalletAgentsForUser'
-  ) || []) as IWalletUserAgentRecord[];
+  const useCache = isLatestAgentCacheEnabled();
+  if (useCache) {
+    const cached = agentsListCache.get(q);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    const inflight = agentsListInFlight.get(q);
+    if (inflight) return inflight;
+  }
+
+  const work = (async (): Promise<IWalletUserAgentRecord[]> => {
+    const rows = (must(
+      await sb
+        .from('iwallet_user_agents')
+        .select('*')
+        .or(['user_address', 'identity_id', 'authorized_gmail'].map((c) => ciEq(c, q)).join(','))
+        .order('id', { ascending: false }),
+      'getIWalletAgentsForUser'
+    ) || []) as IWalletUserAgentRecord[];
+    if (useCache) {
+      pruneBoundedExpiryCache(agentsListCache, MAX_AGENTS_LIST_CACHE_KEYS);
+      agentsListCache.set(q, { value: rows, expiresAt: Date.now() + LATEST_AGENT_CACHE_TTL_MS });
+    }
+    return rows;
+  })();
+
+  if (!useCache) return work;
+  agentsListInFlight.set(q, work);
+  try {
+    return await work;
+  } finally {
+    if (agentsListInFlight.get(q) === work) {
+      agentsListInFlight.delete(q);
+    }
+  }
 }
 
 export async function getLatestIWalletAgentForUser(
@@ -1135,7 +1206,7 @@ export async function getLatestIWalletAgentForUser(
     ) as IWalletUserAgentRecord[] | null;
     const hit = rows?.[0];
     if (isLatestAgentCacheEnabled()) {
-      if (latestAgentCache.size > 256) latestAgentCache.clear();
+      pruneBoundedExpiryCache(latestAgentCache, MAX_LATEST_AGENT_CACHE_KEYS);
       const entry = { value: hit, expiresAt: Date.now() + LATEST_AGENT_CACHE_TTL_MS };
       latestAgentCache.set(q, entry);
       if (hit?.user_address) latestAgentCache.set(hit.user_address.toLowerCase(), entry);
@@ -1317,7 +1388,6 @@ export async function updateIWalletAgentIdentityHashInDb(params: {
     identity_hash_dec: String(params.identityHashDec).trim(),
     identity_hash_le: params.identityHashLe.replace(/^0x/i, '').trim().toLowerCase(),
     sealed_credentials_json: null,
-    updated_at: new Date().toISOString(),
   };
   if (params.txDigest !== undefined) {
     patch.tx_digest = params.txDigest;
