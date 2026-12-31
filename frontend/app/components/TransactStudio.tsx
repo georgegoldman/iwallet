@@ -15487,21 +15487,102 @@ export default function TransactStudio({
               pendingNearIntentsSwap.depositAddress && (
                 <div
                   style={{
-                    fontSize: 11,
-                    fontFamily: 'var(--iw-font-mono)',
-                    color: 'var(--hig-label)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    padding: '10px 11px',
+                    borderRadius: 11,
                     background: 'var(--hig-surface-secondary)',
                     border: '1px solid var(--hig-separator)',
-                    padding: '7px 9px',
-                    borderRadius: 9,
-                    wordBreak: 'break-all',
                   }}
                 >
-                  Deposit {pendingNearIntentsSwap.amountInFormatted}{' '}
-                  {pendingNearIntentsSwap.originSymbol} to: {pendingNearIntentsSwap.depositAddress}
-                  {pendingNearIntentsSwap.depositMemo
-                    ? ` (Memo: ${pendingNearIntentsSwap.depositMemo})`
-                    : ''}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 11, flexWrap: 'wrap' }}>
+                    <div
+                      style={{
+                        padding: 6,
+                        borderRadius: 10,
+                        background: '#ffffff',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=112x112&margin=4&data=${encodeURIComponent(
+                          pendingNearIntentsSwap.depositAddress
+                        )}`}
+                        alt="NEAR Intents cross-chain deposit QR"
+                        width={96}
+                        height={96}
+                        style={{ display: 'block', borderRadius: 4 }}
+                      />
+                    </div>
+                    <div style={{ flex: 1, minWidth: 180, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div style={{ fontSize: 12, fontWeight: 620, color: 'var(--hig-label)' }}>
+                        Send {pendingNearIntentsSwap.amountInFormatted}{' '}
+                        {pendingNearIntentsSwap.originSymbol} (
+                        {pendingNearIntentsSwap.originChain.toUpperCase()})
+                      </div>
+                      <code
+                        style={{
+                          fontSize: 11,
+                          fontFamily: 'var(--iw-font-mono)',
+                          color: 'var(--hig-label-secondary)',
+                          wordBreak: 'break-all',
+                        }}
+                      >
+                        {pendingNearIntentsSwap.depositAddress}
+                      </code>
+                      {pendingNearIntentsSwap.depositMemo && (
+                        <div style={{ fontSize: 11, fontFamily: 'var(--iw-font-mono)', color: 'var(--hig-orange)' }}>
+                          Memo: {pendingNearIntentsSwap.depositMemo}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard
+                              ?.writeText(pendingNearIntentsSwap.depositAddress || '')
+                              .catch(() => {});
+                            setNearIntentsSwapStage('Copied deposit address ✓');
+                          }}
+                          style={{
+                            padding: '5px 11px',
+                            borderRadius: 999,
+                            border: 'none',
+                            background: 'var(--hig-tint)',
+                            color: '#ffffff',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Copy Deposit Address
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard
+                              ?.writeText(String(pendingNearIntentsSwap.amountInFormatted || ''))
+                              .catch(() => {});
+                            setNearIntentsSwapStage('Copied exact amount ✓');
+                          }}
+                          style={{
+                            padding: '5px 11px',
+                            borderRadius: 999,
+                            border: '1px solid var(--hig-separator)',
+                            background: 'var(--hig-surface)',
+                            color: 'var(--hig-label)',
+                            fontSize: 11.5,
+                            fontWeight: 560,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Copy Amount
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
 

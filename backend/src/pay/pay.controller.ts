@@ -7,7 +7,9 @@ import {
   Param,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { Public } from '../auth/auth.guard.js';
 import { currentUser, getAuthPrincipalKey, requireUser } from '../auth/user-context.js';
 import {
@@ -17,6 +19,7 @@ import {
   type LinqOnrampAsset,
 } from '../naira/linq-onramp.service.js';
 import { LinqOfframpService } from '../naira/linq-offramp.service.js';
+import { extractLinqClientAuditFromRequest } from '../naira/linq-compliance-db.js';
 import { getUserRecordByAddressOrEmail } from '../user_data.js';
 import {
   PayInvoiceService,
@@ -171,8 +174,13 @@ export class PayController {
   @Public()
   @Post('invoices/:id/naira')
   @HttpCode(200)
-  async attachNaira(@Param('id') id: string, @Body() body: Record<string, any>) {
+  async attachNaira(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: Record<string, any>
+  ) {
     try {
+      const clientAudit = extractLinqClientAuditFromRequest(req);
       const rawAsset = typeof body?.asset === 'string' ? body.asset.trim().toLowerCase() : '';
       const asset =
         rawAsset === 'sui' || rawAsset === 'stellar' || rawAsset === 'xlm'
@@ -186,6 +194,8 @@ export class PayController {
         email: typeof body?.email === 'string' ? body.email : undefined,
         phone: typeof body?.phone === 'string' ? body.phone : undefined,
         nin: typeof body?.nin === 'string' ? body.nin : undefined,
+        ipAddress: clientAudit.ipAddress,
+        userAgent: clientAudit.userAgent,
       });
       return { ok: true, invoice };
     } catch (err) {

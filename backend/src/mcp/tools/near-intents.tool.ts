@@ -258,6 +258,15 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
           if (sym === 'SUI' || sym === 'DEEP' || sym === 'WAL' || sym === 'CETUS') return 'sui';
           if (sym === 'XLM') return 'stellar';
           if (sym === 'SOL') return 'sol';
+          if (sym === 'BNB') return 'bsc';
+          if (sym === 'ADA') return 'cardano';
+          if (sym === 'BTC') return 'btc';
+          if (sym === 'ETH' || sym === 'WETH') return 'eth';
+          if (sym === 'POL' || sym === 'MATIC') return 'pol';
+          if (sym === 'AVAX') return 'avax';
+          if (sym === 'NEAR' || sym === 'WNEAR') return 'near';
+          if (sym === 'TON') return 'ton';
+          if (sym === 'TRX') return 'tron';
           return '';
         };
         const normOriginChain = normalizeNearIntentsChain(

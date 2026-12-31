@@ -114,13 +114,19 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
       | undefined;
     const bankRailFeeNgn = Number(parsed.bankRailFeeNgn || 0);
 
+    const recipientLabel = parsed.recipientHandle ? String(parsed.recipientHandle) : null;
     return {
-      type: 'RECEIVE',
-      title: `₦ Naira Bank Transfer — ₦${amtNgn.toLocaleString('en-NG', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`,
-      subtitle: `${bankName} · ${acctNo} → ${amtCrypto} ${sym} (${chain})`,
+      type: recipientLabel ? 'TRANSFER' : 'RECEIVE',
+      title: recipientLabel
+        ? `₦ Naira Payment to ${recipientLabel} — ₦${amtNgn.toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`
+        : `₦ Naira Bank Transfer — ₦${amtNgn.toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`,
+      subtitle: `${bankName} · ${acctNo} → ${amtCrypto} ${sym} (${chain}${recipientLabel ? ` · ${recipientLabel}` : ''})`,
       status: 'CONFIRMED',
       timestamp: now,
       summarySteps: [
@@ -128,9 +134,12 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })} to ${bankName} (${acctNo}, ${acctName}).`,
-        `Delivers ${amtCrypto} ${sym} directly into your ${chain} vault once bank transfer confirms.`,
+        recipientLabel
+          ? `Delivers ${amtCrypto} ${sym} directly into ${recipientLabel}'s ${chain} vault once bank transfer confirms.`
+          : `Delivers ${amtCrypto} ${sym} directly into your ${chain} vault once bank transfer confirms.`,
       ],
       metrics: [
+        ...(recipientLabel ? [{ label: 'Recipient', value: recipientLabel }] : []),
         {
           label: 'Transfer Exact Amount',
           value: `₦${amtNgn.toLocaleString('en-NG', {

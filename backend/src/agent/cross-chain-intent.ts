@@ -67,6 +67,9 @@ const ASSET_TO_DEFAULT_CHAIN: Record<string, { symbol: string; chain: string }> 
   ETH: { symbol: 'ETH', chain: 'eth' },
   ETHEREUM: { symbol: 'ETH', chain: 'eth' },
   WETH: { symbol: 'ETH', chain: 'eth' },
+  BNB: { symbol: 'BNB', chain: 'bsc' },
+  ADA: { symbol: 'ADA', chain: 'cardano' },
+  CARDANO: { symbol: 'ADA', chain: 'cardano' },
   BTC: { symbol: 'BTC', chain: 'btc' },
   BITCOIN: { symbol: 'BTC', chain: 'btc' },
   NEAR: { symbol: 'NEAR', chain: 'near' },
@@ -93,6 +96,10 @@ const CHAIN_WORD_MAP: Record<string, string> = {
   solana: 'sol',
   eth: 'eth',
   ethereum: 'eth',
+  bnb: 'bsc',
+  bsc: 'bsc',
+  cardano: 'cardano',
+  ada: 'cardano',
   base: 'base',
   arb: 'arb',
   arbitrum: 'arb',
@@ -128,10 +135,10 @@ const SPOKEN_NUMBER_WORDS: Record<string, string> = {
 };
 
 const KNOWN_ASSET_TOKEN_PATTERN =
-  'SUI|DEEP|WAL|CETUS|BLUE|NAVX|SCA|AFSUI|HASUI|BUCK|LOFI|XLM|LUMENS?|STELLAR|AQUA|SHX|SOL|SOLANA|JUP|BONK|WIF|JITOSOL|USDC|USDT|ETH|ETHEREUM|BTC|BITCOIN|NEAR|AVAX|POL|MATIC|ARB|OP|TRX|TON|APT';
+  'SUI|DEEP|WAL|CETUS|BLUE|NAVX|SCA|AFSUI|HASUI|BUCK|LOFI|XLM|LUMENS?|STELLAR|AQUA|SHX|SOL|SOLANA|JUP|BONK|WIF|JITOSOL|USDC|USDT|ETH|ETHEREUM|BNB|ADA|CARDANO|BTC|BITCOIN|NEAR|AVAX|POL|MATIC|ARB|OP|TRX|TON|APT';
 
 const KNOWN_CHAIN_PATTERN =
-  'sui|stellar|sol|solana|eth|ethereum|base|arb|arbitrum|op|optimism|pol|polygon|btc|bitcoin|near|avax|avalanche|tron|ton|aptos';
+  'sui|stellar|sol|solana|eth|ethereum|bnb|bsc|cardano|ada|base|arb|arbitrum|op|optimism|pol|polygon|btc|bitcoin|near|avax|avalanche|tron|ton|aptos';
 
 const COMPOUND_MULTI_ACTION_RE =
   /\b(?:and\s+then|then\b|after\s+that|also\b|remember\b|forget\b|if\b|when\b|plus\b|before\b|while\b|split\b|payroll|bulk)\b|(?:\band\b.*\b(?:send|transfer|swap|buy|sell|launch|mint|deposit|withdraw|check|show|remember|forget|plot|chart|predict|forecast)\b)/i;

@@ -31,6 +31,10 @@ import {
   linqOnrampServiceSingleton,
   validateLinqWalletAddress,
 } from './linq-onramp.service.js';
+import {
+  upsertLinqMoneyMovement,
+  type LinqComplianceFlow,
+} from './linq-compliance-db.js';
 
 export type LinqOfframpChain = 'sui' | 'stellar';
 export type LinqOfframpCoin = 'usdc' | 'xlm';
@@ -116,6 +120,9 @@ export interface CreateLinqB2BOfframpParams {
   ownerName?: string | null;
   ownerAddress?: string | null;
   ownerIdentityId?: string | null;
+  sourceFlow?: LinqComplianceFlow;
+  ipAddress?: string | null;
+  userAgent?: string | null;
 }
 
 export interface LinqB2BOfframpOrder {
@@ -807,6 +814,49 @@ export class LinqOfframpService {
     await this.ensureHydrated();
     this.ordersById.set(order.id, order);
     await this.persist();
+    if (!this.disablePersistence) {
+      await upsertLinqMoneyMovement({
+        orderId: order.id,
+        direction: 'OFFRAMP',
+        customerRef: order.customerRef,
+        ownerGmail: order.ownerGmail ?? null,
+        ownerAddress: order.ownerAddress ?? null,
+        ownerIdentityId: order.ownerIdentityId ?? null,
+        sourceRail: order.chain === 'sui' ? 'sui_vault' : 'stellar_vault',
+        sourceIdentifier: order.ownerIdentityId || order.refundAddress || order.ownerAddress || null,
+        destinationRail: 'ngn_bank_account',
+        destinationIdentifier:
+          [order.bankName, order.bankAccount, order.accountName].filter(Boolean).join(' · ') ||
+          null,
+        chain: order.chain,
+        assetSymbol: order.coin === 'xlm' ? 'XLM' : 'USDC',
+        amountCrypto: order.amountStableCoin,
+        amountNgn: order.amountNGN,
+        amountUsdEst: order.platformFee?.notionalUsd ?? null,
+        exchangeRateNgn: order.rate,
+        platformFeeUsd: order.platformFee?.feeUsd ?? 0,
+        platformFeeNgn: order.platformFee?.feeNgn ?? 0,
+        bankCode: order.bankCode,
+        bankName: order.bankName,
+        bankAccountNumber: order.bankAccount,
+        bankAccountName: order.accountName,
+        walletAddress: order.walletAddress,
+        refundAddress: order.refundAddress,
+        status: order.status,
+        completed: order.completed,
+        failed: order.failed,
+        sourceFlow: params.sourceFlow || 'naira_offramp',
+        ipAddress: params.ipAddress ?? null,
+        userAgent: params.userAgent ?? null,
+        metadata: {
+          coin: order.coin,
+          grossVaultAmount: order.grossVaultAmount ?? order.amountStableCoin,
+          idempotencyKey: order.idempotencyKey,
+        },
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+      });
+    }
     if (!order.terminal && !this.disablePersistence) {
       this.scheduleBackgroundOrderPoll(order.id);
     }
@@ -1107,6 +1157,41 @@ export class LinqOfframpService {
       }
       existing.updatedAt = new Date().toISOString();
       await this.persist();
+      if (!this.disablePersistence) {
+        await upsertLinqMoneyMovement({
+          orderId: existing.id,
+          direction: 'OFFRAMP',
+          customerRef: existing.customerRef,
+          ownerGmail: existing.ownerGmail ?? null,
+          ownerAddress: existing.ownerAddress ?? null,
+          ownerIdentityId: existing.ownerIdentityId ?? null,
+          sourceRail: existing.chain === 'sui' ? 'sui_vault' : 'stellar_vault',
+          sourceIdentifier:
+            existing.ownerIdentityId || existing.refundAddress || existing.ownerAddress || null,
+          destinationRail: 'ngn_bank_account',
+          destinationIdentifier:
+            [existing.bankName, existing.bankAccount, existing.accountName]
+              .filter(Boolean)
+              .join(' · ') || null,
+          chain: existing.chain,
+          assetSymbol: existing.coin === 'xlm' ? 'XLM' : 'USDC',
+          amountCrypto: existing.amountStableCoin,
+          amountNgn: existing.amountNGN,
+          exchangeRateNgn: existing.rate,
+          bankCode: existing.bankCode,
+          bankName: existing.bankName,
+          bankAccountNumber: existing.bankAccount,
+          bankAccountName: existing.accountName,
+          walletAddress: existing.walletAddress,
+          refundAddress: existing.refundAddress,
+          txHash: existing.depositTxHash || null,
+          payoutRef: existing.payoutRef || null,
+          status: existing.status,
+          completed: existing.completed,
+          failed: existing.failed,
+          updatedAt: existing.updatedAt,
+        });
+      }
     }
 
     return {
@@ -1139,6 +1224,22 @@ export class LinqOfframpService {
     }
     existing.updatedAt = new Date().toISOString();
     await this.persist();
+    if (!this.disablePersistence) {
+      await upsertLinqMoneyMovement({
+        orderId: existing.id,
+        direction: 'OFFRAMP',
+        customerRef: existing.customerRef,
+        sourceRail: existing.chain === 'sui' ? 'sui_vault' : 'stellar_vault',
+        destinationRail: 'ngn_bank_account',
+        chain: existing.chain,
+        assetSymbol: existing.coin === 'xlm' ? 'XLM' : 'USDC',
+        txHash: existing.depositTxHash || null,
+        status: existing.status,
+        completed: existing.completed,
+        failed: existing.failed,
+        updatedAt: existing.updatedAt,
+      });
+    }
     if (!existing.terminal && !this.disablePersistence) {
       this.scheduleBackgroundOrderPoll(existing.id);
     }
@@ -1193,6 +1294,25 @@ export class LinqOfframpService {
       this.notifyFailedOrRefundedOfframp(existing);
     }
     await this.persist();
+    if (!this.disablePersistence) {
+      await upsertLinqMoneyMovement({
+        orderId: existing.id,
+        direction: 'OFFRAMP',
+        customerRef: existing.customerRef,
+        sourceRail: existing.chain === 'sui' ? 'sui_vault' : 'stellar_vault',
+        destinationRail: 'ngn_bank_account',
+        chain: existing.chain,
+        assetSymbol: existing.coin === 'xlm' ? 'XLM' : 'USDC',
+        txHash: existing.depositTxHash || null,
+        payoutRef: existing.payoutRef || null,
+        status: existing.status,
+        completed: existing.completed,
+        failed: existing.failed,
+        sourceFlow: 'webhook',
+        metadata: { webhookEvent: event || null },
+        updatedAt: existing.updatedAt,
+      });
+    }
     return true;
   }
 

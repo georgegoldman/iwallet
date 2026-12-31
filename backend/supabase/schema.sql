@@ -1230,3 +1230,107 @@ create index if not exists idx_system_error_events_source
   on system_error_events (source, last_seen_at desc);
 
 alter table system_error_events enable row level security;
+
+-- =============================================================================
+-- Linq B2B KYC & AML Money-Movement Compliance Ledger (Linq-only)
+-- =============================================================================
+create table if not exists linq_kyc_customers (
+  customer_ref text primary key,
+  first_name text not null default '',
+  last_name text not null default '',
+  full_name text not null default '',
+  email text,
+  phone text,
+  nin_masked text,
+  nin_last4 text,
+  nin_sha256 text,
+  kyc_provider text not null default 'linq_smile_id',
+  kyc_status text not null default 'pending',
+  verified boolean not null default false,
+  verified_at timestamptz,
+  owner_gmail text,
+  owner_address text,
+  owner_identity_id text,
+  source_flow text not null default 'naira_app',
+  ip_address text,
+  user_agent text,
+  alias_keys jsonb not null default '[]'::jsonb,
+  raw_kyc_meta jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_linq_kyc_email_ci
+  on linq_kyc_customers (lower(email));
+create index if not exists idx_linq_kyc_owner_gmail_ci
+  on linq_kyc_customers (lower(owner_gmail));
+create index if not exists idx_linq_kyc_nin_sha256
+  on linq_kyc_customers (nin_sha256);
+create index if not exists idx_linq_kyc_verified_updated
+  on linq_kyc_customers (verified, updated_at desc);
+
+alter table linq_kyc_customers enable row level security;
+
+create table if not exists linq_money_movements (
+  order_id text primary key,
+  direction text not null check (direction in ('ONRAMP', 'OFFRAMP')),
+  customer_ref text not null,
+  kyc_full_name text,
+  kyc_email text,
+  kyc_phone text,
+  kyc_nin_last4 text,
+  kyc_nin_sha256 text,
+  owner_gmail text,
+  owner_address text,
+  owner_identity_id text,
+  invoice_id text,
+  invoice_code text,
+  recipient_handle text,
+  source_rail text not null,
+  source_identifier text,
+  destination_rail text not null,
+  destination_identifier text,
+  chain text not null,
+  asset_symbol text not null,
+  amount_crypto double precision not null default 0,
+  amount_ngn double precision not null default 0,
+  amount_usd_est double precision,
+  exchange_rate_ngn double precision not null default 0,
+  provider_fee_ngn double precision not null default 0,
+  platform_fee_usd double precision not null default 0,
+  platform_fee_ngn double precision not null default 0,
+  bank_code text,
+  bank_name text,
+  bank_account_number text,
+  bank_account_name text,
+  wallet_address text,
+  refund_address text,
+  tx_hash text,
+  payout_ref text,
+  status text not null default 'initiated',
+  completed boolean not null default false,
+  failed boolean not null default false,
+  source_flow text not null default 'naira_app',
+  ip_address text,
+  user_agent text,
+  metadata_json jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_linq_movements_customer_created
+  on linq_money_movements (customer_ref, created_at desc);
+create index if not exists idx_linq_movements_direction_created
+  on linq_money_movements (direction, created_at desc);
+create index if not exists idx_linq_movements_owner_gmail_ci
+  on linq_money_movements (lower(owner_gmail), created_at desc);
+create index if not exists idx_linq_movements_nin_sha256
+  on linq_money_movements (kyc_nin_sha256, created_at desc);
+create index if not exists idx_linq_movements_bank_account
+  on linq_money_movements (bank_account_number, created_at desc);
+create index if not exists idx_linq_movements_wallet_ci
+  on linq_money_movements (lower(wallet_address), created_at desc);
+create index if not exists idx_linq_movements_refund_ci
+  on linq_money_movements (lower(refund_address), created_at desc);
+
+alter table linq_money_movements enable row level security;

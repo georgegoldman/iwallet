@@ -22,6 +22,12 @@ import {
   getSuiNetwork,
   readEnvBool,
 } from '../utils/constants.js';
+import {
+  listAllLinqKycCustomers,
+  upsertLinqKycCustomer,
+  upsertLinqMoneyMovement,
+  type LinqComplianceFlow,
+} from './linq-compliance-db.js';
 
 export type LinqOnrampAsset = 'xlm' | 'stellar' | 'sui';
 
@@ -99,6 +105,12 @@ export interface CreateLinqB2BOnrampParams {
   ownerGmail?: string | null;
   ownerAddress?: string | null;
   ownerIdentityId?: string | null;
+  invoiceId?: string | null;
+  invoiceCode?: string | null;
+  recipientHandle?: string | null;
+  sourceFlow?: LinqComplianceFlow;
+  ipAddress?: string | null;
+  userAgent?: string | null;
 }
 
 export interface LinqB2BOnrampOrder {
@@ -197,6 +209,12 @@ export interface EnsureLinqCustomerNinParams {
   phone?: string;
   nin: string;
   aliasKeys?: string[];
+  ownerGmail?: string | null;
+  ownerAddress?: string | null;
+  ownerIdentityId?: string | null;
+  sourceFlow?: LinqComplianceFlow;
+  ipAddress?: string | null;
+  userAgent?: string | null;
 }
 
 export function normalizeLinqPhone(raw?: string | null): string | undefined {
@@ -591,6 +609,36 @@ export class LinqOnrampService {
           }
         }
       }
+      // Also hydrate verified KYC records directly from the relational `linq_kyc_customers` table
+      const dbKycRows = await listAllLinqKycCustomers(500);
+      for (const row of dbKycRows) {
+        if (!row?.customer_ref) continue;
+        const refKey = row.customer_ref.toLowerCase();
+        if (row.full_name?.trim()) {
+          this.verifiedCustomerNamesByRef.set(refKey, row.full_name.trim());
+          if (row.email?.trim()) {
+            this.verifiedCustomerNamesByRef.set(
+              `email:${row.email.trim().toLowerCase()}`,
+              row.full_name.trim()
+            );
+          }
+        }
+        if (row.verified) {
+          this.verifiedCustomerRefsByAlias.set(refKey, row.customer_ref);
+          if (row.email?.trim()) {
+            this.verifiedCustomerRefsByAlias.set(
+              `email:${row.email.trim().toLowerCase()}`,
+              row.customer_ref
+            );
+          }
+          if (Array.isArray(row.alias_keys)) {
+            for (const alias of row.alias_keys) {
+              const cleanAlias = String(alias || '').trim().toLowerCase();
+              if (cleanAlias) this.verifiedCustomerRefsByAlias.set(cleanAlias, row.customer_ref);
+            }
+          }
+        }
+      }
     } catch {
       // Non-fatal
     }
@@ -857,15 +905,31 @@ export class LinqOnrampService {
       json?.verified === true ||
       String(json?.status || json?.kycStatus || '').toLowerCase() === 'verified';
 
+    const resolvedRef = String(json?.customerRef || customerRef);
     await this.rememberVerifiedCustomerName(
-      String(json?.customerRef || customerRef),
+      resolvedRef,
       `${firstName} ${lastName}`.trim(),
       email
     );
+    if (!this.disablePersistence) {
+      await upsertLinqKycCustomer({
+        customerRef: resolvedRef,
+        firstName,
+        lastName,
+        email,
+        phone,
+        kycStatus: verified ? 'verified' : 'pending',
+        verified,
+        rawKycMeta: {
+          linqCustomerCreated: !alreadyExisted,
+          linqAlreadyExisted: alreadyExisted,
+        },
+      });
+    }
 
     return {
       ok: true,
-      customerRef: String(json?.customerRef || customerRef),
+      customerRef: resolvedRef,
       created: !alreadyExisted,
       alreadyExisted,
       verified,
@@ -981,6 +1045,30 @@ export class LinqOnrampService {
       this.verifiedCustomerRefsByAlias.set(alias, finalRef);
     }
     await this.persistVerifiedCustomers();
+
+    // Persist verified Linq KYC record (legal name, email, phone, masked + HMAC-hashed NIN,
+    // iWallet owner linkage, IP/UA audit metadata) in `linq_kyc_customers` for AML compliance.
+    if (!this.disablePersistence) {
+      await upsertLinqKycCustomer({
+        customerRef: finalRef,
+        firstName: params.firstName,
+        lastName: params.lastName,
+        email: params.email,
+        phone: normalizeLinqPhone(params.phone),
+        nin: params.nin,
+        kycProvider: 'linq_smile_id',
+        kycStatus: 'verified',
+        verified: true,
+        verifiedAt: new Date().toISOString(),
+        ownerGmail: params.ownerGmail ?? null,
+        ownerAddress: params.ownerAddress ?? null,
+        ownerIdentityId: params.ownerIdentityId ?? null,
+        sourceFlow: params.sourceFlow || 'naira_kyc',
+        ipAddress: params.ipAddress ?? null,
+        userAgent: params.userAgent ?? null,
+        aliasKeys: aliases,
+      });
+    }
 
     return {
       customerRef: finalRef,
@@ -1403,6 +1491,53 @@ export class LinqOnrampService {
     await this.ensureOrdersHydrated();
     this.ordersById.set(order.orderId, order);
     await this.persistOrders();
+    if (!this.disablePersistence) {
+      const targetChain = asset === 'sui' ? 'sui' : 'stellar';
+      const targetSymbol = asset === 'xlm' ? 'XLM' : 'USDC';
+      await upsertLinqMoneyMovement({
+        orderId: order.orderId,
+        direction: 'ONRAMP',
+        customerRef: order.customerRef,
+        ownerGmail: params.ownerGmail ?? null,
+        ownerAddress: params.ownerAddress ?? null,
+        ownerIdentityId: params.ownerIdentityId ?? null,
+        invoiceId: params.invoiceId ?? null,
+        invoiceCode: params.invoiceCode ?? null,
+        recipientHandle: params.recipientHandle ?? null,
+        sourceRail: 'ngn_bank_transfer',
+        sourceIdentifier:
+          [order.bankName, order.accountNumber, order.accountName].filter(Boolean).join(' · ') ||
+          null,
+        destinationRail: targetChain === 'sui' ? 'sui_wallet' : 'stellar_wallet',
+        destinationIdentifier: order.walletAddress,
+        chain: targetChain,
+        assetSymbol: targetSymbol,
+        amountCrypto: order.amountStableCoin,
+        amountNgn: order.amountNgn,
+        amountUsdEst: platformFee.notionalUsd,
+        exchangeRateNgn: order.rate,
+        providerFeeNgn: order.fee,
+        platformFeeUsd: platformFee.feeUsd,
+        platformFeeNgn: platformFee.feeNgn,
+        bankName: order.bankName,
+        bankAccountNumber: order.accountNumber,
+        bankAccountName: order.accountName,
+        walletAddress: order.walletAddress,
+        status: order.status,
+        completed: order.completed,
+        failed: classified.failed,
+        sourceFlow: params.sourceFlow || 'naira_onramp',
+        ipAddress: params.ipAddress ?? null,
+        userAgent: params.userAgent ?? null,
+        metadata: {
+          asset,
+          expiresAt: order.expiresAt,
+          platformFeeTier: platformFee.tierId,
+        },
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+      });
+    }
     return order;
   }
 
@@ -1450,6 +1585,30 @@ export class LinqOnrampService {
       }
       existing.updatedAt = new Date().toISOString();
       await this.persistOrders();
+      if (!this.disablePersistence) {
+        await upsertLinqMoneyMovement({
+          orderId: existing.orderId,
+          direction: 'ONRAMP',
+          customerRef: existing.customerRef,
+          sourceRail: 'ngn_bank_transfer',
+          destinationRail: existing.asset === 'sui' ? 'sui_wallet' : 'stellar_wallet',
+          destinationIdentifier: existing.walletAddress,
+          chain: existing.asset === 'sui' ? 'sui' : 'stellar',
+          assetSymbol: existing.asset === 'xlm' ? 'XLM' : 'USDC',
+          amountCrypto: existing.amountStableCoin,
+          amountNgn: existing.amountNgn,
+          exchangeRateNgn: existing.rate,
+          bankName: existing.bankName,
+          bankAccountNumber: existing.accountNumber,
+          bankAccountName: existing.accountName,
+          walletAddress: existing.walletAddress,
+          txHash: existing.txHash || null,
+          status: existing.status,
+          completed: existing.completed,
+          failed: classified.failed,
+          updatedAt: existing.updatedAt,
+        });
+      }
     }
 
     return {
@@ -1554,6 +1713,44 @@ export class LinqOnrampService {
         });
       }
       await this.persistOrders();
+      if (!this.disablePersistence) {
+        const persisted = this.ordersById.get(orderId);
+        if (persisted) {
+          const targetChain = persisted.asset === 'sui' ? 'sui' : 'stellar';
+          await upsertLinqMoneyMovement({
+            orderId: persisted.orderId,
+            direction: 'ONRAMP',
+            customerRef: persisted.customerRef || customerRef,
+            ownerGmail: persisted.ownerGmail ?? null,
+            ownerAddress: persisted.ownerAddress ?? null,
+            ownerIdentityId: persisted.ownerIdentityId ?? null,
+            sourceRail: 'ngn_bank_transfer',
+            sourceIdentifier:
+              [persisted.bankName, persisted.accountNumber, persisted.accountName]
+                .filter(Boolean)
+                .join(' · ') || null,
+            destinationRail: targetChain === 'sui' ? 'sui_wallet' : 'stellar_wallet',
+            destinationIdentifier: persisted.walletAddress || null,
+            chain: targetChain,
+            assetSymbol: persisted.asset === 'xlm' ? 'XLM' : 'USDC',
+            amountCrypto: persisted.amountStableCoin,
+            amountNgn: persisted.amountNgn,
+            exchangeRateNgn: persisted.rate,
+            bankName: persisted.bankName || null,
+            bankAccountNumber: persisted.accountNumber || null,
+            bankAccountName: persisted.accountName || null,
+            walletAddress: persisted.walletAddress || null,
+            txHash: persisted.txHash || (payload.txHash ? String(payload.txHash) : null),
+            status: persisted.status,
+            completed: persisted.completed,
+            failed: classified.failed,
+            sourceFlow: 'webhook',
+            metadata: { webhookEvent: event || null },
+            createdAt: persisted.createdAt,
+            updatedAt: persisted.updatedAt,
+          });
+        }
+      }
 
       for (const listener of this.orderUpdateListeners) {
         try {

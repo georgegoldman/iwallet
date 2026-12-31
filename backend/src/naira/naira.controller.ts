@@ -30,6 +30,7 @@ import {
   type LinqOfframpChain,
   type LinqOfframpCoin,
 } from './linq-offramp.service.js';
+import { extractLinqClientAuditFromRequest } from './linq-compliance-db.js';
 import { readEnvBool } from '../utils/constants.js';
 
 function mapLinqError(err: unknown): never {
@@ -80,8 +81,9 @@ export class NairaController {
   /** Creates a Linq B2B Offramp order (`POST /b2b/offramp`) paying out NGN to a Nigerian bank account. */
   @Post('offramp')
   @HttpCode(200)
-  async createOfframp(@Body() body: Record<string, any>) {
+  async createOfframp(@Req() req: Request, @Body() body: Record<string, any>) {
     const u = requireUser();
+    const clientAudit = extractLinqClientAuditFromRequest(req);
     try {
       const chain = String(body?.chain || 'sui').trim().toLowerCase() as LinqOfframpChain;
       const coin = String(body?.coin || (chain === 'sui' ? 'usdc' : 'usdc')).trim().toLowerCase() as LinqOfframpCoin;
@@ -98,6 +100,12 @@ export class NairaController {
           email: String(body?.email || u.gmail || '').trim().toLowerCase(),
           phone: typeof body?.phone === 'string' ? body.phone.trim() : undefined,
           nin: body.nin.trim(),
+          ownerGmail: u.gmail || null,
+          ownerAddress: u.address || null,
+          ownerIdentityId: u.agentId || null,
+          sourceFlow: 'naira_offramp',
+          ipAddress: clientAudit.ipAddress,
+          userAgent: clientAudit.userAgent,
         });
       }
 
@@ -140,6 +148,9 @@ export class NairaController {
         ownerName: u.name || null,
         ownerAddress: u.address || null,
         ownerIdentityId: u.agentId || null,
+        sourceFlow: 'naira_offramp',
+        ipAddress: clientAudit.ipAddress,
+        userAgent: clientAudit.userAgent,
       });
       return { ok: true, order };
     } catch (err) {
@@ -247,8 +258,9 @@ export class NairaController {
   /** One-time Linq B2B customer creation + 11-digit Nigerian NIN verification. */
   @Post('customer/kyc')
   @HttpCode(200)
-  async verifyCustomerNin(@Body() body: Record<string, any>) {
+  async verifyCustomerNin(@Req() req: Request, @Body() body: Record<string, any>) {
     const u = requireUser();
+    const clientAudit = extractLinqClientAuditFromRequest(req);
     try {
       const customerRef = deriveLinqCustomerRef(u.gmail || u.sub);
       const email = String(body?.email || u.gmail || '').trim().toLowerCase();
@@ -259,6 +271,12 @@ export class NairaController {
         email,
         phone: typeof body?.phone === 'string' ? body.phone.trim() : undefined,
         nin: String(body?.nin || '').trim(),
+        ownerGmail: u.gmail || null,
+        ownerAddress: u.address || null,
+        ownerIdentityId: u.agentId || null,
+        sourceFlow: 'naira_kyc',
+        ipAddress: clientAudit.ipAddress,
+        userAgent: clientAudit.userAgent,
       });
       return { ok: true, ...result };
     } catch (err) {
@@ -269,8 +287,9 @@ export class NairaController {
   /** Creates a Linq B2B Naira onramp virtual-account order for the authenticated user. */
   @Post('onramp')
   @HttpCode(200)
-  async createOnramp(@Body() body: Record<string, any>) {
+  async createOnramp(@Req() req: Request, @Body() body: Record<string, any>) {
     const u = requireUser();
+    const clientAudit = extractLinqClientAuditFromRequest(req);
     try {
       const asset = String(body?.asset || 'sui').trim().toLowerCase() as LinqOnrampAsset;
       const explicitCustomerRef =
@@ -292,6 +311,12 @@ export class NairaController {
           email: String(body?.email || u.gmail || '').trim().toLowerCase(),
           phone: typeof body?.phone === 'string' ? body.phone.trim() : undefined,
           nin: body.nin.trim(),
+          ownerGmail: u.gmail || null,
+          ownerAddress: u.address || null,
+          ownerIdentityId: u.agentId || null,
+          sourceFlow: 'naira_onramp',
+          ipAddress: clientAudit.ipAddress,
+          userAgent: clientAudit.userAgent,
         });
       }
 
@@ -304,6 +329,9 @@ export class NairaController {
         ownerGmail: u.gmail || null,
         ownerAddress: u.address || null,
         ownerIdentityId: u.agentId || null,
+        sourceFlow: 'naira_onramp',
+        ipAddress: clientAudit.ipAddress,
+        userAgent: clientAudit.userAgent,
       });
       return { ok: true, order };
     } catch (err) {

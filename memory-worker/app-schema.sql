@@ -814,3 +814,111 @@ CREATE INDEX IF NOT EXISTS idx_near_intents_deposit_addr
   ON near_intents_swaps (deposit_address);
 CREATE INDEX IF NOT EXISTS idx_near_intents_status_updated
   ON near_intents_swaps (status, updated_at DESC);
+
+-- 12. Linq B2B KYC & AML Money-Movement Compliance Ledger (Linq-only) ---------
+-- Persists verified Linq NIN KYC identity profiles (masked + HMAC-hashed NIN,
+-- never raw plaintext NIN) alongside every Linq Naira ONRAMP and OFFRAMP
+-- transfer so operators can trace who moved money, from where, and to where.
+
+CREATE TABLE IF NOT EXISTS linq_kyc_customers (
+  customer_ref      TEXT PRIMARY KEY,
+  first_name        TEXT NOT NULL DEFAULT '',
+  last_name         TEXT NOT NULL DEFAULT '',
+  full_name         TEXT NOT NULL DEFAULT '',
+  email             TEXT,
+  phone             TEXT,
+  nin_masked        TEXT,
+  nin_last4         TEXT,
+  nin_sha256        TEXT,
+  kyc_provider      TEXT NOT NULL DEFAULT 'linq_smile_id',
+  kyc_status        TEXT NOT NULL DEFAULT 'pending',
+  verified          INTEGER NOT NULL DEFAULT 0,
+  verified_at       TEXT,
+  owner_gmail       TEXT,
+  owner_address     TEXT,
+  owner_identity_id TEXT,
+  source_flow       TEXT NOT NULL DEFAULT 'naira_app',
+  ip_address        TEXT,
+  user_agent        TEXT,
+  alias_keys        TEXT NOT NULL DEFAULT '[]',
+  raw_kyc_meta      TEXT NOT NULL DEFAULT '{}',
+  created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_linq_kyc_email_ci
+  ON linq_kyc_customers (lower(email));
+CREATE INDEX IF NOT EXISTS idx_linq_kyc_owner_gmail_ci
+  ON linq_kyc_customers (lower(owner_gmail));
+CREATE INDEX IF NOT EXISTS idx_linq_kyc_owner_identity_ci
+  ON linq_kyc_customers (lower(owner_identity_id));
+CREATE INDEX IF NOT EXISTS idx_linq_kyc_nin_sha256
+  ON linq_kyc_customers (nin_sha256);
+CREATE INDEX IF NOT EXISTS idx_linq_kyc_phone
+  ON linq_kyc_customers (phone);
+CREATE INDEX IF NOT EXISTS idx_linq_kyc_verified_updated
+  ON linq_kyc_customers (verified, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS linq_money_movements (
+  order_id               TEXT PRIMARY KEY,
+  direction              TEXT NOT NULL CHECK (direction IN ('ONRAMP', 'OFFRAMP')),
+  customer_ref           TEXT NOT NULL,
+  kyc_full_name          TEXT,
+  kyc_email              TEXT,
+  kyc_phone              TEXT,
+  kyc_nin_last4          TEXT,
+  kyc_nin_sha256         TEXT,
+  owner_gmail            TEXT,
+  owner_address          TEXT,
+  owner_identity_id      TEXT,
+  invoice_id             TEXT,
+  invoice_code           TEXT,
+  recipient_handle       TEXT,
+  source_rail            TEXT NOT NULL,
+  source_identifier      TEXT,
+  destination_rail       TEXT NOT NULL,
+  destination_identifier TEXT,
+  chain                  TEXT NOT NULL,
+  asset_symbol           TEXT NOT NULL,
+  amount_crypto          REAL NOT NULL DEFAULT 0,
+  amount_ngn             REAL NOT NULL DEFAULT 0,
+  amount_usd_est         REAL,
+  exchange_rate_ngn      REAL NOT NULL DEFAULT 0,
+  provider_fee_ngn       REAL NOT NULL DEFAULT 0,
+  platform_fee_usd       REAL NOT NULL DEFAULT 0,
+  platform_fee_ngn       REAL NOT NULL DEFAULT 0,
+  bank_code              TEXT,
+  bank_name              TEXT,
+  bank_account_number    TEXT,
+  bank_account_name      TEXT,
+  wallet_address         TEXT,
+  refund_address         TEXT,
+  tx_hash                TEXT,
+  payout_ref             TEXT,
+  status                 TEXT NOT NULL DEFAULT 'initiated',
+  completed              INTEGER NOT NULL DEFAULT 0,
+  failed                 INTEGER NOT NULL DEFAULT 0,
+  source_flow            TEXT NOT NULL DEFAULT 'naira_app',
+  ip_address             TEXT,
+  user_agent             TEXT,
+  metadata_json          TEXT NOT NULL DEFAULT '{}',
+  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_linq_movements_customer_created
+  ON linq_money_movements (customer_ref, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_direction_created
+  ON linq_money_movements (direction, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_owner_gmail_ci
+  ON linq_money_movements (lower(owner_gmail), created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_nin_sha256
+  ON linq_money_movements (kyc_nin_sha256, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_bank_account
+  ON linq_money_movements (bank_account_number, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_wallet_ci
+  ON linq_money_movements (lower(wallet_address), created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_refund_ci
+  ON linq_money_movements (lower(refund_address), created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_linq_movements_status_updated
+  ON linq_money_movements (status, updated_at DESC);

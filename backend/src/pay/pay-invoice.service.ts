@@ -1333,6 +1333,8 @@ export class PayInvoiceService {
       email?: string;
       phone?: string;
       nin?: string;
+      ipAddress?: string | null;
+      userAgent?: string | null;
     }
   ): Promise<PaymentInvoiceRecord> {
     await this.hydrate();
@@ -1417,6 +1419,9 @@ export class PayInvoiceService {
         phone: typeof opts?.phone === 'string' ? opts.phone.trim() : undefined,
         nin: cleanNin,
         aliasKeys: [`pay:${invoice.recipientUsername}`],
+        sourceFlow: 'public_pay',
+        ipAddress: opts?.ipAddress ?? null,
+        userAgent: opts?.userAgent ?? null,
       });
       customerRef = kycRef;
     }
@@ -1427,6 +1432,12 @@ export class PayInvoiceService {
       amountStableCoin: invoice.amount,
       walletAddress: targetAddress,
       currency: 'NGN',
+      invoiceId: invoice.id,
+      invoiceCode: invoice.code,
+      recipientHandle: invoice.recipientHandle,
+      sourceFlow: 'public_pay',
+      ipAddress: opts?.ipAddress ?? null,
+      userAgent: opts?.userAgent ?? null,
     });
 
     invoice.nairaOrder = {

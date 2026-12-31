@@ -136,9 +136,9 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   stellar_rail:
     /(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|stellar\s*expert|fee[- ]?bump|stroops?|sac\s+token|aquarius|aqua|shx|yxlm|yusdc|blnd)\b|\b[GC][A-Z2-7]{55}\b)/i,
   near_intents:
-    /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|near|op|optimism|pol|polygon|bsc|avax|ton|tron))\b)/i,
+    /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote|deposit|pay(?:ment)?)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|ton|tron)|(?:send|pay|deposit|fund|transfer)\s+.+\s+(?:from|on|in|using|via)\s+(?:my\s+)?(?:base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|ton|tron)|(?:send|pay|deposit|fund|transfer)\s+(?:\d+(?:\.\d+)?\s+)?(?:btc|bitcoin|eth|ethereum|bnb|ada|cardano)\b)\b)/i,
   naira_onramp:
-    /\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|(?:deposit|fund|top\s*up|add|load|buy|purchase)\s+(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui)\s+)?(?:with|via|from|in|using)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+transfer|ngn|naira|₦)|(?:deposit|fund|top\s*up|add|load)\s+(?:₦\s*[\d,]+|[\d,]+\s*(?:ngn|naira))|(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment))\b/i,
+    /\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|(?:deposit|fund|top\s*up|add|load|buy|purchase|pay|send)\s+(?:@\w+\s+)?(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui)\s+)?(?:to\s+@\w+\s+)?(?:with|via|from|in|using)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+transfer|ngn|naira|naira\s+cash|₦)|(?:deposit|fund|top\s*up|add|load)\s+(?:₦\s*[\d,]+|[\d,]+\s*(?:ngn|naira))|(?:pay|send)\s+(?:@\w+\s+)?(?:₦\s*[\d,]+|[\d,]+\s*(?:k\s*)?(?:ngn|naira)(?:\s+cash)?)(?:\s+to\s+@\w+)?|(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment))\b/i,
   naira_offramp:
     /\b(?:off[- ]?ramp(?:ing)?|cash\s*out|nigerian\s+bank\s+(?:account|payout)|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank|(?:withdraw|cash\s*out)\s+(?:₦\s*[\d,]+|\$\s*[\d.,]+|[\d.,]+\s*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui))|(?:withdraw|sell|convert|cash\s*out|send)\s+(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui|all(?:\s+my\s+\w+)?)\s+)?(?:to|into)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+account|bank|ngn|naira|₦|gtb|gtbank|uba|opay|palmpay|kuda|moniepoint|access\s*bank|zenith|first\s*bank|fcmb|wema|fidelity|stanbic)|(?:naira|ngn)\s+(?:off[- ]?ramp|cash\s*out|withdraw(?:al)?|payout)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:off[- ]?ramp|cash\s*out|payout|withdrawal))\b/i,
 };
@@ -164,6 +164,8 @@ function detectMentionedChainsForCrossChainSwap(text: string): Set<string> {
     chains.add('sol');
   }
   if (/\b(?:ethereum|eth)\b/i.test(cleaned)) chains.add('eth');
+  if (/\b(?:bnb|bsc|binance\s+smart\s+chain|bnb\s+chain)\b/i.test(cleaned)) chains.add('bsc');
+  if (/\b(?:cardano|ada)\b/i.test(cleaned)) chains.add('cardano');
   if (/\bbase\b/i.test(cleaned) && /\b(?:chain|network|usdc|eth|from\s+base|to\s+base|on\s+base)\b/i.test(cleaned)) {
     chains.add('base');
   }
@@ -1731,12 +1733,12 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('near_intents')
       ? [
-          '- Cross-Chain: Call mounted NEAR Intents tool using cross_chain_intent fields; destination vault may hold 0 balance.',
+          '- Cross-Chain (NEAR Intents 1Click): Call near_intents_prepare_swap immediately to fund your own Sui/Stellar vault OR pay any @username directly from ANY external chain/token (ETH, Ethereum USDC, BNB, BSC USDC, SOL, BTC, Cardano ADA, Base/Polygon/Arbitrum USDC) with ZERO browser wallet or refund address required — NEAR Intents generates an instant QR + deposit address card right in chat/voice.',
         ]
       : []),
     ...(input.domains.has('naira_onramp')
       ? [
-          '- Naira Onramp Specialist (Linq): Use naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering directly into the user chosen Sui Vault (USDC) or Stellar Vault (USDC/XLM), naira_onramp_quote for rate/fee estimates, and naira_onramp_status for live deposit status. Always read back exact ₦ amount, bank name, NUBAN account number, destination vault, and expiry clearly. Only ask for NIN if the tool returns kycRequired=true.',
+          '- Naira Onramp Specialist (Linq): Use naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering ₦ Naira cash directly into the user own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR directly into another @username vault (pass recipient="@username", e.g. "pay @test 25,000 naira"), naira_onramp_quote for rate/fee estimates, and naira_onramp_status for live deposit status. Always read back exact ₦ amount, bank name, NUBAN account number, recipient/destination vault, and expiry clearly. Only ask for NIN if the tool returns kycRequired=true.',
         ]
       : []),
     ...(input.domains.has('naira_offramp')
