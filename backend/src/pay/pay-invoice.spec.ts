@@ -437,7 +437,26 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       expiresInMinutes: 30,
     });
 
-    await svc.attachCrossChainCheckout(inv1.id, { originAsset: 'USDC', originChain: 'base' });
+    // Rejects a malformed explicit refundAddress cleanly with HTTP 400
+    await assert.rejects(
+      () =>
+        svc.attachCrossChainCheckout(inv1.id, {
+          originAsset: 'USDC',
+          originChain: 'base',
+          refundAddress: 'not-an-evm-address',
+        }),
+      (err: unknown) =>
+        err instanceof PayValidationError &&
+        err.code === 'refund_address_required' &&
+        err.statusCode === 400
+    );
+
+    // Omitting refundAddress succeeds seamlessly (passes refundTo: undefined so NEAR Intents
+    // handles refunds via refundType: 'INTENTS' instead of leaking a Sui address as a Base refundTo)
+    await svc.attachCrossChainCheckout(inv1.id, {
+      originAsset: 'USDC',
+      originChain: 'base',
+    });
     const mid = await svc.checkAndAutoCloseInvoice(inv1.id);
     assert.equal(mid.invoice.status, 'confirming');
     assert.equal(mid.justClosed, false);

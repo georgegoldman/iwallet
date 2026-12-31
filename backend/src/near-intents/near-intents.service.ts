@@ -9,6 +9,7 @@ import {
   Keypair,
   Memo,
   Operation,
+  StrKey,
   Transaction,
   TransactionBuilder,
   rpc as sorobanRpc,
@@ -32,6 +33,7 @@ import {
   isStellarMainnetAccountActivationSponsored,
   isValidStellarAccountId,
   isValidStellarContractId,
+  readEnv,
 } from '../utils/constants.js';
 import {
   isValidSolanaBase58Address,
@@ -730,6 +732,84 @@ export function buildChainExplorerTxUrl(chain: string, txHash: string): string {
   }
 }
 
+export function formatNearIntentsChainRefundHint(chain: string): string {
+  const c = normalizeNearIntentsChain(chain);
+  switch (c) {
+    case 'bsc':
+      return 'BNB Chain (0x… 42-char EVM address)';
+    case 'base':
+      return 'Base (0x… 42-char EVM address)';
+    case 'pol':
+      return 'Polygon (0x… 42-char EVM address)';
+    case 'arb':
+      return 'Arbitrum (0x… 42-char EVM address)';
+    case 'eth':
+      return 'Ethereum (0x… 42-char EVM address)';
+    case 'op':
+      return 'Optimism (0x… 42-char EVM address)';
+    case 'avax':
+      return 'Avalanche (0x… 42-char EVM address)';
+    case 'sol':
+      return 'Solana (base58 address)';
+    case 'cardano':
+      return 'Cardano (addr1… address)';
+    case 'btc':
+      return 'Bitcoin (bc1… or 1…/3… address)';
+    case 'stellar':
+      return 'Stellar (Classic G… address)';
+    case 'sui':
+      return 'Sui (0x… address)';
+    case 'near':
+      return 'NEAR account ID';
+    default:
+      return `${c ? c.toUpperCase() : 'origin chain'} address`;
+  }
+}
+
+export function deriveNearImplicitAccountFromStellarAddress(stellarG?: string | null): string | null {
+  const clean = String(stellarG || '').trim();
+  if (!isValidStellarAccountId(clean)) return null;
+  try {
+    const raw = StrKey.decodeEd25519PublicKey(clean);
+    if (raw.length === 32) {
+      return Buffer.from(raw).toString('hex').toLowerCase();
+    }
+  } catch {
+    // ignore malformed StrKey
+  }
+  return null;
+}
+
+/**
+ * Resolves a real, cryptographically controlled NEAR Intents (`intents.near`) account ID
+ * for `refundType: 'INTENTS'` when a payer/depositor leaves the origin-chain refund address
+ * blank (e.g. 1-click BNB/SOL/ADA/ETH/BTC deposits on `/pay/@username` or Receive -> Other Chains).
+ */
+export function resolveFallbackNearIntentsRefundAccount(opts?: {
+  stellarOwnerAddress?: string | null;
+}): string | null {
+  const configured = readEnv('NEAR_INTENTS_REFUND_ACCOUNT');
+  if (configured && isAddressValidForNearIntentsChain('near', configured)) {
+    return configured.toLowerCase();
+  }
+  if (opts?.stellarOwnerAddress) {
+    const fromUser = deriveNearImplicitAccountFromStellarAddress(opts.stellarOwnerAddress);
+    if (fromUser) return fromUser;
+  }
+  const relayerSecret =
+    getStellarRelayerSecretKey('mainnet') || getStellarRelayerSecretKey('testnet');
+  if (relayerSecret) {
+    try {
+      const kp = Keypair.fromSecret(relayerSecret);
+      const hex = Buffer.from(kp.rawPublicKey()).toString('hex').toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(hex)) return hex;
+    } catch {
+      // ignore invalid relayer secret
+    }
+  }
+  return null;
+}
+
 export function isAddressValidForNearIntentsChain(chain: string, address: string): boolean {
   const c = normalizeNearIntentsChain(chain);
   const a = String(address || '').trim();
@@ -753,7 +833,13 @@ export function isAddressValidForNearIntentsChain(chain: string, address: string
     case 'bera':
     case 'monad':
     case 'scroll':
-      return /^0x[0-9a-fA-F]{40}$/.test(a);
+      if (!/^0x[0-9a-fA-F]{40}$/.test(a)) return false;
+      if (/^0x0{40}$/i.test(a) || /^0x0{36}dead$/i.test(a)) return false;
+      return true;
+    case 'cardano':
+      return /^(?:addr1[0-9a-z]{50,120}|Ae2[1-9A-HJ-NP-Za-km-z]{50,100}|DdzFF[1-9A-HJ-NP-Za-km-z]{50,120})$/.test(
+        a
+      );
     case 'near':
       return /^[a-z0-9._-]{2,64}$/.test(a);
     case 'btc':
@@ -1421,8 +1507,11 @@ export class NearIntentsService {
       );
     }
 
-    // 2. Resolve refundTo address on origin chain
-    let refundTo = String(params.refundTo || '').trim();
+    // 2. Resolve refundTo address & refundType (`ORIGIN_CHAIN` when valid origin-chain address
+    // exists, or `INTENTS` with a real Ed25519 NEAR implicit account for zero-friction external deposits)
+    const explicitRefundTo = String(params.refundTo || '').trim();
+    let refundTo = explicitRefundTo;
+    let refundType: 'ORIGIN_CHAIN' | 'INTENTS' = 'ORIGIN_CHAIN';
     let originStellarVaultId: string | null = null;
     let originStellarVaultOwner: string | null = null;
     if (!refundTo) {
@@ -1454,16 +1543,35 @@ export class NearIntentsService {
       }
     }
 
+    if (explicitRefundTo && !isAddressValidForNearIntentsChain(originToken.blockchain, explicitRefundTo)) {
+      const hint = formatNearIntentsChainRefundHint(originToken.blockchain);
+      throw new Error(
+        `Enter a valid ${hint} refund address, or leave the refund address blank so NEAR Intents handles it automatically.`
+      );
+    }
+
     if (!refundTo || !isAddressValidForNearIntentsChain(originToken.blockchain, refundTo)) {
-      if (dry && originToken.blockchain !== 'sui' && originToken.blockchain !== 'stellar') {
-        // For dry price previews on external origin chains (e.g. Base/ETH/SOL -> Sui), allow caller to supply refundTo on live swap
+      let userStellarForIntents = params.stellarOwnerAddress || null;
+      if (!userStellarForIntents && params.user) {
+        const ownStellar = await this.resolveUserOwnAddressForChain({
+          chain: 'stellar',
+          user: params.user,
+          stellarOwnerAddress: params.stellarOwnerAddress,
+        }).catch(() => ({ address: null }));
+        userStellarForIntents = ownStellar.address || null;
+      }
+      const fallbackIntents = resolveFallbackNearIntentsRefundAccount({
+        stellarOwnerAddress: userStellarForIntents,
+      });
+      if (fallbackIntents) {
+        refundTo = fallbackIntents;
+        refundType = 'INTENTS';
+      } else {
+        const hint = formatNearIntentsChainRefundHint(originToken.blockchain);
         throw new Error(
-          `Provide a ${originToken.blockchain.toUpperCase()} refund address (your sending wallet on ${originToken.blockchain.toUpperCase()}) so refunds return safely if a swap expires.`
+          `Enter a valid ${hint} refund address (your sending wallet) so NEAR Intents can safely return funds if a deposit expires or underpays.`
         );
       }
-      throw new Error(
-        `No valid ${originToken.blockchain.toUpperCase()} refund/sender address found. Make sure your ${originToken.blockchain.toUpperCase()} wallet is active or provide refundTo.`
-      );
     }
 
     // 3. Pre-flight Stellar destination safety check (USDC trustline / XLM base reserve)
@@ -1495,7 +1603,7 @@ export class NearIntentsService {
       destinationAsset: destinationToken.assetId,
       amount: amountBaseUnits,
       refundTo,
-      refundType: 'ORIGIN_CHAIN',
+      refundType,
       recipient: recipientAddress,
       recipientType: 'DESTINATION_CHAIN',
       deadline: deadlineIso,
@@ -1583,7 +1691,12 @@ export class NearIntentsService {
           amountBaseUnits: resolvedAmountIn,
           amountFormatted: amountInFormatted,
         };
-      } else if (originToken.blockchain === 'stellar' && depositMemo) {
+      } else if (
+        originToken.blockchain === 'stellar' &&
+        depositMemo &&
+        refundType === 'ORIGIN_CHAIN' &&
+        isValidStellarAccountId(refundTo)
+      ) {
         const envCfg = getStellarEnvironmentConfig('mainnet');
         const ownerInfo = await this.inspectStellarAccountOnHorizon(refundTo);
         const amountUiNum = Number(amountInFormatted);

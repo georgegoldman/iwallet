@@ -2546,6 +2546,7 @@ export default function TransactStudio({
   const voiceDbHydratedRef = useRef<boolean>(false);
   const voiceSaveSeqRef = useRef<number>(0);
   const chainNetworksDbHydratedRef = useRef<boolean>(false);
+  const [chainNetworksReady, setChainNetworksReady] = useState<boolean>(false);
   const [chainNetworks, setChainNetworks] = useState<ChainNetworksState>(() => ({
     sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
     solana: initialSettingsSnap?.chainNetworks?.solana || 'devnet',
@@ -4169,7 +4170,7 @@ export default function TransactStudio({
     userDisplayName: authSession?.googleName || null,
     passkeyPublicKey: authSession?.passkeyPublicKey || null,
     network: chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
-    enabled: Boolean(authSession),
+    enabled: Boolean(authSession && chainNetworksReady),
   });
 
   useEffect(() => {
@@ -4524,11 +4525,11 @@ export default function TransactStudio({
         });
       }
       if (!chainNetworksDbHydratedRef.current && savedSettings.chainNetworks) {
-        setChainNetworks({
-          sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
-          solana: savedSettings.chainNetworks.solana || 'devnet',
-          stellar: NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
-        });
+        setChainNetworks((prev) => ({
+          sui: prev.sui || NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
+          solana: savedSettings.chainNetworks?.solana || prev.solana || 'devnet',
+          stellar: prev.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
+        }));
       }
       if (savedSettings.selectedPolicyCoinType) {
         setSelectedPolicyCoinType(savedSettings.selectedPolicyCoinType);
@@ -6473,18 +6474,31 @@ export default function TransactStudio({
           }
         }
         const dbChainNetworks = data.chainNetworks || data.preferences?.chainNetworks;
-        if (dbChainNetworks && typeof dbChainNetworks === 'object') {
+        if (
+          dbChainNetworks &&
+          typeof dbChainNetworks === 'object' &&
+          !chainNetworksDbHydratedRef.current
+        ) {
           chainNetworksDbHydratedRef.current = true;
           setChainNetworks({
-            sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
+            sui:
+              dbChainNetworks.sui === 'mainnet' ||
+              dbChainNetworks.sui === 'testnet' ||
+              dbChainNetworks.sui === 'devnet'
+                ? dbChainNetworks.sui
+                : NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
             solana:
               dbChainNetworks.solana === 'mainnet-beta' ||
               dbChainNetworks.solana === 'testnet' ||
               dbChainNetworks.solana === 'devnet'
                 ? dbChainNetworks.solana
                 : 'devnet',
-            stellar: NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
+            stellar:
+              dbChainNetworks.stellar === 'mainnet' || dbChainNetworks.stellar === 'testnet'
+                ? dbChainNetworks.stellar
+                : NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
           });
+          setChainNetworksReady(true);
         }
         if (data.preferences && typeof data.preferences === 'object') {
           const railMigratedKey = workspaceUserKey
@@ -7680,6 +7694,8 @@ export default function TransactStudio({
       }
     } catch {
       // ignore offline
+    } finally {
+      setChainNetworksReady(true);
     }
   }, []);
 
@@ -16015,12 +16031,15 @@ export default function TransactStudio({
       });
     }
 
+    const isStellarTestnet = stellarNet !== 'mainnet';
     for (const tok of stellarVault.tokens) {
       const sym = String(tok.symbol || '').toUpperCase();
       const balNum = Number(tok.amount || 0);
-      const price = liveTokenUsdPrices[sym] ?? null;
-      const usdValue =
-        typeof tok.valueUsd === 'number' && Number.isFinite(tok.valueUsd)
+      // Never price Testnet faucet XLM/USDC as real Mainnet USD in portfolio totals
+      const price = isStellarTestnet ? null : (liveTokenUsdPrices[sym] ?? null);
+      const usdValue = isStellarTestnet
+        ? null
+        : typeof tok.valueUsd === 'number' && Number.isFinite(tok.valueUsd)
           ? Number(tok.valueUsd.toFixed(2))
           : price !== null
             ? Number((balNum * price).toFixed(2))

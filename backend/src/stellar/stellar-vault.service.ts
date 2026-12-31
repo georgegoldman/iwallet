@@ -1451,7 +1451,8 @@ export class StellarVaultService {
           : Promise.resolve(null),
       ]);
 
-      const validXlmPrice = Number.isFinite(xlmPriceUsd) ? xlmPriceUsd : null;
+      const isMainnet = network === 'mainnet';
+      const validXlmPrice = isMainnet && Number.isFinite(xlmPriceUsd) ? xlmPriceUsd : null;
       const usdcStroops = rawUsdcBal !== null && rawUsdcBal !== undefined ? BigInt(rawUsdcBal) : 0n;
       const usdcAmount = Number(usdcStroops) / STELLAR_STROOPS_PER_XLM;
       const usdcPolicy = envCfg.usdcSacId
@@ -1527,7 +1528,7 @@ export class StellarVaultService {
                     ownerSpendableAmount: ownerUsdcBal,
                     ownerTotalAmount: ownerUsdcBal,
                     formattedBalance: `${totalOnChainUsdc.toFixed(2)} USDC`,
-                    valueUsd: Number(totalOnChainUsdc.toFixed(2)),
+                    valueUsd: isMainnet ? Number(totalOnChainUsdc.toFixed(2)) : null,
                     tokenPolicy: usdcPolicy,
                   },
                 ]
@@ -1607,7 +1608,7 @@ export class StellarVaultService {
                 ownerSpendableAmount: ownerUsdcBal,
                 ownerTotalAmount: ownerUsdcBal,
                 formattedBalance: `${totalOnChainUsdc.toFixed(2)} USDC`,
-                valueUsd: Number(totalOnChainUsdc.toFixed(2)),
+                valueUsd: isMainnet ? Number(totalOnChainUsdc.toFixed(2)) : null,
                 tokenPolicy: usdcPolicy,
               },
             ]

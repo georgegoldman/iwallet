@@ -110,7 +110,7 @@ export function useStellarVaultRail({
   userGmail = null,
   userDisplayName = null,
   passkeyPublicKey = null,
-  network = 'testnet',
+  network = 'mainnet',
   enabled = true,
 }: UseStellarVaultRailParams) {
   const [deviceOwner, setDeviceOwner] = useState<DeviceStellarOwner | null>(null);

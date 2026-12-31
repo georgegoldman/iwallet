@@ -19,7 +19,7 @@ function stripQuotes(raw: string | undefined): string {
 
 export function normalizeSuiNetworkClient(
   raw: string | undefined | null,
-  fallback: SuiNetworkId = 'testnet'
+  fallback: SuiNetworkId = 'mainnet'
 ): SuiNetworkId {
   const clean = stripQuotes(raw ?? undefined).toLowerCase();
   if (clean === 'mainnet') return 'mainnet';
@@ -41,7 +41,7 @@ export function normalizeSolanaClusterClient(
 
 export function normalizeStellarNetworkClient(
   raw: string | undefined | null,
-  fallback: StellarNetworkId = 'testnet'
+  fallback: StellarNetworkId = 'mainnet'
 ): StellarNetworkId {
   const clean = stripQuotes(raw ?? undefined).toLowerCase();
   if (clean === 'mainnet' || clean === 'public' || clean === 'pubnet') return 'mainnet';
@@ -61,7 +61,7 @@ export const GOOGLE_REDIRECT_URI =
 
 export const NEXT_PUBLIC_SUI_NETWORK: SuiNetworkId = normalizeSuiNetworkClient(
   process.env.NEXT_PUBLIC_SUI_NETWORK,
-  'testnet'
+  'mainnet'
 );
 
 export const NEXT_PUBLIC_SOLANA_CLUSTER: SolanaClusterId = normalizeSolanaClusterClient(
@@ -195,28 +195,46 @@ export function getSolanaUsdcMintClient(cluster: SolanaClusterId = NEXT_PUBLIC_S
 
 export const NEXT_PUBLIC_STELLAR_NETWORK: StellarNetworkId = normalizeStellarNetworkClient(
   process.env.NEXT_PUBLIC_STELLAR_NETWORK,
-  'testnet'
+  'mainnet'
 );
 
-// All Stellar deployment / network parameters come strictly from frontend/.env.local (zero hardcoded constants)
+// Public Stellar protocol constants (overridable via frontend/.env.local)
 const STELLAR_NATIVE_SAC_BY_NETWORK: Record<StellarNetworkId, string> = {
-  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NATIVE_SAC_ID_TESTNET),
-  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NATIVE_SAC_ID_MAINNET),
+  testnet:
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NATIVE_SAC_ID_TESTNET) ||
+    'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+  mainnet:
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NATIVE_SAC_ID_MAINNET) ||
+    'CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA',
 };
 
 const STELLAR_USDC_SAC_BY_NETWORK: Record<StellarNetworkId, string> = {
-  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_USDC_SAC_ID_TESTNET),
-  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_USDC_SAC_ID_MAINNET),
+  testnet:
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_USDC_SAC_ID_TESTNET) ||
+    'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+  mainnet:
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_USDC_SAC_ID_MAINNET) ||
+    'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
 };
 
 const STELLAR_PASSPHRASE_BY_NETWORK: Record<StellarNetworkId, string> = {
-  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE_TESTNET),
-  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE_MAINNET),
+  testnet:
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE_TESTNET) ||
+    'Test SDF Network ; September 2015',
+  mainnet:
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE_MAINNET) ||
+    'Public Global Stellar Network ; September 2015',
 };
 
 const STELLAR_EXPLORER_BY_NETWORK: Record<StellarNetworkId, string> = {
-  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL_TESTNET).replace(/\/+$/, ''),
-  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL_MAINNET).replace(/\/+$/, ''),
+  testnet: (
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL_TESTNET) ||
+    'https://stellar.expert/explorer/testnet'
+  ).replace(/\/+$/, ''),
+  mainnet: (
+    stripQuotes(process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL_MAINNET) ||
+    'https://stellar.expert/explorer/public'
+  ).replace(/\/+$/, ''),
 };
 
 export const NEXT_PUBLIC_STELLAR_CHAIN_DOMAIN: bigint = (() => {

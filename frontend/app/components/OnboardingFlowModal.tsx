@@ -15,6 +15,14 @@ import {
   printProfessionalReceipt,
   type ProfessionalReceiptData,
 } from '../lib/professionalReceipt';
+import {
+  getCrossChainDisplayLabel,
+  getCrossChainRefundFormatHint,
+  getCrossChainRefundPlaceholder,
+  isValidCrossChainRefundAddress,
+  readSavedCrossChainRefundAddress,
+  saveCrossChainRefundAddress,
+} from '../lib/crossChainRefund';
 import IWalletLogo from './IWalletLogo';
 import NairaOfframpCard, { type QuickVaultSendPayload } from './NairaOfframpCard';
 import SolanaLogo from './SolanaLogo';
@@ -328,6 +336,57 @@ export default function OnboardingFlowModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step]);
 
+  const OTHER_CHAIN_ORIGINS = [
+    { key: 'sol:SOL', asset: 'SOL', chain: 'sol', label: 'SOL · Solana', defaultAmt: '0.5' },
+    { key: 'bsc:BNB', asset: 'BNB', chain: 'bsc', label: 'BNB · BNB Chain', defaultAmt: '0.1' },
+    { key: 'base:USDC', asset: 'USDC', chain: 'base', label: 'USDC · Base', defaultAmt: '25' },
+    { key: 'pol:USDC', asset: 'USDC', chain: 'pol', label: 'USDC · Polygon', defaultAmt: '25' },
+    { key: 'arb:USDC', asset: 'USDC', chain: 'arb', label: 'USDC · Arbitrum', defaultAmt: '25' },
+    { key: 'eth:ETH', asset: 'ETH', chain: 'eth', label: 'ETH · Ethereum', defaultAmt: '0.05' },
+    { key: 'btc:BTC', asset: 'BTC', chain: 'btc', label: 'BTC · Bitcoin', defaultAmt: '0.001' },
+    { key: 'cardano:ADA', asset: 'ADA', chain: 'cardano', label: 'ADA · Cardano', defaultAmt: '50' },
+  ] as const;
+
+  const activeNiOrigin =
+    OTHER_CHAIN_ORIGINS.find((o) => o.key === niOriginKey) || OTHER_CHAIN_ORIGINS[0]!;
+
+  useEffect(() => {
+    if (!open) return;
+    setNiRefundAddr((prev) => {
+      if (prev.trim() && isValidCrossChainRefundAddress(activeNiOrigin.chain, prev)) {
+        return prev;
+      }
+      const saved = readSavedCrossChainRefundAddress(activeNiOrigin.chain);
+      if (saved) return saved;
+      if (
+        (activeNiOrigin.chain === 'bsc' ||
+          activeNiOrigin.chain === 'base' ||
+          activeNiOrigin.chain === 'pol' ||
+          activeNiOrigin.chain === 'arb' ||
+          activeNiOrigin.chain === 'eth') &&
+        evmDepositAddress &&
+        isValidCrossChainRefundAddress(activeNiOrigin.chain, evmDepositAddress)
+      ) {
+        return evmDepositAddress;
+      }
+      if (
+        activeNiOrigin.chain === 'sol' &&
+        solanaDepositAddress &&
+        isValidCrossChainRefundAddress('sol', solanaDepositAddress)
+      ) {
+        return solanaDepositAddress;
+      }
+      if (
+        activeNiOrigin.chain === 'cardano' &&
+        cardanoDepositAddress &&
+        isValidCrossChainRefundAddress('cardano', cardanoDepositAddress)
+      ) {
+        return cardanoDepositAddress;
+      }
+      return '';
+    });
+  }, [open, activeNiOrigin.chain, evmDepositAddress, solanaDepositAddress, cardanoDepositAddress]);
+
   if (!open || typeof document === 'undefined') return null;
 
   const cardBg = isDark ? 'rgba(18, 19, 25, 0.74)' : 'rgba(255, 255, 255, 0.72)';
@@ -356,37 +415,36 @@ export default function OnboardingFlowModal({
         ? stellarNetworkLabel
         : 'Other Chains (NEAR Intents)';
 
-  const OTHER_CHAIN_ORIGINS = [
-    { key: 'sol:SOL', asset: 'SOL', chain: 'sol', label: 'SOL · Solana', defaultAmt: '0.5' },
-    { key: 'bsc:BNB', asset: 'BNB', chain: 'bsc', label: 'BNB · BNB Chain', defaultAmt: '0.1' },
-    { key: 'base:USDC', asset: 'USDC', chain: 'base', label: 'USDC · Base', defaultAmt: '25' },
-    { key: 'pol:USDC', asset: 'USDC', chain: 'pol', label: 'USDC · Polygon', defaultAmt: '25' },
-    { key: 'arb:USDC', asset: 'USDC', chain: 'arb', label: 'USDC · Arbitrum', defaultAmt: '25' },
-    { key: 'eth:ETH', asset: 'ETH', chain: 'eth', label: 'ETH · Ethereum', defaultAmt: '0.05' },
-    { key: 'btc:BTC', asset: 'BTC', chain: 'btc', label: 'BTC · Bitcoin', defaultAmt: '0.001' },
-    { key: 'cardano:ADA', asset: 'ADA', chain: 'cardano', label: 'ADA · Cardano', defaultAmt: '50' },
-  ] as const;
-
   const handleGenerateNearIntentsDeposit = async () => {
     if (niBusy) return;
     setNiError(null);
-    const chosen = OTHER_CHAIN_ORIGINS.find((o) => o.key === niOriginKey) || OTHER_CHAIN_ORIGINS[0]!;
+    const chosen = activeNiOrigin;
     const amt = Number(niAmount);
     if (!Number.isFinite(amt) || amt <= 0) {
       setNiError(`Enter a valid ${chosen.asset} amount to receive.`);
       return;
     }
+    const cleanRefund = niRefundAddr.trim();
+    if (cleanRefund && !isValidCrossChainRefundAddress(chosen.chain, cleanRefund)) {
+      setNiError(
+        `Enter a valid ${getCrossChainRefundFormatHint(chosen.chain)} refund address, or leave it blank so NEAR Intents handles refunds automatically.`
+      );
+      return;
+    }
     const targetAddr =
       niDestVault === 'stellar'
-        ? (stellarOwnerAddress || stellarDepositAddress || '').trim()
+        ? (stellarOwnerAddress || '').trim()
         : (suiDepositAddress || '').trim();
-    if (!targetAddr) {
+    if (!targetAddr || (niDestVault === 'stellar' && !/^G[A-Z2-7]{55}$/.test(targetAddr))) {
       setNiError(
         niDestVault === 'stellar'
-          ? 'Your Stellar Vault address is not active yet. Choose Sui Vault or activate Stellar first.'
+          ? 'NEAR Intents delivers Stellar deposits to a Classic G… address. Choose Sui Vault or activate your Stellar account first.'
           : 'Your Sui Vault is still activating.'
       );
       return;
+    }
+    if (cleanRefund) {
+      saveCrossChainRefundAddress(chosen.chain, cleanRefund);
     }
     setNiBusy(true);
     try {
@@ -403,7 +461,8 @@ export default function OnboardingFlowModal({
           slippageBps: 100,
           dry: false,
           recipient: targetAddr,
-          ...(niRefundAddr.trim() ? { refundTo: niRefundAddr.trim() } : {}),
+          ...(cleanRefund ? { refundTo: cleanRefund } : {}),
+          ...(stellarOwnerAddress ? { stellarOwnerAddress } : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -2622,15 +2681,27 @@ export default function OnboardingFlowModal({
                           })}
                         </div>
                         <div>
-                          <label htmlFor="iw-ni-refund" style={{ display: 'block', fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
-                            Sender refund address (on origin chain)
+                          <label
+                            htmlFor="iw-ni-refund"
+                            style={{
+                              display: 'block',
+                              fontSize: 12,
+                              fontWeight: 560,
+                              color: 'var(--hig-label-secondary)',
+                              marginBottom: 4,
+                            }}
+                          >
+                            {getCrossChainDisplayLabel(activeNiOrigin.chain)} refund address (optional)
                           </label>
                           <input
                             id="iw-ni-refund"
                             type="text"
                             value={niRefundAddr}
-                            onChange={(e) => setNiRefundAddr(e.target.value)}
-                            placeholder="Address where failed deposits return"
+                            onChange={(e) => {
+                              setNiRefundAddr(e.target.value);
+                              setNiError(null);
+                            }}
+                            placeholder={getCrossChainRefundPlaceholder(activeNiOrigin.chain)}
                             spellCheck={false}
                             style={{
                               width: '100%',

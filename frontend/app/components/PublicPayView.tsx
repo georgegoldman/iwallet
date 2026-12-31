@@ -17,6 +17,14 @@ import {
   printProfessionalReceipt,
   type ProfessionalReceiptData,
 } from '../lib/professionalReceipt';
+import {
+  getCrossChainDisplayLabel,
+  getCrossChainRefundFormatHint,
+  getCrossChainRefundPlaceholder,
+  isValidCrossChainRefundAddress,
+  readSavedCrossChainRefundAddress,
+  saveCrossChainRefundAddress,
+} from '../lib/crossChainRefund';
 
 type PaySettlementChain =
   | 'sui'
@@ -430,6 +438,8 @@ export default function PublicPayView({
   const [switchingRail, setSwitchingRail] = useState(false);
   const [railSwitchError, setRailSwitchError] = useState<string | null>(null);
   const [crossOriginId, setCrossOriginId] = useState('bsc:BNB');
+  const [crossRefundAddress, setCrossRefundAddress] = useState('');
+  const [showCrossRefundInput, setShowCrossRefundInput] = useState(false);
   const [crossLoading, setCrossLoading] = useState(false);
   const [crossError, setCrossError] = useState<string | null>(null);
   const [checkingNow, setCheckingNow] = useState(false);
@@ -735,6 +745,17 @@ export default function PublicPayView({
     const chosenCrossOrigin =
       CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
 
+    const effectiveCrossRefund = crossRefundAddress.trim();
+    if (payMode === 'any_crypto' && effectiveCrossRefund) {
+      if (!isValidCrossChainRefundAddress(chosenCrossOrigin.chain, effectiveCrossRefund)) {
+        setInvoiceError(
+          `Enter a valid ${getCrossChainRefundFormatHint(chosenCrossOrigin.chain)} refund address, or leave it blank so NEAR Intents handles refunds automatically.`
+        );
+        return;
+      }
+      saveCrossChainRefundAddress(chosenCrossOrigin.chain, effectiveCrossRefund);
+    }
+
     const inputCurrency =
       payMode === 'naira'
         ? 'NGN'
@@ -825,6 +846,7 @@ export default function PublicPayView({
             body: JSON.stringify({
               originAsset: chosenCrossOrigin.asset,
               originChain: chosenCrossOrigin.chain,
+              ...(effectiveCrossRefund ? { refundAddress: effectiveCrossRefund } : {}),
             }),
           }
         ).catch(() => null);
@@ -999,6 +1021,16 @@ export default function PublicPayView({
   const handleGenerateCrossChain = async () => {
     if (!invoice) return;
     const chosen = CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
+    const effectiveRefund = crossRefundAddress.trim();
+    if (effectiveRefund) {
+      if (!isValidCrossChainRefundAddress(chosen.chain, effectiveRefund)) {
+        setCrossError(
+          `Enter a valid ${getCrossChainRefundFormatHint(chosen.chain)} refund address, or leave it blank so NEAR Intents handles refunds automatically.`
+        );
+        return;
+      }
+      saveCrossChainRefundAddress(chosen.chain, effectiveRefund);
+    }
     setCrossLoading(true);
     setCrossError(null);
     try {
@@ -1011,6 +1043,7 @@ export default function PublicPayView({
           body: JSON.stringify({
             originAsset: chosen.asset,
             originChain: chosen.chain,
+            ...(effectiveRefund ? { refundAddress: effectiveRefund } : {}),
           }),
         }
       );
@@ -1101,6 +1134,45 @@ export default function PublicPayView({
       setCrossOriginId(availableCrossChainOrigins[0].id);
     }
   }, [invoice, availableCrossChainOrigins, crossOriginId]);
+
+  useEffect(() => {
+    const chosen =
+      CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
+    setCrossRefundAddress((prev) => {
+      if (prev.trim() && isValidCrossChainRefundAddress(chosen.chain, prev)) {
+        return prev;
+      }
+      const saved = readSavedCrossChainRefundAddress(chosen.chain);
+      if (saved) return saved;
+      if (isOwnerSession && profile) {
+        const ownerCandidates: Partial<Record<string, string | null | undefined>> = {
+          sui: profile.rails.sui?.address,
+          stellar: profile.rails.stellar?.ownerAddress,
+          sol: profile.rails.solana?.address,
+          cardano: profile.rails.cardano?.address,
+          bsc: profile.rails.bnb?.address,
+          base: profile.rails.base?.address,
+          pol: profile.rails.polygon?.address,
+          arb: profile.rails.arbitrum?.address,
+          eth:
+            profile.rails.base?.address ||
+            profile.rails.bnb?.address ||
+            profile.rails.polygon?.address ||
+            profile.rails.arbitrum?.address,
+        };
+        const cand = String(ownerCandidates[chosen.chain] || '').trim();
+        if (cand && isValidCrossChainRefundAddress(chosen.chain, cand)) {
+          return cand;
+        }
+      }
+      if (chosen.chain === 'sui') {
+        const sess = getStoredGoogleSession();
+        const sessSui = String(sess?.iwalletIdentityId || sess?.passkeyAddress || '').trim();
+        if (sessSui && isValidCrossChainRefundAddress('sui', sessSui)) return sessSui;
+      }
+      return '';
+    });
+  }, [crossOriginId, isOwnerSession, profile]);
 
   const activeSettlementOpt =
     settlementOptions.find((o) => o.key === selectedSettlementKey) || settlementOptions[0] || null;
@@ -2401,6 +2473,46 @@ export default function PublicPayView({
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    <div>
+                      <button
+                        type="button"
+                        className="iwp-preset-btn"
+                        onClick={() => setShowCrossRefundInput((v) => !v)}
+                        style={{ fontSize: 12 }}
+                      >
+                        {showCrossRefundInput
+                          ? 'Hide optional refund address'
+                          : `+ Custom ${getCrossChainDisplayLabel(selectedOrigin.chain)} refund address (optional)`}
+                      </button>
+                      {showCrossRefundInput && (
+                        <div style={{ marginTop: 8 }}>
+                          <label className="iwp-label" htmlFor="iwp-xc-refund-create">
+                            {getCrossChainDisplayLabel(selectedOrigin.chain)} Refund Address{' '}
+                            <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
+                              (optional)
+                            </span>
+                          </label>
+                          <input
+                            id="iwp-xc-refund-create"
+                            type="text"
+                            className="iwp-input"
+                            style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
+                            value={crossRefundAddress}
+                            onChange={(e) => {
+                              setCrossRefundAddress(e.target.value);
+                              setInvoiceError(null);
+                            }}
+                            placeholder={getCrossChainRefundPlaceholder(selectedOrigin.chain)}
+                            spellCheck={false}
+                            autoComplete="off"
+                          />
+                          <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 5 }}>
+                            Leave blank to let NEAR Intents handle everything automatically with zero wallet extensions.
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {settlementOptions.length > 1 && (
@@ -4072,7 +4184,10 @@ export default function PublicPayView({
                               id="iwp-xc-select"
                               className="iwp-input"
                               value={crossOriginId}
-                              onChange={(e) => setCrossOriginId(e.target.value)}
+                              onChange={(e) => {
+                                setCrossOriginId(e.target.value);
+                                setCrossError(null);
+                              }}
                             >
                               {availableCrossChainOrigins.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
@@ -4081,6 +4196,53 @@ export default function PublicPayView({
                               ))}
                             </select>
                           </div>
+                          {(() => {
+                            const activeOrigin =
+                              availableCrossChainOrigins.find((o) => o.id === crossOriginId) ||
+                              availableCrossChainOrigins[0] ||
+                              CROSS_CHAIN_ORIGINS[0]!;
+                            return (
+                              <div>
+                                <button
+                                  type="button"
+                                  className="iwp-preset-btn"
+                                  onClick={() => setShowCrossRefundInput((v) => !v)}
+                                  style={{ fontSize: 12 }}
+                                >
+                                  {showCrossRefundInput
+                                    ? 'Hide optional refund address'
+                                    : `+ Custom ${getCrossChainDisplayLabel(activeOrigin.chain)} refund address (optional)`}
+                                </button>
+                                {showCrossRefundInput && (
+                                  <div style={{ marginTop: 8 }}>
+                                    <label className="iwp-label" htmlFor="iwp-xc-refund-invoice">
+                                      {getCrossChainDisplayLabel(activeOrigin.chain)} Refund Address{' '}
+                                      <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
+                                        (optional)
+                                      </span>
+                                    </label>
+                                    <input
+                                      id="iwp-xc-refund-invoice"
+                                      type="text"
+                                      className="iwp-input"
+                                      style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
+                                      value={crossRefundAddress}
+                                      onChange={(e) => {
+                                        setCrossRefundAddress(e.target.value);
+                                        setCrossError(null);
+                                      }}
+                                      placeholder={getCrossChainRefundPlaceholder(activeOrigin.chain)}
+                                      spellCheck={false}
+                                      autoComplete="off"
+                                    />
+                                    <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 5 }}>
+                                      Leave blank to let NEAR Intents handle everything automatically with zero wallet extensions.
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                           {crossError && <div className="iwp-error">{crossError}</div>}
                           <button
                             type="button"

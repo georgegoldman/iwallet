@@ -36,7 +36,10 @@ import {
 } from '../naira/linq-onramp.service.js';
 import {
   NearIntentsService,
+  formatNearIntentsChainRefundHint,
+  isAddressValidForNearIntentsChain,
   nearIntentsServiceSingleton,
+  normalizeNearIntentsChain,
 } from '../near-intents/near-intents.service.js';
 import { SolanaVaultService } from '../solana/solana-vault.service.js';
 import {
@@ -245,6 +248,7 @@ export class PayValidationError extends Error {
       | 'recipient_not_found'
       | 'invalid_amount'
       | 'unsupported_asset'
+      | 'refund_address_required'
       | 'rail_unavailable'
       | 'invoice_not_found'
       | 'invoice_closed'
@@ -1470,6 +1474,61 @@ export class PayInvoiceService {
       throw new PayValidationError('unsupported_asset', 'originAsset is required for cross-chain checkout.');
     }
 
+    const inferredOriginChainMap: Record<string, string> = {
+      BNB: 'bsc',
+      SOL: 'sol',
+      ADA: 'cardano',
+      BTC: 'btc',
+      ETH: 'eth',
+      XLM: 'stellar',
+      SUI: 'sui',
+      POL: 'pol',
+      MATIC: 'pol',
+      AVAX: 'avax',
+      NEAR: 'near',
+      TON: 'ton',
+      TRX: 'tron',
+      XRP: 'xrp',
+      DOGE: 'doge',
+    };
+    const resolvedOriginChain = normalizeNearIntentsChain(
+      opts.originChain || inferredOriginChainMap[originAsset.toUpperCase()] || ''
+    );
+    const explicitRefund = String(opts.refundAddress || '').trim();
+    if (
+      explicitRefund &&
+      resolvedOriginChain &&
+      !isAddressValidForNearIntentsChain(resolvedOriginChain, explicitRefund)
+    ) {
+      const hint = formatNearIntentsChainRefundHint(resolvedOriginChain);
+      throw new PayValidationError(
+        'refund_address_required',
+        `Enter a valid ${hint} refund address, or leave it blank so NEAR Intents handles refunds automatically.`,
+        400
+      );
+    }
+
+    let effectiveRefundTo = explicitRefund;
+    if (!effectiveRefundTo && resolvedOriginChain) {
+      // Reuse an invoice address ONLY when it belongs to the exact origin chain.
+      // For external chains (BNB/SOL/ADA/BTC/ETH/Base/Polygon/Arbitrum), leave `refundTo`
+      // undefined so NearIntentsService seamlessly uses `refundType: 'INTENTS'` with a real
+      // Ed25519 NEAR implicit account — zero friction for payers.
+      const candidates: Array<string | null | undefined> = [];
+      if (resolvedOriginChain === 'sui') candidates.push(invoice.recipientSuiAddress);
+      if (resolvedOriginChain === 'stellar') candidates.push(invoice.recipientStellarAddress);
+      if (resolvedOriginChain === toNearIntentsChainCode(invoice.settlementChain)) {
+        candidates.push(invoice.recipientAddress);
+      }
+      for (const cand of candidates) {
+        const clean = String(cand || '').trim();
+        if (clean && isAddressValidForNearIntentsChain(resolvedOriginChain, clean)) {
+          effectiveRefundTo = clean;
+          break;
+        }
+      }
+    }
+
     const quote = await this.nearIntents.requestQuote({
       originAsset,
       originChain: opts.originChain,
@@ -1480,7 +1539,8 @@ export class PayInvoiceService {
       slippageBps: 100,
       dry: false,
       recipient: invoice.recipientAddress,
-      refundTo: opts.refundAddress || invoice.recipientAddress,
+      refundTo: effectiveRefundTo || undefined,
+      stellarOwnerAddress: invoice.recipientStellarAddress || undefined,
       principalKey: `public_pay:${invoice.id}`,
     });
 
