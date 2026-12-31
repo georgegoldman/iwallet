@@ -779,72 +779,127 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           line-height: 1.58;
           margin: 0;
         }
-        .doc-arch-flow {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .doc-arch-tier {
+        .doc-arch-diagram-card {
           border: 1px solid var(--hig-separator);
           background: var(--hig-surface);
           border-radius: var(--hig-radius-md, 14px);
-          padding: 16px 18px;
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
+          padding: 18px 16px 14px;
+          box-shadow: var(--hig-shadow-sm);
+          overflow-x: auto;
+          -webkit-overflow-scrolling: touch;
         }
-        .doc-arch-tier-head {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          flex-wrap: wrap;
+        .doc-arch-svg {
+          display: block;
+          width: 100%;
+          min-width: 620px;
+          height: auto;
+          font-family: var(--iw-font-sans);
         }
-        .doc-arch-tier-label {
-          font-size: 11px;
+        .doc-arch-svg .arch-boundary {
+          fill: var(--hig-surface-secondary);
+          stroke: var(--hig-separator-opaque, rgba(255, 255, 255, 0.2));
+          stroke-width: 1.25;
+          stroke-dasharray: 5 4;
+        }
+        .doc-arch-svg .arch-badge-bg {
+          fill: var(--hig-bg);
+          stroke: var(--hig-tint-border);
+          stroke-width: 1;
+        }
+        .doc-arch-svg .arch-badge-txt {
+          fill: var(--hig-tint);
+          font-family: var(--iw-font-mono);
+          font-size: 9.5px;
           font-weight: 650;
           letter-spacing: 0.06em;
-          text-transform: uppercase;
-          color: var(--hig-tint);
         }
-        .doc-arch-tier-tag {
+        .doc-arch-svg .arch-box {
+          fill: var(--hig-surface-secondary);
+          stroke: var(--hig-separator);
+          stroke-width: 1.1;
+        }
+        .doc-arch-svg .arch-box-core {
+          fill: var(--hig-surface-secondary);
+          stroke: var(--hig-tint-border);
+          stroke-width: 1.35;
+        }
+        .doc-arch-svg .arch-box-inner {
+          fill: var(--hig-surface);
+          stroke: var(--hig-separator);
+          stroke-width: 1;
+        }
+        .doc-arch-svg .arch-box-memwal {
+          fill: var(--hig-green-soft, rgba(16, 185, 129, 0.1));
+          stroke: var(--hig-green-border, rgba(16, 185, 129, 0.42));
+          stroke-width: 1.15;
+        }
+        .doc-arch-svg .arch-chip {
+          fill: var(--hig-surface);
+          stroke: var(--hig-separator);
+          stroke-width: 0.9;
+        }
+        .doc-arch-svg .arch-chip-txt {
+          fill: var(--hig-label-secondary);
+          font-size: 10.5px;
+          font-weight: 500;
+        }
+        .doc-arch-svg .arch-kicker {
+          fill: var(--hig-tint);
           font-family: var(--iw-font-mono);
-          font-size: 11px;
-          color: var(--hig-label-tertiary);
+          font-size: 9.5px;
+          font-weight: 650;
+          letter-spacing: 0.06em;
         }
-        .doc-arch-nodes {
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 10px;
-        }
-        .doc-arch-node {
-          border: 1px solid var(--hig-separator);
-          background: var(--hig-surface-secondary);
-          border-radius: 10px;
-          padding: 12px 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .doc-arch-node-title {
-          font-size: 13.5px;
+        .doc-arch-svg .arch-kicker-muted {
+          fill: var(--hig-label-tertiary);
+          font-family: var(--iw-font-mono);
+          font-size: 9.2px;
           font-weight: 600;
-          color: var(--hig-label);
+          letter-spacing: 0.05em;
         }
-        .doc-arch-node-desc {
-          font-size: 12.5px;
-          line-height: 1.5;
-          color: var(--hig-label-secondary);
+        .doc-arch-svg .arch-title {
+          fill: var(--hig-label);
+          font-size: 13.5px;
+          font-weight: 650;
+          letter-spacing: -0.015em;
         }
-        .doc-arch-arrow {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          font-family: var(--iw-font-mono);
+        .doc-arch-svg .arch-title-sm {
+          fill: var(--hig-label);
+          font-size: 12px;
+          font-weight: 650;
+        }
+        .doc-arch-svg .arch-sub {
+          fill: var(--hig-label-secondary);
           font-size: 11px;
+        }
+        .doc-arch-svg .arch-sub-sm {
+          fill: var(--hig-label-secondary);
+          font-size: 10.2px;
+        }
+        .doc-arch-svg .arch-wire {
+          fill: none;
+          stroke: var(--hig-label-tertiary);
+          stroke-width: 1.35;
+        }
+        .doc-arch-svg .arch-marker-fill {
+          fill: var(--hig-label-tertiary);
+        }
+        .doc-arch-svg .arch-wire-dashed {
+          fill: none;
+          stroke: var(--hig-green, #10b981);
+          stroke-width: 1.3;
+          stroke-dasharray: 4 3;
+        }
+        .doc-arch-svg .arch-wire-label {
+          fill: var(--hig-label-tertiary);
+          font-family: var(--iw-font-mono);
+          font-size: 9.5px;
+        }
+        .doc-arch-caption {
+          margin: 10px 4px 0;
+          font-size: 11.5px;
           color: var(--hig-label-tertiary);
-          padding: 2px 0;
+          text-align: center;
         }
         .doc-arch-link {
           color: var(--hig-tint);
@@ -1128,9 +1183,6 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           .doc-comparison {
             grid-template-columns: 1fr;
           }
-          .doc-arch-nodes {
-            grid-template-columns: 1fr;
-          }
           .doc-prompt-row {
             grid-template-columns: 1fr;
             gap: 6px;
@@ -1336,21 +1388,47 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           border-color: #e5e7eb;
           color: #111827;
         }
-        html[data-theme="light"] .doc-arch-tier {
+        html[data-theme="light"] .doc-arch-diagram-card {
           background: #ffffff;
           border-color: #e5e7eb;
         }
-        html[data-theme="light"] .doc-arch-node {
-          background: #f9fafb;
-          border-color: #e5e7eb;
+        html[data-theme="light"] .doc-arch-svg .arch-boundary,
+        html[data-theme="light"] .doc-arch-svg .arch-box,
+        html[data-theme="light"] .doc-arch-svg .arch-box-core {
+          fill: #f9fafb;
+          stroke: #d1d5db;
         }
-        html[data-theme="light"] .doc-arch-node-title {
-          color: #111827;
+        html[data-theme="light"] .doc-arch-svg .arch-box-core {
+          stroke: #111827;
         }
-        html[data-theme="light"] .doc-arch-node-desc,
-        html[data-theme="light"] .doc-arch-tier-tag,
-        html[data-theme="light"] .doc-arch-arrow {
+        html[data-theme="light"] .doc-arch-svg .arch-box-inner,
+        html[data-theme="light"] .doc-arch-svg .arch-chip,
+        html[data-theme="light"] .doc-arch-svg .arch-badge-bg {
+          fill: #ffffff;
+          stroke: #e5e7eb;
+        }
+        html[data-theme="light"] .doc-arch-svg .arch-box-memwal {
+          fill: #ecfdf5;
+          stroke: #6ee7b7;
+        }
+        html[data-theme="light"] .doc-arch-svg .arch-title,
+        html[data-theme="light"] .doc-arch-svg .arch-title-sm {
+          fill: #111827;
+        }
+        html[data-theme="light"] .doc-arch-svg .arch-sub,
+        html[data-theme="light"] .doc-arch-svg .arch-sub-sm,
+        html[data-theme="light"] .doc-arch-svg .arch-chip-txt,
+        html[data-theme="light"] .doc-arch-svg .arch-wire-label,
+        html[data-theme="light"] .doc-arch-svg .arch-kicker-muted,
+        html[data-theme="light"] .doc-arch-caption {
+          fill: #4b5563;
           color: #4b5563;
+        }
+        html[data-theme="light"] .doc-arch-svg .arch-wire {
+          stroke: #9ca3af;
+        }
+        html[data-theme="light"] .doc-arch-svg .arch-marker-fill {
+          fill: #9ca3af;
         }
         html[data-theme="light"] .iw-bridge-dissolve {
           background: linear-gradient(180deg, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0) 16%, rgba(255,255,255,0) 80%, rgba(255,255,255,0.92) 96%, #ffffff 100%) !important;
@@ -1393,132 +1471,208 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                 <strong>EVM &amp; Cardano</strong> rails, and <strong>Linq NGN</strong> fiat rails.
               </p>
 
-              {/* Stacked Architecture Diagram */}
-              <div className="doc-arch-flow" aria-label="iWallet layered system architecture">
-                <div className="doc-arch-tier">
-                  <div className="doc-arch-tier-head">
-                    <span className="doc-arch-tier-label">Layer 1 · Client &amp; Local Key Custody</span>
-                    <span className="doc-arch-tier-tag">frontend/ · Next.js 15 PWA · Trust Boundary</span>
-                  </div>
-                  <div className="doc-arch-nodes">
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">Studio PWA &amp; WebAuthn Passkey</div>
-                      <div className="doc-arch-node-desc">
-                        Unified <span className="doc-code">/chat</span>,{' '}
-                        <span className="doc-code">/voice</span>,{' '}
-                        <span className="doc-code">/pay</span>,{' '}
-                        <span className="doc-code">/transactions</span>, and{' '}
-                        <span className="doc-code">/settings</span> with{' '}
-                        <span className="doc-code">iwallet.finance</span> root-pinned Passkey{' '}
-                        <span className="doc-code">rpId</span> and W3C Related Origins.
-                      </div>
-                    </div>
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">On-Device Groth16 Prover &amp; Local Signer</div>
-                      <div className="doc-arch-node-desc">
-                        Browser <span className="doc-code">snarkjs</span> WASM prover (WebCrypto
-                        AES-GCM IndexedDB) plus optional desktop Machine Signer (
-                        <span className="doc-code">127.0.0.1:4789</span>,{' '}
-                        <span className="doc-code">~/.iwallet/zk-keys/</span>). Private witnesses
-                        never touch backend servers.
-                      </div>
-                    </div>
-                  </div>
-                </div>
+              {/* High-Level Architecture Diagram */}
+              <div className="doc-arch-diagram-card">
+                <svg
+                  className="doc-arch-svg"
+                  viewBox="0 0 760 404"
+                  role="img"
+                  aria-label="iWallet high-level system architecture diagram showing User Device trust boundary, Core Orchestrator and Federated MCP bus, Dual-Tier AI Memory with Cloudflare D1/Vectorize and MemWal on Walrus, and Multi-Chain plus Naira execution rails"
+                >
+                  <defs>
+                    <marker
+                      id="arch-arrow"
+                      viewBox="0 0 10 10"
+                      refX="8"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" className="arch-marker-fill" />
+                    </marker>
+                    <marker
+                      id="arch-arrow-green"
+                      viewBox="0 0 10 10"
+                      refX="8"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--hig-green, #10b981)" />
+                    </marker>
+                  </defs>
 
-                <div className="doc-arch-arrow" aria-hidden="true">
-                  ↓ JWT / WebAuthn / WebSocket · Signed ZK Proofs Only ↓
-                </div>
+                  {/* Row 1: User Device Trust Boundary */}
+                  <rect x="24" y="18" width="712" height="72" rx="14" className="arch-boundary" />
+                  <rect x="44" y="9" width="268" height="18" rx="9" className="arch-badge-bg" />
+                  <text x="178" y="21" textAnchor="middle" className="arch-badge-txt">
+                    TRUST BOUNDARY · DEVICE-ONLY ZK KEYS
+                  </text>
+                  <text x="44" y="51" className="arch-title">
+                    User Device — iWallet PWA (Chat, Live Voice &amp; Settings)
+                  </text>
+                  <text x="44" y="72" className="arch-sub">
+                    WebAuthn Passkey (iwallet.finance)  ·  On-Device BN254 Groth16 Prover  ·  Optional Local Signer (:4789)
+                  </text>
 
-                <div className="doc-arch-tier">
-                  <div className="doc-arch-tier-head">
-                    <span className="doc-arch-tier-label">Layer 2 · API, Orchestrator &amp; Federated MCP Bus</span>
-                    <span className="doc-arch-tier-tag">backend/ · NestJS 12 · Railway Docker</span>
-                  </div>
-                  <div className="doc-arch-nodes">
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">Multi-Agent Orchestrator &amp; Live Voice</div>
-                      <div className="doc-arch-node-desc">
-                        DAG planner, single-sign atomic Sui PTB assembler (up to 1,024 Move calls),
-                        Gemini Live bidirectional Voice WebSocket, and Scheduled Payments / Bills /
-                        Payroll engine.
-                      </div>
-                    </div>
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">5-Domain Federated MCP Bus (stdio)</div>
-                      <div className="doc-arch-node-desc">
-                        Domain-isolated tool servers:{' '}
-                        <span className="doc-code">spot-perps</span>,{' '}
-                        <span className="doc-code">yield-lp</span>,{' '}
-                        <span className="doc-code">prediction</span>,{' '}
-                        <span className="doc-code">wallet-kiosk-launch</span>, and{' '}
-                        <span className="doc-code">stellar-soroban</span>, plus CoinGecko Official
-                        MCP.
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  {/* Arrows: Device -> Core & Device -> MemWal Settings */}
+                  <line
+                    x1="228"
+                    y1="90"
+                    x2="228"
+                    y2="124"
+                    className="arch-wire"
+                    markerStart="url(#arch-arrow)"
+                    markerEnd="url(#arch-arrow)"
+                  />
+                  <text x="240" y="112" className="arch-wire-label">
+                    Signed ZK Proofs · Passkey · Voice WS
+                  </text>
 
-                <div className="doc-arch-arrow" aria-hidden="true">
-                  ↓ HTTPS + Bearer Token (Hot Recall) · AES-GCM / Seal Envelopes (MemWal) ↓
-                </div>
+                  <line
+                    x1="602"
+                    y1="90"
+                    x2="602"
+                    y2="124"
+                    className="arch-wire-dashed"
+                    markerEnd="url(#arch-arrow-green)"
+                  />
+                  <text x="590" y="112" textAnchor="end" className="arch-wire-label">
+                    Settings → Memory
+                  </text>
 
-                <div className="doc-arch-tier">
-                  <div className="doc-arch-tier-head">
-                    <span className="doc-arch-tier-label">Layer 3 · Dual-Tier Data &amp; AI Memory Plane</span>
-                    <span className="doc-arch-tier-tag">memory-worker/ + @mysten-incubation/memwal</span>
-                  </div>
-                  <div className="doc-arch-nodes">
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">Cloudflare D1 + Vectorize (Hot Tier)</div>
-                      <div className="doc-arch-node-desc">
-                        Dedicated Worker backing relational tables (<span className="doc-code">APP_DB</span>),
-                        chunked NFT storage, live assistant facts (<span className="doc-code">agent_user_facts</span>),
-                        512-d cosine semantic recall (<span className="doc-code">MEMORY_VECTORS</span>), and
-                        FTS5 trigram + vector chat search.
-                      </div>
-                    </div>
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">MemWal + Mysten Seal + Walrus (Settings → Memory)</div>
-                      <div className="doc-arch-node-desc">
-                        Per-user decentralized encrypted storage for AI memory snapshots and
-                        cross-device Chat DAG sync via{' '}
-                        <span className="doc-code">@mysten-incubation/memwal</span>, Mysten Seal key
-                        servers on Sui, and Walrus blobs.
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  {/* Row 2 Left: Core Runtime */}
+                  <rect x="24" y="128" width="408" height="120" rx="14" className="arch-box-core" />
+                  <text x="44" y="150" className="arch-kicker">
+                    CORE RUNTIME · NESTJS 12
+                  </text>
+                  <text x="44" y="172" className="arch-title">
+                    Multi-Agent Orchestrator &amp; Sponsored Relayers
+                  </text>
 
-                <div className="doc-arch-arrow" aria-hidden="true">
-                  ↓ 0-Gas Sponsored Relayers · On-Chain Policy Verification ↓
-                </div>
+                  <rect x="44" y="185" width="178" height="22" rx="6" className="arch-chip" />
+                  <text x="133" y="200" textAnchor="middle" className="arch-chip-txt">
+                    Atomic Sui PTB Assembler
+                  </text>
+                  <rect x="232" y="185" width="180" height="22" rx="6" className="arch-chip" />
+                  <text x="322" y="200" textAnchor="middle" className="arch-chip-txt">
+                    5-Domain Federated MCP
+                  </text>
+                  <rect x="44" y="213" width="178" height="22" rx="6" className="arch-chip" />
+                  <text x="133" y="228" textAnchor="middle" className="arch-chip-txt">
+                    Gemini Live Voice · Bills
+                  </text>
+                  <rect x="232" y="213" width="180" height="22" rx="6" className="arch-chip" />
+                  <text x="322" y="228" textAnchor="middle" className="arch-chip-txt">
+                    0-Gas Station &amp; Fee-Bump
+                  </text>
 
-                <div className="doc-arch-tier">
-                  <div className="doc-arch-tier-head">
-                    <span className="doc-arch-tier-label">Layer 4 · Multi-Chain Settlement &amp; Fiat Rails</span>
-                    <span className="doc-arch-tier-tag">Sui Mainnet · Stellar Mainnet V2 · NEAR Intents · Linq NGN</span>
-                  </div>
-                  <div className="doc-arch-nodes">
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">Sui Move 2024 &amp; Stellar Soroban V2</div>
-                      <div className="doc-arch-node-desc">
-                        Sui ZK Vault, Autopilot, Prediction, NFT Kiosk, Memcoin, Seal Policy &amp;
-                        SuiNS (<span className="doc-code">*.iwallet.sui</span>) with Gas Station;
-                        Stellar BN254 Groth16 Factory/Vault + CAP-0051 Passkey Account + Fee-Bump
-                        relayer.
-                      </div>
-                    </div>
-                    <div className="doc-arch-node">
-                      <div className="doc-arch-node-title">Cross-Chain, Vaultless &amp; Naira Rails</div>
-                      <div className="doc-arch-node-desc">
-                        NEAR Intents 1Click (39+ chains, <span className="doc-code">FLEX_INPUT</span>),
-                        $0-deployment EVM (Polygon, Base, BNB, Arbitrum) &amp; Cardano rails, plus
-                        Linq B2B NGN bank onramp/offramp with D1 compliance ledger.
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  {/* Connector: Core <-> Dual-Tier AI Memory */}
+                  <line
+                    x1="434"
+                    y1="188"
+                    x2="464"
+                    y2="188"
+                    className="arch-wire"
+                    markerStart="url(#arch-arrow)"
+                    markerEnd="url(#arch-arrow)"
+                  />
+
+                  {/* Row 2 Right: Dual-Tier Data & AI Memory */}
+                  <rect x="468" y="128" width="268" height="120" rx="14" className="arch-box" />
+                  <text x="484" y="148" className="arch-kicker">
+                    DUAL-TIER DATA &amp; AI MEMORY
+                  </text>
+
+                  <rect x="482" y="156" width="240" height="39" rx="9" className="arch-box-inner" />
+                  <text x="494" y="172" className="arch-title-sm">
+                    Cloudflare D1 + Vectorize
+                  </text>
+                  <text x="494" y="187" className="arch-sub-sm">
+                    Hot App DB · 512-d Recall · FTS5
+                  </text>
+
+                  <rect x="482" y="201" width="240" height="39" rx="9" className="arch-box-memwal" />
+                  <text x="494" y="217" className="arch-title-sm">
+                    MemWal · Mysten Seal · Walrus
+                  </text>
+                  <text x="494" y="232" className="arch-sub-sm">
+                    Encrypted AI Memory &amp; Chat DAG
+                  </text>
+
+                  {/* Bus: Core -> Execution & Settlement Rails */}
+                  <path d="M 228 248 L 228 274" className="arch-wire" />
+                  <path d="M 107 274 L 653 274" className="arch-wire" />
+                  <line x1="107" y1="274" x2="107" y2="294" className="arch-wire" markerEnd="url(#arch-arrow)" />
+                  <line x1="289" y1="274" x2="289" y2="294" className="arch-wire" markerEnd="url(#arch-arrow)" />
+                  <line x1="471" y1="274" x2="471" y2="294" className="arch-wire" markerEnd="url(#arch-arrow)" />
+                  <line x1="653" y1="274" x2="653" y2="294" className="arch-wire" markerEnd="url(#arch-arrow)" />
+                  <text x="240" y="267" className="arch-wire-label">
+                    On-Chain, Cross-Chain &amp; Fiat Settlement Bus
+                  </text>
+
+                  {/* Row 3: 4 Execution & Settlement Rail Cards */}
+                  <rect x="24" y="298" width="166" height="90" rx="12" className="arch-box" />
+                  <text x="107" y="318" textAnchor="middle" className="arch-kicker-muted">
+                    SUI MAINNET
+                  </text>
+                  <text x="107" y="339" textAnchor="middle" className="arch-title-sm">
+                    Move 2024 Vaults
+                  </text>
+                  <text x="107" y="357" textAnchor="middle" className="arch-sub-sm">
+                    ZK Vault · Autopilot
+                  </text>
+                  <text x="107" y="373" textAnchor="middle" className="arch-sub-sm">
+                    SuiNS · NFT · Seal
+                  </text>
+
+                  <rect x="206" y="298" width="166" height="90" rx="12" className="arch-box" />
+                  <text x="289" y="318" textAnchor="middle" className="arch-kicker-muted">
+                    STELLAR MAINNET V2
+                  </text>
+                  <text x="289" y="339" textAnchor="middle" className="arch-title-sm">
+                    Soroban Groth16
+                  </text>
+                  <text x="289" y="357" textAnchor="middle" className="arch-sub-sm">
+                    BN254 Vault Factory
+                  </text>
+                  <text x="289" y="373" textAnchor="middle" className="arch-sub-sm">
+                    CAP-0051 Passkey
+                  </text>
+
+                  <rect x="388" y="298" width="166" height="90" rx="12" className="arch-box" />
+                  <text x="471" y="318" textAnchor="middle" className="arch-kicker-muted">
+                    CROSS-CHAIN &amp; EVM
+                  </text>
+                  <text x="471" y="339" textAnchor="middle" className="arch-title-sm">
+                    NEAR Intents 1Click
+                  </text>
+                  <text x="471" y="357" textAnchor="middle" className="arch-sub-sm">
+                    39+ Chain Swaps
+                  </text>
+                  <text x="471" y="373" textAnchor="middle" className="arch-sub-sm">
+                    EVM · Cardano
+                  </text>
+
+                  <rect x="570" y="298" width="166" height="90" rx="12" className="arch-box" />
+                  <text x="653" y="318" textAnchor="middle" className="arch-kicker-muted">
+                    FIAT &amp; MARKET DATA
+                  </text>
+                  <text x="653" y="339" textAnchor="middle" className="arch-title-sm">
+                    Linq Naira (₦)
+                  </text>
+                  <text x="653" y="357" textAnchor="middle" className="arch-sub-sm">
+                    NGN Bank On/Offramp
+                  </text>
+                  <text x="653" y="373" textAnchor="middle" className="arch-sub-sm">
+                    CoinGecko API &amp; MCP
+                  </text>
+                </svg>
+                <p className="doc-arch-caption">
+                  High-level iWallet topology: device-bound Passkey &amp; ZK proving, federated MCP orchestration, dual-tier Cloudflare + MemWal AI memory, and multi-chain settlement.
+                </p>
               </div>
 
               {/* Dedicated MemWal AI Memory Architecture Subsection */}
