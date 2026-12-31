@@ -15081,6 +15081,18 @@ export default function TransactStudio({
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key === '.') {
+        e.preventDefault();
+        const isOpen = marketTickerEnabled || Boolean(liveWireWatcherFocus);
+        if (isOpen) {
+          setLiveWireWatcherFocus(null);
+          void handleToggleMarketPref('marketTickerEnabled', false);
+        } else {
+          void handleToggleMarketPref('marketTickerEnabled', true);
+        }
+        return;
+      }
+
       if (e.key === 'Escape' && chatSearchOpen) {
         e.preventDefault();
         setChatSearchOpen(false);
@@ -15090,7 +15102,7 @@ export default function TransactStudio({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authSession, isSettingsView, chatSearchOpen, editingAgentVoiceModal, deleteAgentModalOpen]);
+  }, [authSession, isSettingsView, chatSearchOpen, editingAgentVoiceModal, deleteAgentModalOpen, marketTickerEnabled, liveWireWatcherFocus, handleToggleMarketPref]);
 
   const latestAgentMessage =
     liveOutputText || [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
@@ -16911,19 +16923,19 @@ export default function TransactStudio({
             </button>
           )}
 
-          {!marketTickerEnabled && !isMobile && !isSettingsView && !isTransactionsView && (
+          {!marketTickerEnabled && !liveWireWatcherFocus && !isMobile && !isSettingsView && !isTransactionsView && (
             <button
               type="button"
               onClick={() => void handleToggleMarketPref('marketTickerEnabled', true)}
-              title="Show Live Wire (News, Graded Bets & Perps)"
+              title="Show Live Wire (⌘.)"
               aria-label="Show Live Wire"
               style={{
-                height: 32,
-                padding: '0 11px',
-                borderRadius: 999,
-                border: `1px solid ${studioTheme.tgHeaderBorder}`,
-                background: studioTheme.tgSearchBg,
-                color: studioTheme.textPrimary,
+                height: 34,
+                padding: '0 11px 0 9px',
+                borderRadius: 'var(--hig-radius-pill, 9999px)',
+                border: '1px solid var(--hig-separator)',
+                background: 'var(--hig-fill-tertiary)',
+                color: 'var(--hig-label)',
                 fontSize: 12,
                 fontWeight: 580,
                 cursor: 'pointer',
@@ -16931,18 +16943,24 @@ export default function TransactStudio({
                 alignItems: 'center',
                 gap: 6,
                 flexShrink: 0,
+                transition: 'background 0.15s ease',
               }}
             >
-              <span
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.95"
+                strokeLinecap="round"
+                strokeLinejoin="round"
                 aria-hidden="true"
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  background: 'var(--hig-tint)',
-                  flexShrink: 0,
-                }}
-              />
+              >
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <line x1="15" y1="4" x2="15" y2="20" />
+                <polyline points="11 9.5 8.5 12 11 14.5" />
+              </svg>
               <span>Live Wire</span>
             </button>
           )}
@@ -17281,7 +17299,10 @@ export default function TransactStudio({
               navigateView('chat');
               void sendVoiceOrChatPrompt(prompt);
             }}
-            onDisable={() => void handleToggleMarketPref('marketTickerEnabled', false)}
+            onDisable={() => {
+              setLiveWireWatcherFocus(null);
+              void handleToggleMarketPref('marketTickerEnabled', false);
+            }}
           />
         </div>
       )}
@@ -25488,43 +25509,60 @@ export default function TransactStudio({
         )}
       </div>
 
-      {/* Desktop Right-Side Live Intelligence Rail (Floating Rounded Liquid-Glass Card) */}
-      {!isMobile && !isDedicatedPage && (marketTickerEnabled || liveWireWatcherFocus) && (
-        <div
-          style={{
-            height: '100%',
-            padding: '12px 12px 12px 0',
-            boxSizing: 'border-box',
-            flexShrink: 0,
-            zIndex: 20,
-            display: 'flex',
-          }}
-        >
-          <MarketNewsMarquee
-            enabled={marketTickerEnabled}
-            layout="sidebar"
-            isMobile={false}
-            watcherFocus={liveWireWatcherFocus}
-            recentWatcherAlerts={notificationInbox}
-            marketAlertsEnabled={marketAlertsEnabled}
-            onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
-            onChangeWatcherFocus={setLiveWireWatcherFocus}
-            onOpenTreasury={(chain) => {
-              if (chain === 'stellar') {
-                setVaultChainTab('stellar');
-                openSettings('vault', true);
-                return;
-              }
-              openSettings('treasury', true);
+      {/* Desktop Right-Side Live Intelligence Rail (Collapsible Floating Liquid-Glass Card) */}
+      {!isMobile && !isDedicatedPage && (() => {
+        const liveWireOpen = Boolean(marketTickerEnabled || liveWireWatcherFocus);
+        const railWidth = liveWireWatcherFocus ? 328 : 290;
+        return (
+          <div
+            aria-hidden={!liveWireOpen}
+            style={{
+              width: liveWireOpen ? railWidth : 0,
+              minWidth: liveWireOpen ? railWidth : 0,
+              height: '100%',
+              padding: liveWireOpen ? '12px 12px 12px 0' : '12px 0',
+              boxSizing: 'border-box',
+              flexShrink: 0,
+              zIndex: 20,
+              display: 'flex',
+              overflow: 'hidden',
+              opacity: liveWireOpen ? 1 : 0,
+              pointerEvents: liveWireOpen ? 'auto' : 'none',
+              transition:
+                'width 220ms cubic-bezier(0.22, 1, 0.36, 1), min-width 220ms cubic-bezier(0.22, 1, 0.36, 1), padding 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
             }}
-            onOpenFullWatchersSettings={() => openSettings('watchers', true)}
-            onSelectPrompt={(prompt) => {
-              navigateView('chat');
-              void sendVoiceOrChatPrompt(prompt);
-            }}
-          />
-        </div>
-      )}
+          >
+            <MarketNewsMarquee
+              enabled={marketTickerEnabled}
+              layout="sidebar"
+              isMobile={false}
+              keepMountedWhenDisabled={true}
+              watcherFocus={liveWireWatcherFocus}
+              recentWatcherAlerts={notificationInbox}
+              marketAlertsEnabled={marketAlertsEnabled}
+              onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
+              onChangeWatcherFocus={setLiveWireWatcherFocus}
+              onDisable={() => {
+                setLiveWireWatcherFocus(null);
+                void handleToggleMarketPref('marketTickerEnabled', false);
+              }}
+              onOpenTreasury={(chain) => {
+                if (chain === 'stellar') {
+                  setVaultChainTab('stellar');
+                  openSettings('vault', true);
+                  return;
+                }
+                openSettings('treasury', true);
+              }}
+              onOpenFullWatchersSettings={() => openSettings('watchers', true)}
+              onSelectPrompt={(prompt) => {
+                navigateView('chat');
+                void sendVoiceOrChatPrompt(prompt);
+              }}
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 }

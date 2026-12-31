@@ -31,9 +31,11 @@ export interface MarketMarqueeItemClient {
 
 export interface MarketNewsMarqueeProps {
   enabled: boolean;
-  /** 'sidebar' = permanent non-foldable right rail on desktop; 'bar' = compact TV-news top bar on mobile */
+  /** 'sidebar' = collapsible right rail on desktop; 'bar' = compact TV-news top bar on mobile */
   layout?: 'sidebar' | 'bar';
   isMobile?: boolean;
+  /** Keep DOM mounted when disabled so parent slide/collapse animation plays smoothly. */
+  keepMountedWhenDisabled?: boolean;
   onSelectPrompt: (prompt: string) => void;
   onDisable?: () => void;
   watcherFocus?: LiveWireWatcherFocus | null;
@@ -102,6 +104,7 @@ export default function MarketNewsMarquee({
   enabled,
   layout = 'sidebar',
   isMobile = false,
+  keepMountedWhenDisabled = false,
   onSelectPrompt,
   onDisable,
   watcherFocus = null,
@@ -118,6 +121,7 @@ export default function MarketNewsMarquee({
   const [filter, setFilter] = useState<FeedFilter>('all');
   const [paused, setPaused] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [collapseHovered, setCollapseHovered] = useState(false);
   const [selectedItem, setSelectedItem] = useState<MarketMarqueeItemClient | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
 
@@ -173,15 +177,18 @@ export default function MarketNewsMarquee({
     return items.filter((item) => item.kind === filter);
   }, [items, filter]);
 
-  if (!enabled && !watcherFocus) return null;
+  if (!enabled && !watcherFocus && !keepMountedWhenDisabled) return null;
 
   const railBg = theme.tgGlassBg;
   const barBg = theme.tgGlassBgStrong;
   const border = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
   const cardHoverBg = isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.045)';
-  const pillBg = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(15, 23, 42, 0.055)';
-  const pillActiveBg = isDark ? 'rgba(244, 152, 128, 0.24)' : '#ffd9cc';
-  const pillActiveColor = isDark ? '#ffe0d6' : '#6e1e08';
+  const pillBg = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(118, 118, 128, 0.12)';
+  const pillActiveBg = isDark ? 'rgba(255, 255, 255, 0.15)' : '#ffffff';
+  const pillActiveColor = isDark ? '#f3f5f9' : '#1d1d1f';
+  const pillActiveShadow = isDark
+    ? '0 1px 2px rgba(0, 0, 0, 0.35)'
+    : '0 1px 3px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.04)';
   const textPrimary = isDark ? '#eceef2' : '#0f172a';
   const textSecondary = isDark ? '#a1a8b8' : '#475569';
   const textMuted = isDark ? '#71788a' : '#64748b';
@@ -509,8 +516,8 @@ export default function MarketNewsMarquee({
         <aside
           aria-label="Live market wire, watchers, graded bets, and perpetuals feed"
           style={{
-            width: watcherFocus ? 316 : 268,
-            minWidth: watcherFocus ? 316 : 268,
+            width: watcherFocus ? 316 : 278,
+            minWidth: watcherFocus ? 316 : 278,
             height: '100%',
             background: railBg,
             backdropFilter: 'blur(26px) saturate(175%)',
@@ -551,13 +558,14 @@ export default function MarketNewsMarquee({
               onSelectPrompt={onSelectPrompt}
               onOpenTreasury={onOpenTreasury}
               onOpenFullWatchersSettings={onOpenFullWatchersSettings}
+              onCollapse={onDisable}
             />
           ) : (
             <>
           {/* Sticky Rail Header */}
           <div
             style={{
-              padding: '13px 14px 10px',
+              padding: '12px 12px 10px',
               borderBottom: `1px solid ${border}`,
               display: 'flex',
               flexDirection: 'column',
@@ -565,8 +573,8 @@ export default function MarketNewsMarquee({
               flexShrink: 0,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden' }}>
                 <span
                   aria-hidden="true"
                   style={{
@@ -576,15 +584,17 @@ export default function MarketNewsMarquee({
                     background: '#ef4444',
                     boxShadow: '0 0 8px rgba(239, 68, 68, 0.55)',
                     animation: 'iw-live-pulse 1.8s ease-in-out infinite',
+                    flexShrink: 0,
                   }}
                 />
                 <span
                   style={{
-                    fontSize: 11,
+                    fontSize: 10.5,
                     fontWeight: 750,
-                    letterSpacing: '0.08em',
+                    letterSpacing: '0.07em',
                     color: textPrimary,
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    whiteSpace: 'nowrap',
                   }}
                 >
                   LIVE WIRE
@@ -592,9 +602,12 @@ export default function MarketNewsMarquee({
                 {lastUpdatedAt && (
                   <span
                     style={{
-                      fontSize: 10,
+                      fontSize: 9.5,
                       color: textMuted,
                       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
                     }}
                   >
                     {lastUpdatedAt}
@@ -602,7 +615,7 @@ export default function MarketNewsMarquee({
                 )}
               </div>
 
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                 <button
                   type="button"
                   onClick={() =>
@@ -611,7 +624,7 @@ export default function MarketNewsMarquee({
                     )
                   }
                   style={{
-                    padding: '3px 7px',
+                    padding: '3px 6px',
                     borderRadius: 6,
                     border: `1px solid ${border}`,
                     background: 'transparent',
@@ -631,7 +644,7 @@ export default function MarketNewsMarquee({
                     )
                   }
                   style={{
-                    padding: '3px 7px',
+                    padding: '3px 6px',
                     borderRadius: 6,
                     border: `1px solid ${border}`,
                     background: 'transparent',
@@ -643,6 +656,46 @@ export default function MarketNewsMarquee({
                 >
                   Perps
                 </button>
+                {onDisable && (
+                  <button
+                    type="button"
+                    onClick={onDisable}
+                    title="Collapse Live Wire (⌘.)"
+                    aria-label="Collapse Live Wire"
+                    onMouseEnter={() => setCollapseHovered(true)}
+                    onMouseLeave={() => setCollapseHovered(false)}
+                    style={{
+                      width: 26,
+                      height: 26,
+                      borderRadius: 7,
+                      border: 'none',
+                      background: collapseHovered ? cardHoverBg : 'transparent',
+                      color: collapseHovered ? textPrimary : textSecondary,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      transition: 'background-color 140ms ease, color 140ms ease',
+                    }}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.95"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="4" width="18" height="16" rx="3" />
+                      <line x1="15" y1="4" x2="15" y2="20" />
+                      <polyline points="9.5 9.5 12 12 9.5 14.5" />
+                    </svg>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -677,7 +730,8 @@ export default function MarketNewsMarquee({
                       cursor: 'pointer',
                       background: active ? pillActiveBg : 'transparent',
                       color: active ? pillActiveColor : textMuted,
-                      transition: 'background 140ms ease, color 140ms ease',
+                      boxShadow: active ? pillActiveShadow : 'none',
+                      transition: 'background 140ms ease, color 140ms ease, box-shadow 140ms ease',
                     }}
                   >
                     {tab.label}

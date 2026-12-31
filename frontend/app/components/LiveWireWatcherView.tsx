@@ -35,6 +35,7 @@ export interface LiveWireWatcherViewProps {
   onSelectPrompt: (prompt: string) => void;
   onOpenTreasury?: (chain?: 'sui' | 'stellar') => void;
   onOpenFullWatchersSettings?: () => void;
+  onCollapse?: () => void;
 }
 
 const MD_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
@@ -148,6 +149,7 @@ export default function LiveWireWatcherView({
   onSelectPrompt,
   onOpenTreasury,
   onOpenFullWatchersSettings,
+  onCollapse,
 }: LiveWireWatcherViewProps) {
   const { theme } = useStudioTheme();
   const isDark = theme.isDark;
@@ -364,22 +366,50 @@ export default function LiveWireWatcherView({
             <span>Live Wire</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectFocus({ kind: 'watchers_hub', initialChain: alertChain })}
-            style={{
-              padding: '4px 8px',
-              borderRadius: 7,
-              border: `1px solid ${border}`,
-              background: subtleBg,
-              color: textSecondary,
-              fontSize: 10.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            Watchers
-          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <button
+              type="button"
+              onClick={() => onSelectFocus({ kind: 'watchers_hub', initialChain: alertChain })}
+              style={{
+                padding: '4px 8px',
+                borderRadius: 7,
+                border: `1px solid ${border}`,
+                background: subtleBg,
+                color: textSecondary,
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Watchers
+            </button>
+            {onCollapse && (
+              <button
+                type="button"
+                onClick={onCollapse}
+                title="Collapse Live Wire (⌘.)"
+                aria-label="Collapse Live Wire"
+                style={{
+                  width: 26,
+                  height: 26,
+                  borderRadius: 7,
+                  border: 'none',
+                  background: 'transparent',
+                  color: textSecondary,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <line x1="15" y1="4" x2="15" y2="20" />
+                  <polyline points="9.5 9.5 12 12 9.5 14.5" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Scrollable Briefing Content */}
@@ -625,23 +655,51 @@ export default function LiveWireWatcherView({
           <span>Live Wire</span>
         </button>
 
-        {onOpenFullWatchersSettings && (
-          <button
-            type="button"
-            onClick={onOpenFullWatchersSettings}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              color: vermilionText,
-              fontSize: 11,
-              fontWeight: 600,
-              cursor: 'pointer',
-              padding: '3px 4px',
-            }}
-          >
-            Settings ↗
-          </button>
-        )}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          {onOpenFullWatchersSettings && (
+            <button
+              type="button"
+              onClick={onOpenFullWatchersSettings}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: vermilionText,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                padding: '3px 4px',
+              }}
+            >
+              Settings ↗
+            </button>
+          )}
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="Collapse Live Wire (⌘.)"
+              aria-label="Collapse Live Wire"
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 7,
+                border: 'none',
+                background: 'transparent',
+                color: textSecondary,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <line x1="15" y1="4" x2="15" y2="20" />
+                <polyline points="9.5 9.5 12 12 9.5 14.5" />
+              </svg>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scrollable Watcher Controls */}
