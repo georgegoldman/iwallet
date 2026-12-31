@@ -26,7 +26,7 @@ export interface RustHorizonCanvasProps {
   pulseSeq?: number;
 }
 
-const CHAIN_SPRITE_REVISION = 'chains-v21-mobile-responsive';
+const CHAIN_SPRITE_REVISION = 'chains-v31-silky-vacuum';
 const RIBBON_STRIDE = 3; // [x, y, intensity]
 const PARTICLE_STRIDE = 7; // [x, y, prev_x, prev_y, size, alpha, tone]
 
@@ -52,6 +52,8 @@ const MASCOT_COIN_R = 36;
 interface AgentMascotSprite {
   bodyCanvas: HTMLCanvasElement;
   handsCanvas: HTMLCanvasElement;
+  fill: string;
+  shade: string;
   glowRgb: string;
 }
 
@@ -285,7 +287,13 @@ function buildAgentMascotSprites(): AgentMascotSprite[] {
       drawPushingHand(124, 86, 0.26);
     }
 
-    return { bodyCanvas, handsCanvas, glowRgb: pal.glowRgb };
+    return {
+      bodyCanvas,
+      handsCanvas,
+      fill: pal.fill,
+      shade: pal.shade,
+      glowRgb: pal.glowRgb,
+    };
   });
 }
 
@@ -313,7 +321,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
   trailRgb: string;
   fallbackBg: string;
   fallbackLabel: string;
-  /** Relative native settlement speed factor (Sui/Solana/Stellar fastest, BTC/NGN steadier) */
+  /** Real-world relative chain settlement speed: Sui/Solana sprint, Stellar/L2s run briskly, ETH/NGN/BTC walk slowly */
   speedFactor: number;
   svgUrl?: string;
 }> = [
@@ -322,7 +330,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '77, 162, 255',
     fallbackBg: '#4DA2FF',
     fallbackLabel: 'S',
-    speedFactor: 1.32,
+    speedFactor: 2.35,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/sui.svg`,
   },
   {
@@ -330,7 +338,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '100, 116, 139',
     fallbackBg: '#0F172A',
     fallbackLabel: 'X',
-    speedFactor: 1.24,
+    speedFactor: 1.48,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/stellar.svg`,
   },
   {
@@ -338,7 +346,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '39, 117, 202',
     fallbackBg: '#2775CA',
     fallbackLabel: '$',
-    speedFactor: 1.12,
+    speedFactor: 1.42,
     svgUrl: `${WEB3ICONS_CDN}/tokens/background/USDC.svg`,
   },
   {
@@ -346,7 +354,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '38, 161, 123',
     fallbackBg: '#26A17B',
     fallbackLabel: '₮',
-    speedFactor: 1.08,
+    speedFactor: 1.32,
     svgUrl: `${WEB3ICONS_CDN}/tokens/background/USDT.svg`,
   },
   {
@@ -354,14 +362,14 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '5, 150, 105',
     fallbackBg: '#059669',
     fallbackLabel: '₦',
-    speedFactor: 0.78,
+    speedFactor: 0.48,
   },
   {
     kind: 'ETH',
     trailRgb: '98, 126, 234',
     fallbackBg: '#627EEA',
     fallbackLabel: 'Ξ',
-    speedFactor: 0.88,
+    speedFactor: 0.62,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/ethereum.svg`,
   },
   {
@@ -369,7 +377,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '247, 147, 26',
     fallbackBg: '#F7931A',
     fallbackLabel: '₿',
-    speedFactor: 0.72,
+    speedFactor: 0.34,
     svgUrl: `${WEB3ICONS_CDN}/tokens/background/BTC.svg`,
   },
   {
@@ -377,7 +385,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '20, 241, 149',
     fallbackBg: '#111116',
     fallbackLabel: 'S',
-    speedFactor: 1.28,
+    speedFactor: 2.15,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/solana.svg`,
   },
   {
@@ -385,7 +393,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '130, 71, 229',
     fallbackBg: '#8247E5',
     fallbackLabel: 'P',
-    speedFactor: 1.05,
+    speedFactor: 1.15,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/polygon.svg`,
   },
   {
@@ -393,7 +401,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '0, 82, 255',
     fallbackBg: '#0052FF',
     fallbackLabel: 'B',
-    speedFactor: 1.15,
+    speedFactor: 1.60,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/base.svg`,
   },
   {
@@ -401,7 +409,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '240, 185, 11',
     fallbackBg: '#F0B90B',
     fallbackLabel: 'B',
-    speedFactor: 1.02,
+    speedFactor: 1.05,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/binance-smart-chain.svg`,
   },
   {
@@ -409,7 +417,7 @@ const OFFICIAL_SPRITE_SPECS: Array<{
     trailRgb: '40, 160, 240',
     fallbackBg: '#213147',
     fallbackLabel: 'A',
-    speedFactor: 1.18,
+    speedFactor: 1.75,
     svgUrl: `${WEB3ICONS_CDN}/networks/background/arbitrum-one.svg`,
   },
 ];
@@ -572,9 +580,9 @@ export default function RustHorizonCanvas({
     };
 
     const tokenRiders: TrackTokenRider[] = [];
-    for (let r = 0; r < TRACK_COUNT; r += 1) {
-      // Every single token across all 12 silk tracks (28 total, 2-3 per ribbon) is pushed forward
-      // by a compact, sleek multi-colored iWallet mascot — keeping every official token crisp & legible!
+    // Place walkers strictly on interior/lower ribbons (2..TRACK_COUNT-1) so their bodies and
+    // walking feet always stay cleanly inside the top and bottom wave boundary lines.
+    for (let r = 2; r < TRACK_COUNT; r += 1) {
       const countForRibbon = r % 3 === 0 ? 3 : 2;
       for (let slot = 0; slot < countForRibbon; slot += 1) {
         const dir: 1 | -1 = (r + slot) % 2 === 0 ? 1 : -1;
@@ -583,7 +591,8 @@ export default function RustHorizonCanvas({
         const morphFrac = 0.44 + Math.random() * 0.12;
         const frac = ((slot / countForRibbon) + Math.random() * (0.85 / countForRibbon)) % 1;
         const startedPastPinch = dir === 1 ? frac >= morphFrac : frac <= morphFrac;
-        const baseSpeed = 0.040 + Math.random() * 0.046;
+        // Tight baseline so each mascot's speed unmistakably reflects the chain owning its current token
+        const baseSpeed = 0.052 + Math.random() * 0.007;
         const initialSpeed = speedForAsset(baseSpeed, startedPastPinch ? afterIdx : beforeIdx);
         tokenRiders.push({
           ribbonIdx: r,
@@ -595,7 +604,7 @@ export default function RustHorizonCanvas({
           afterIdx,
           morphFrac,
           morphProgress: startedPastPinch ? 1 : 0,
-          radiusBase: 12.2 + Math.random() * 1.6, // crisp ~25-28px legible coin pushed by compact ~44px mascot!
+          radiusBase: 11.6 + Math.random() * 1.4, // crisp legible coin + mascot fitting cleanly inside the wave lines
           hasAgentMascot: true,
           mascotIdx: (r * 2 + slot) % mascotSprites.length,
           agentGap: 0,
@@ -614,8 +623,20 @@ export default function RustHorizonCanvas({
     let targetPy = 0;
     let smoothPx = 0;
     let smoothPy = 0;
+    // Fine aerodynamic airflow dust/streaks that visibly rush into the center vacuum nozzle on scroll
+    const vacuumStreaks = Array.from({ length: 26 }, (_, idx) => ({
+      angle: (idx / 26) * Math.PI * 2 + (idx % 3) * 0.08,
+      phase: (idx * 0.37) % 1,
+      speed: 0.75 + (idx % 5) * 0.18,
+      maxDistFactor: 0.24 + (idx % 4) * 0.11,
+      toneIdx: idx % 3,
+    }));
+
     let targetScroll = 0;
     let smoothScroll = 0;
+    let smoothExit = 0;
+    let exitVel = 0;
+    let portalShimmer = 0;
     let isLight = document.documentElement.dataset.theme === 'light';
 
     const reducedMotion =
@@ -692,65 +713,119 @@ export default function RustHorizonCanvas({
 
       waveCtx.clearRect(0, 0, width, height);
 
-      // Anchor the wave tightly inside `[data-iws-wave-pocket]` between "moving." and the ticker dock,
-      // staying crisp while visible and smoothly dissolving only as the wave pocket itself exits the top edge.
-      const heroEl = document.querySelector<HTMLElement>('[data-iws-hero]');
+      // Anchor the wave tightly inside `[data-iws-wave-pocket]`: driven by an underdamped Hooke's-law
+      // elastic spring (matching HomeLandingView) so both wave halves + walking mascots stretch like
+      // a live elastic body into the center portal slit and snap back with subtle elastic recoil on scroll-up.
+      const runwayEl = document.querySelector<HTMLElement>('[data-iws-portal-runway]');
       const pocketEl = document.querySelector<HTMLElement>('[data-iws-wave-pocket]');
-      const pocketRect = pocketEl?.getBoundingClientRect();
-      let heroVisibility = 1;
-      if (pocketRect && pocketRect.height > 20) {
-        const fadeZone = Math.max(110, pocketRect.height * 0.78);
-        const raw = Math.min(1, Math.max(0, pocketRect.bottom / fadeZone));
-        heroVisibility = raw * raw * (3 - 2 * raw);
+      const scrollY = window.scrollY || 0;
+      const runwayTravel = Math.max(380, (runwayEl?.offsetHeight || height * 3.6) - height);
+      const rawExit = Math.min(1, Math.max(0, scrollY / (runwayTravel * 0.96)));
+      if (dt > 0) {
+        const clampedDt = Math.min(0.033, dt);
+        // Exact same silky cinema inertia spring (k = 72, damping = 15.5) as HomeLandingView!
+        const force = (rawExit - smoothExit) * 72;
+        exitVel = (exitVel + force * clampedDt) * Math.exp(-15.5 * clampedDt);
+        smoothExit += exitVel * clampedDt;
+        if (Math.abs(rawExit - smoothExit) < 0.0004 && Math.abs(exitVel) < 0.0012) {
+          smoothExit = rawExit;
+          exitVel = 0;
+        }
+        portalShimmer = (portalShimmer + dt * (1.0 + Math.max(0, smoothExit) * 1.4)) % (Math.PI * 2);
       } else {
-        const scrollY = window.scrollY || 0;
-        const heroH = Math.max(420, heroEl?.offsetHeight || 620);
-        const exitRaw = Math.min(1, Math.max(0, (scrollY - heroH * 0.45) / Math.max(180, heroH * 0.5)));
-        const exitEased = exitRaw * exitRaw * (3 - 2 * exitRaw);
-        heroVisibility = Math.max(0, 1 - exitEased);
+        smoothExit = rawExit;
+        exitVel = 0;
       }
+
+      const elasticRecoil = smoothExit < 0 ? Math.max(-0.08, smoothExit) : 0;
+      const clampedExit = Math.min(1, Math.max(0, smoothExit));
+      const exitEased = clampedExit * clampedExit * clampedExit * (clampedExit * (clampedExit * 6 - 15) + 10);
+      if (exitEased >= 0.992) {
+        return;
+      }
+      // Smooth velocity-coupled suction tension
+      const elasticVelBoost = Math.min(0.32, Math.abs(exitVel) * 0.16);
+
+      // Synchronized portal lifecycle: opens smoothly (0.01 -> 0.20), stays sleek while pulling both
+      // wave halves inside (0.20 -> 0.72), and zips shut IN LOCKSTEP with the final wave tip (0.72 -> 0.93)
+      // so the portal NEVER lingers alone on an empty screen!
+      const openRaw = Math.min(1, Math.max(0, exitEased / 0.20));
+      const openEased = openRaw * openRaw * (3 - 2 * openRaw);
+      const closeRaw = Math.max(0, Math.min(1, 1 - Math.max(0, (exitEased - 0.70) / 0.24)));
+      const closeEased = closeRaw * closeRaw * (3 - 2 * closeRaw);
+      const holeAperture = openEased * closeEased;
+
+      const isNarrowViewport = width <= 640;
+      const isTabletViewport = width > 640 && width <= 960;
+      const baseEntityScale = isNarrowViewport ? 0.72 : isTabletViewport ? 0.88 : 1.0;
+
+      const cx = width * 0.5;
+      // KEEP THE SILK WAVE BACKGROUND STANDING while the content (walking mascots, coins, hero words,
+      // and ticker pills) gets vacuumed into the center nozzle first (0.04 -> 0.76)!
+      // Only AFTER all content is vacuumed clean, the silk wave lines gently feed into the nozzle (0.64 -> 0.90).
+      const contentVac = Math.min(1, Math.max(0, (exitEased - 0.02) / 0.78));
+      const ribbonFeedRaw = Math.min(1, Math.max(0, (exitEased - 0.58) / 0.32));
+      const ribbonSmooth = ribbonFeedRaw * ribbonFeedRaw * (3 - 2 * ribbonFeedRaw);
+      const pullAmount = Math.pow(ribbonSmooth, 1.15);
+      const waveFade = Math.max(0, 1 - Math.max(0, (exitEased - 0.82) / 0.12));
+      const heroVisibility = Math.max(waveFade, holeAperture);
 
       if (heroVisibility <= 0.01) {
         return;
       }
 
-      const cx = width * 0.5;
-      const scaleX = width * 0.5;
-
-      const isNarrowViewport = width <= 640;
-      const isTabletViewport = width > 640 && width <= 960;
-      const responsiveEntityScale = isNarrowViewport ? 0.72 : isTabletViewport ? 0.88 : 1.0;
-
-      let bandCenterY = height * 0.54;
+      let bandCenterY = height * 0.52;
       let halfHeight = height * (isNarrowViewport ? 0.135 : 0.17);
       if (pocketEl) {
         const rect = pocketEl.getBoundingClientRect();
-        if (rect.height > 40) {
-          const pad = Math.min(10, rect.height * 0.04);
-          const avail = Math.max(120, rect.height - pad * 2);
-          const visualSpan = Math.min(avail, isNarrowViewport ? 220 : 370);
+        if (rect.height > 12) {
           bandCenterY = rect.top + rect.height * 0.5;
-          halfHeight = visualSpan * 0.48;
+          const unscaledBase = isNarrowViewport
+            ? Math.max(160, Math.min(height * 0.26, 224))
+            : Math.max(228, Math.min(height * 0.35, 365));
+          halfHeight = unscaledBase * 0.48;
         }
       }
 
-      // True symmetrical sand-timer / hourglass spatial envelope:
-      // 1) Normalize WASM Stage-0's downward arch onto exact [-1 .. +1] (preserving live organic ripples)
-      // 2) Apply a bold wide-flaring hourglass profile: crisp pinched waist dead-center, wide full-bodied
-      //    funnels sweeping all the way to the left and right edges.
-      const HOURGLASS_NECK = 0.14;
+      // Ultra-refined narrow vertical portal slit — sleek and architectural, closing smoothly to a hairline spark
+      const HOURGLASS_NECK = 0.21;
+      const portalRx = (isNarrowViewport ? 6.5 : 9.5) * holeAperture * (0.22 + 0.78 * closeEased);
+      const portalRy = Math.max(1.5, halfHeight * HOURGLASS_NECK * 1.12 * holeAperture);
+      // Track live outer span of the receding wave tips so gradients feather cleanly at the moving ends (NO flat cliff!)
+      const activeSpanU = Math.max(0.02, 1 - pullAmount);
+      const activeHalfW = activeSpanU * (width * 0.5);
+      const gradLeft = Math.max(0, cx - activeHalfW);
+      const gradRight = Math.min(width, cx + activeHalfW);
+
+      // True directional suction stretch along the funnel (NO zoom-out, NO chopped vertical edges):
+      // Points pull acceleratingly inward toward the center portal slit while stretching taut horizontally
+      // and tapering cleanly into the portal mouth.
       const projectSandTimer = (nx: number, ny: number): [number, number] => {
-        const x = cx + nx * scaleX;
         const x2 = nx * nx;
         const midAtX = 0.222 + x2 * 0.434;
         const halfSpreadAtX = 0.242 + x2 * 0.154;
         const tNorm = (ny - midAtX) / halfSpreadAtX; // -1 (top rim) .. +1 (bottom rim)
 
-        const u = Math.min(1, Math.abs(nx));
-        // Wide-bell sand-timer curve: pinches cleanly at center, flares generously early toward wide open ends
+        const side = nx < 0 ? -1 : 1;
+        const uOrig = Math.min(1, Math.abs(nx));
+
+        // Elastic horizontal stretch: inner segments pull in tauter & faster with dynamic scroll tension!
+        const rawU = Math.max(0, uOrig - pullAmount * 1.02);
+        const stretchExp = 1.18 + elasticVelBoost * 0.45;
+        const stretchedU = pullAmount > 0.002 ? Math.pow(rawU / activeSpanU, stretchExp) * activeSpanU : rawU;
+        const u = Math.min(activeSpanU, stretchedU);
+
+        // Funnel curve narrows smoothly into the slit AND responds with elastic recoil/pinch
         const flare = Math.pow(Math.sin(Math.min(1, u * 1.18) * (Math.PI * 0.5)), 1.32);
-        const aperture = HOURGLASS_NECK + (1 - HOURGLASS_NECK) * flare;
-        const y = bandCenterY + tNorm * halfHeight * aperture;
+        const neckScale = HOURGLASS_NECK * (1 - pullAmount * 0.36);
+        const aperture = neckScale + (1 - neckScale) * flare;
+
+        const x = cx + side * u * (width * 0.5);
+        // NO zoom-out on the outer wings! Keep outer wave wings full height while smoothly piping
+        // through the narrow funnel throat (`mouthTaper`) straight into the center portal slit.
+        const mouthTaper = 1 - holeAperture * 0.58 * (1 - Math.min(1, u / 0.24));
+        const recoilScale = 1 - elasticRecoil * 1.4;
+        const y = bandCenterY + tNorm * halfHeight * aperture * mouthTaper * recoilScale;
         return [x, y];
       };
 
@@ -760,49 +835,95 @@ export default function RustHorizonCanvas({
       const sandGoldRgb = isLight ? '217, 119, 6' : '245, 158, 11';
       const neutralRgb = isLight ? '100, 116, 139' : '161, 161, 166';
 
-      // 1. Sculpted Hourglass / Sand-Timer Silk Veil Fill + Luminous Pinch Glow
-      waveCtx.save();
-      waveCtx.globalAlpha = heroVisibility;
-      waveCtx.lineCap = 'round';
-      waveCtx.lineJoin = 'round';
+      // 0. Subtle aerodynamic vacuum intake streaks rushing straight into the center nozzle from all directions
+      if (holeAperture > 0.02) {
+        waveCtx.save();
+        waveCtx.lineCap = 'round';
+        const maxStreakR = Math.min(width * 0.44, Math.max(240, halfHeight * 2.4));
+        for (let si = 0; si < vacuumStreaks.length; si += 1) {
+          const st = vacuumStreaks[si]!;
+          if (dt > 0) {
+            st.phase = (st.phase + dt * st.speed * (0.9 + contentVac * 1.9)) % 1;
+          }
+          // Inverse-square radial rush: starts far out, accelerates rapidly into the center nozzle!
+          const rProgress = 1 - Math.pow(st.phase, 1.75); // 1 (outer) -> 0 (nozzle)
+          const tailProgress = Math.min(1, 1 - Math.pow(Math.max(0, st.phase - 0.11), 1.75));
+          const rHead = portalRx * 0.8 + rProgress * maxStreakR * st.maxDistFactor;
+          const rTail = portalRx * 0.8 + tailProgress * maxStreakR * st.maxDistFactor;
+          const streakAlpha = Math.sin(st.phase * Math.PI) * holeAperture * (isLight ? 0.22 : 0.34);
+          if (streakAlpha <= 0.01) continue;
 
-      if (ribbonCount >= 2) {
+          const cosA = Math.cos(st.angle);
+          const sinA = Math.sin(st.angle) * 0.72;
+          const x1 = cx + cosA * rTail;
+          const y1 = bandCenterY + sinA * rTail;
+          const x2 = cx + cosA * rHead;
+          const y2 = bandCenterY + sinA * rHead;
+          const rgb = st.toneIdx === 0 ? suiBlueRgb : st.toneIdx === 1 ? sandGoldRgb : emeraldRgb;
+          const sGrad = waveCtx.createLinearGradient(x1, y1, x2, y2);
+          sGrad.addColorStop(0, `rgba(${rgb}, 0)`);
+          sGrad.addColorStop(1, `rgba(${rgb}, ${streakAlpha.toFixed(3)})`);
+          waveCtx.strokeStyle = sGrad;
+          waveCtx.lineWidth = 1.1;
+          waveCtx.beginPath();
+          waveCtx.moveTo(x1, y1);
+          waveCtx.lineTo(x2, y2);
+          waveCtx.stroke();
+        }
+        waveCtx.restore();
+      }
+
+      // Reusable exact boundary path between the top (r=0) and bottom (r=ribbonCount-1) wave lines
+      const traceWaveEnvelope = () => {
+        if (ribbonCount < 2) return false;
         const firstOffset = 0;
         const lastOffset = (ribbonCount - 1) * ribbonPoints * RIBBON_STRIDE;
         waveCtx.beginPath();
-        const [fx0, fy0] = projectSandTimer(ribbonView[firstOffset]!, ribbonView[firstOffset + 1]!);
+        const [fx0, fy0] = projectSandTimer(ribbonView![firstOffset]!, ribbonView![firstOffset + 1]!);
         waveCtx.moveTo(fx0, fy0);
         for (let p = 1; p < ribbonPoints; p += 1) {
           const idx = firstOffset + p * RIBBON_STRIDE;
-          const [px, py] = projectSandTimer(ribbonView[idx]!, ribbonView[idx + 1]!);
+          const [px, py] = projectSandTimer(ribbonView![idx]!, ribbonView![idx + 1]!);
           waveCtx.lineTo(px, py);
         }
         for (let p = ribbonPoints - 1; p >= 0; p -= 1) {
           const idx = lastOffset + p * RIBBON_STRIDE;
-          const [px, py] = projectSandTimer(ribbonView[idx]!, ribbonView[idx + 1]!);
+          const [px, py] = projectSandTimer(ribbonView![idx]!, ribbonView![idx + 1]!);
           waveCtx.lineTo(px, py);
         }
         waveCtx.closePath();
+        return true;
+      };
 
-        const meshGrad = waveCtx.createLinearGradient(0, bandCenterY, width, bandCenterY);
+      // 1. Sculpted Hourglass / Sand-Timer Silk Veil Fill + Luminous Pinch Glow
+      waveCtx.save();
+      waveCtx.globalAlpha = waveFade;
+      waveCtx.lineCap = 'round';
+      waveCtx.lineJoin = 'round';
+
+      if (traceWaveEnvelope()) {
+
+        // Feather silk veil smoothly to 0 at the moving outer tips (eliminates any chopped vertical edge!)
+        const meshGrad = waveCtx.createLinearGradient(gradLeft, bandCenterY, gradRight, bandCenterY);
         if (isLight) {
-          meshGrad.addColorStop(0, 'rgba(77, 162, 255, 0.025)');
-          meshGrad.addColorStop(0.16, 'rgba(77, 162, 255, 0.072)');
+          meshGrad.addColorStop(0, 'rgba(77, 162, 255, 0)');
+          meshGrad.addColorStop(0.18, 'rgba(77, 162, 255, 0.072)');
           meshGrad.addColorStop(0.5, 'rgba(217, 119, 6, 0.105)');
-          meshGrad.addColorStop(0.84, 'rgba(22, 163, 74, 0.075)');
-          meshGrad.addColorStop(1, 'rgba(22, 163, 74, 0.025)');
+          meshGrad.addColorStop(0.82, 'rgba(22, 163, 74, 0.075)');
+          meshGrad.addColorStop(1, 'rgba(22, 163, 74, 0)');
         } else {
-          meshGrad.addColorStop(0, 'rgba(77, 162, 255, 0.04)');
-          meshGrad.addColorStop(0.16, 'rgba(77, 162, 255, 0.12)');
+          meshGrad.addColorStop(0, 'rgba(77, 162, 255, 0)');
+          meshGrad.addColorStop(0.18, 'rgba(77, 162, 255, 0.12)');
           meshGrad.addColorStop(0.5, 'rgba(245, 158, 11, 0.16)');
-          meshGrad.addColorStop(0.84, 'rgba(48, 209, 88, 0.12)');
-          meshGrad.addColorStop(1, 'rgba(48, 209, 88, 0.04)');
+          meshGrad.addColorStop(0.82, 'rgba(48, 209, 88, 0.12)');
+          meshGrad.addColorStop(1, 'rgba(48, 209, 88, 0)');
         }
         waveCtx.fillStyle = meshGrad;
         waveCtx.fill();
 
-        // Soft focal glow right at the hourglass neck where liquidity funnels through
-        const neckRadius = Math.max(95, halfHeight * 0.82);
+        // Soft focal glow right at the hourglass neck — briefly intensifies & tightens like a portal as wave sucks in
+        const implodePulse = Math.sin(exitEased * Math.PI);
+        const neckRadius = Math.max(22, halfHeight * (0.82 - exitEased * 0.62));
         const neckGlow = waveCtx.createRadialGradient(
           cx,
           bandCenterY,
@@ -812,12 +933,12 @@ export default function RustHorizonCanvas({
           neckRadius
         );
         if (isLight) {
-          neckGlow.addColorStop(0, 'rgba(217, 119, 6, 0.14)');
-          neckGlow.addColorStop(0.45, 'rgba(37, 99, 235, 0.06)');
+          neckGlow.addColorStop(0, `rgba(217, 119, 6, ${(0.14 + implodePulse * 0.18).toFixed(3)})`);
+          neckGlow.addColorStop(0.45, `rgba(37, 99, 235, ${(0.06 + implodePulse * 0.08).toFixed(3)})`);
           neckGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
         } else {
-          neckGlow.addColorStop(0, 'rgba(245, 158, 11, 0.22)');
-          neckGlow.addColorStop(0.45, 'rgba(77, 162, 255, 0.10)');
+          neckGlow.addColorStop(0, `rgba(245, 158, 11, ${(0.22 + implodePulse * 0.26).toFixed(3)})`);
+          neckGlow.addColorStop(0.45, `rgba(77, 162, 255, ${(0.10 + implodePulse * 0.12).toFixed(3)})`);
           neckGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
         }
         waveCtx.fillStyle = neckGlow;
@@ -861,12 +982,14 @@ export default function RustHorizonCanvas({
               : r % 3 === 1
                 ? suiBlueRgb
                 : neutralRgb;
-        const grad = waveCtx.createLinearGradient(0, 0, width, 0);
-        grad.addColorStop(0, `rgba(${strandRgb}, ${(alphaBase * 0.35).toFixed(3)})`);
-        grad.addColorStop(0.08, `rgba(${strandRgb}, ${(alphaBase * 0.85).toFixed(3)})`);
+        // Track moving tips [gradLeft .. gradRight] so outer ribbon ends softly feather out during suction (ZERO vertical wall!)
+        const tipEdgeAlpha = pullAmount > 0.02 ? 0 : alphaBase * 0.35;
+        const grad = waveCtx.createLinearGradient(gradLeft, 0, gradRight, 0);
+        grad.addColorStop(0, `rgba(${strandRgb}, ${tipEdgeAlpha.toFixed(3)})`);
+        grad.addColorStop(0.14, `rgba(${strandRgb}, ${(alphaBase * 0.85).toFixed(3)})`);
         grad.addColorStop(0.5, `rgba(${strandRgb}, ${Math.min(0.95, alphaBase * 1.15).toFixed(3)})`);
-        grad.addColorStop(0.92, `rgba(${strandRgb}, ${(alphaBase * 0.85).toFixed(3)})`);
-        grad.addColorStop(1, `rgba(${strandRgb}, ${(alphaBase * 0.35).toFixed(3)})`);
+        grad.addColorStop(0.86, `rgba(${strandRgb}, ${(alphaBase * 0.85).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${strandRgb}, ${tipEdgeAlpha.toFixed(3)})`);
         waveCtx.strokeStyle = grad;
         waveCtx.lineWidth = isRim ? 2.15 : r === 1 || r === ribbonCount - 2 ? 1.5 : r % 3 === 0 ? 1.25 : 1.0;
         waveCtx.stroke();
@@ -890,12 +1013,13 @@ export default function RustHorizonCanvas({
             );
             waveCtx.lineTo(mx, my);
           }
-          const subGrad = waveCtx.createLinearGradient(0, 0, width, 0);
-          subGrad.addColorStop(0, `rgba(${strandRgb}, ${(subAlpha * 0.32).toFixed(3)})`);
-          subGrad.addColorStop(0.1, `rgba(${strandRgb}, ${(subAlpha * 0.84).toFixed(3)})`);
+          const subTipAlpha = pullAmount > 0.02 ? 0 : subAlpha * 0.32;
+          const subGrad = waveCtx.createLinearGradient(gradLeft, 0, gradRight, 0);
+          subGrad.addColorStop(0, `rgba(${strandRgb}, ${subTipAlpha.toFixed(3)})`);
+          subGrad.addColorStop(0.14, `rgba(${strandRgb}, ${(subAlpha * 0.84).toFixed(3)})`);
           subGrad.addColorStop(0.5, `rgba(${strandRgb}, ${subAlpha.toFixed(3)})`);
-          subGrad.addColorStop(0.9, `rgba(${strandRgb}, ${(subAlpha * 0.84).toFixed(3)})`);
-          subGrad.addColorStop(1, `rgba(${strandRgb}, ${(subAlpha * 0.32).toFixed(3)})`);
+          subGrad.addColorStop(0.86, `rgba(${strandRgb}, ${(subAlpha * 0.84).toFixed(3)})`);
+          subGrad.addColorStop(1, `rgba(${strandRgb}, ${subTipAlpha.toFixed(3)})`);
           waveCtx.strokeStyle = subGrad;
           waveCtx.lineWidth = 0.75;
           waveCtx.stroke();
@@ -918,41 +1042,44 @@ export default function RustHorizonCanvas({
         return projectSandTimer(nx, ny);
       };
 
-      // 3. Organic bidirectional agentic movement ON the 12 silk tracks:
-      //    - Multi-colored iWallet ('iw') mascots glide ahead in BOTH directions, pulsing sonic call arcs
-      //      at a cadence strictly proportional to their live velocity.
-      //    - Every token's glide speed, smooth cross-fade change rate across the tight pinch, wake length,
-      //      and morph pulse are all proportional to each other and to the token's native chain speed.
+      // 3. Organic bidirectional agentic movement STRICTLY INSIDE the wave envelope:
+      //    - Clipped to the exact top/bottom wave rim polygon AND positioned with walking feet
+      //      planted directly ON the interior silk ribbons so no mascot or leg ever steps outside the wave.
+      //    - Both halves feed cleanly into the sleek center portal slit on scroll.
+      waveCtx.save();
+      if (waveFade > 0.01 && traceWaveEnvelope()) {
+        waveCtx.clip();
+      }
       for (let i = 0; i < tokenRiders.length; i += 1) {
         const rider = tokenRiders[i]!;
         if (dt > 0) {
-          const targetIdx = rider.morphProgress >= 0.5 ? rider.afterIdx : rider.beforeIdx;
-          const targetSpeed = speedForAsset(rider.baseSpeed, targetIdx);
-          // Smoothly adapt travel speed toward the target chain's speed as the token transforms
-          rider.currentSpeed += (targetSpeed - rider.currentSpeed) * Math.min(1, dt * 4.5);
+          const beforeSpeed = speedForAsset(rider.baseSpeed, rider.beforeIdx);
+          const afterSpeed = speedForAsset(rider.baseSpeed, rider.afterIdx);
+          // Smoothly transition straight into the destination chain's exact speed as soon as the token morphs
+          const morphEased = rider.morphProgress * rider.morphProgress * (3 - 2 * rider.morphProgress);
+          const targetSpeed = beforeSpeed + (afterSpeed - beforeSpeed) * morphEased;
+          rider.currentSpeed += (targetSpeed - rider.currentSpeed) * Math.min(1, dt * 10);
 
-          const neckBoost = 1 + Math.max(0, 1 - Math.abs(rider.frac - 0.5) * 4.2) * 0.28;
-          const liveVelocity = rider.currentSpeed * neckBoost;
+          const liveVelocity = rider.currentSpeed;
           rider.frac += rider.dir * liveVelocity * dt;
 
-          // Advance smooth morph progress strictly proportional to live velocity once reaching morphFrac
+          // Advance smooth morph progress once reaching morphFrac (responsive even on slow BTC/NGN arrivals)
           const crossedMorphTrigger =
             rider.dir === 1 ? rider.frac >= rider.morphFrac - 0.025 : rider.frac <= rider.morphFrac + 0.025;
           if (crossedMorphTrigger && rider.morphProgress < 1) {
-            // Change rate scales linearly with travel velocity (faster token -> proportionally faster swap)
-            const changeRatePerSec = liveVelocity * 24;
+            const changeRatePerSec = Math.max(1.4, liveVelocity * 24);
             rider.morphProgress = Math.min(1, rider.morphProgress + changeRatePerSec * dt);
           }
 
-          // Advance calling mascot's sonic wave phase proportionally to travel velocity
-          rider.callPhase = (rider.callPhase + liveVelocity * 20 * dt) % 1;
+          // Advance walking leg cadence strictly proportional to the active chain's speed!
+          rider.callPhase = (rider.callPhase + liveVelocity * 24 * dt) % 1;
 
           if (rider.frac > 1 || rider.frac < 0) {
             rider.frac = rider.frac > 1 ? rider.frac - 1 : rider.frac + 1;
-            // Fresh independent random pair, pace, direction mix, mascot color, and pinch offset on every cycle
+            // Fresh independent random pair, direction mix, mascot color, and pinch offset on every cycle
             rider.beforeIdx = pickRandomAssetIdx();
             rider.afterIdx = pickRandomAssetIdx(rider.beforeIdx);
-            rider.baseSpeed = 0.042 + Math.random() * 0.048;
+            rider.baseSpeed = 0.052 + Math.random() * 0.007;
             rider.currentSpeed = speedForAsset(rider.baseSpeed, rider.beforeIdx);
             rider.morphFrac = 0.44 + Math.random() * 0.12;
             rider.morphProgress = 0;
@@ -967,12 +1094,53 @@ export default function RustHorizonCanvas({
         // so pushing mascots and tokens stay spacious, legible, and never crowd the pinch!
         if (isNarrowViewport && i % 2 === 1) continue;
 
-        const edgeFade = Math.min(1, Math.min(rider.frac, 1 - rider.frac) * 12);
-        const effAlpha = Math.min(1, edgeFade) * heroVisibility;
-        if (effAlpha <= 0.04) continue;
+        // C2-SMOOTH VACUUM-CLEANER PARTICLE SUCTION ON MASCOTS & COINS (standing silk tracks behind them!):
+        // Uses quintic smootherstep so every mascot lifts smoothly off its walking stride with ZERO jerk,
+        // accelerates exponentially (1/r²) into the center nozzle, stretches smoothly, and vanishes cleanly inside!
+        const origU = Math.abs(rider.frac * 2 - 1); // 0 (center) .. 1 (outer edge)
+        const vacStart = 0.015 + origU * 0.44;
+        const vacFlight = 0.34 + origU * 0.09;
+        const vacU = contentVac > vacStart ? Math.min(1, (contentVac - vacStart) / vacFlight) : 0;
 
-        const [x, y] = sampleRibbonTrack(rider.ribbonIdx, rider.frac);
-        const effectiveRadius = rider.radiusBase * responsiveEntityScale;
+        // Swallowed inside the nozzle!
+        if (vacU >= 0.996) continue;
+
+        const vacS = vacU * vacU * vacU * (vacU * (vacU * 6 - 15) + 10);
+        const pullProgress = vacU > 0 ? vacS * 0.08 + Math.pow(vacS, 2.05) * 0.92 : 0;
+        const visualFrac = rider.frac + (0.5 - rider.frac) * pullProgress;
+        const remainU = Math.abs(visualFrac * 2 - 1);
+
+        const [rawX, rawY] = sampleRibbonTrack(rider.ribbonIdx, visualFrac);
+        const [, rimTopY] = sampleRibbonTrack(0, visualFrac);
+        const [, rimBotY] = sampleRibbonTrack(ribbonCount - 1, visualFrac);
+        const waveMinY = Math.min(rimTopY, rimBotY);
+        const waveMaxY = Math.max(rimTopY, rimBotY);
+        const waveSpanY = Math.max(12, waveMaxY - waveMinY);
+
+        // Stay FULL SIZE until right at the nozzle lip (vacU > 0.68), then pinch smoothly into the slit!
+        const mRaw = Math.max(0, Math.min(1, (vacU - 0.68) / 0.32));
+        const mSmooth = mRaw * mRaw * mRaw * (mRaw * (mRaw * 6 - 15) + 10);
+        const swallowFactor = 1 - mSmooth * 0.88;
+        const aRaw = Math.max(0, Math.min(1, (vacU - 0.78) / 0.22));
+        const vacAlpha = 1 - aRaw * aRaw * (3 - 2 * aRaw);
+
+        const edgeFade = Math.min(1, Math.min(visualFrac, 1 - visualFrac) * 12);
+        const effAlpha = Math.min(1, edgeFade) * waveFade * vacAlpha;
+        if (effAlpha <= 0.02 || swallowFactor <= 0.05) continue;
+
+        const responsiveEntityScale = baseEntityScale * (0.28 + 0.72 * swallowFactor);
+        // Ensure the full mascot (from top of 'i' dot to bottom of walking shoes = ~2.65 * coinR)
+        // ALWAYS fits comfortably inside the top & bottom wave lines even through the center waist.
+        const maxFitRadius = Math.max(4.5, (waveSpanY - 4) / 2.68);
+        const effectiveRadius = Math.min(rider.radiusBase * responsiveEntityScale, maxFitRadius);
+        const spriteTopAboveFeet = effectiveRadius * 2.58;
+
+        // Feet & bottom of coin sit ON the wave track line, clamped strictly inside [waveMinY + height, waveMaxY - 1]
+        const groundY = Math.min(waveMaxY - 1.5, Math.max(waveMinY + spriteTopAboveFeet + 1.5, rawY));
+        const x = rawX;
+        // Shift coin center up by effectiveRadius so BOTH the coin's bottom rim AND the mascot's planted feet
+        // walk directly ON TOP of the silk wave line (never dangling underneath the wave!).
+        const y = groundY - effectiveRadius;
 
         const beforeSprite = chainSprites[rider.beforeIdx]!;
         const afterSprite = chainSprites[rider.afterIdx]!;
@@ -980,16 +1148,16 @@ export default function RustHorizonCanvas({
 
         // Curved silk wake hugging the ribbon — length scales proportionally with live travel speed
         const tailSteps = 5;
-        const tailSpan = Math.min(0.055, Math.max(0.02, rider.currentSpeed * 0.46));
-        const tailEndFrac = Math.min(1, Math.max(0, rider.frac - rider.dir * tailSpan));
+        const tailSpan = Math.min(0.055, Math.max(0.02, rider.currentSpeed * 0.46)) * (1 - exitEased * 0.55);
+        const tailEndFrac = Math.min(1, Math.max(0, visualFrac - rider.dir * tailSpan));
         const [tailEndX, tailEndY] = sampleRibbonTrack(rider.ribbonIdx, tailEndFrac);
-        const tGrad = waveCtx.createLinearGradient(tailEndX, tailEndY, x, y);
+        const tGrad = waveCtx.createLinearGradient(tailEndX, tailEndY, x, groundY);
         tGrad.addColorStop(0, `rgba(${activeSprite.trailRgb}, 0)`);
         tGrad.addColorStop(1, `rgba(${activeSprite.trailRgb}, ${(effAlpha * 0.58).toFixed(3)})`);
         waveCtx.beginPath();
-        waveCtx.moveTo(x, y);
+        waveCtx.moveTo(x, groundY);
         for (let k = 1; k <= tailSteps; k += 1) {
-          const kf = Math.min(1, Math.max(0, rider.frac - rider.dir * (tailSpan * (k / tailSteps))));
+          const kf = Math.min(1, Math.max(0, visualFrac - rider.dir * (tailSpan * (k / tailSteps))));
           const [kx, ky] = sampleRibbonTrack(rider.ribbonIdx, kf);
           waveCtx.lineTo(kx, ky);
         }
@@ -1041,19 +1209,27 @@ export default function RustHorizonCanvas({
         }
 
         // EVERY token is actively pushed forward along the silk track by a vibrant multi-colored iWallet mascot:
-        // forward-leaning body + outstretched pushing arms behind the coin + rhythmic work-effort heave + speed lines!
+        // forward-leaning body + outstretched pushing arms + physically accurate forward-striding legs!
         const mascot = mascotSprites[rider.mascotIdx % mascotSprites.length]!;
-        const aheadFrac = Math.min(1, Math.max(0, rider.frac + rider.dir * 0.012));
+        const aheadFrac = Math.min(1, Math.max(0, visualFrac + rider.dir * 0.012));
         const [ax, ay] = sampleRibbonTrack(rider.ribbonIdx, aheadFrac);
-        const tx = (ax - x) * rider.dir;
-        const ty = (ay - y) * rider.dir;
-        const trackSlopeAngle = Math.max(-0.28, Math.min(0.28, Math.atan2(ty, Math.max(1, Math.abs(tx))) * 0.42));
+        // True forward slope angle (no double-negation for leftward walkers):
+        // Positive dy (downhill ahead) tilts front downward for BOTH dir=+1 and dir=-1!
+        const slopeRad = Math.max(
+          -0.24,
+          Math.min(0.24, Math.atan2(ay - rawY, Math.max(1, Math.abs(ax - rawX))) * 0.38)
+        );
 
-        // Rhythmic pushing heave & subtle effort bounce synced proportionally to live travel velocity!
-        const strideWave = Math.sin(rider.callPhase * Math.PI * 2);
-        const pushSurgeX = strideWave * 1.8 * responsiveEntityScale * rider.dir;
-        const pushBobY = Math.abs(strideWave) * -1.8 * responsiveEntityScale;
-        const effortLean = strideWave * 0.045;
+        // Normalized chain pace [0..1] (0 = slow BTC/NGN trudge, 1 = fast SUI/SOLANA sprint)
+        const paceNorm = Math.min(1, Math.max(0, (rider.currentSpeed - 0.018) / 0.11));
+
+        // Rhythmic pushing heave, stride reach & forward sprint lean scaled by the active chain's speed!
+        const walkPhase = rider.callPhase * Math.PI * 2;
+        const strideWave = Math.sin(walkPhase);
+        const pushSurgeX = strideWave * (0.9 + paceNorm * 1.1) * (effectiveRadius / 12) * rider.dir;
+        const pushBobY = -Math.abs(Math.cos(walkPhase)) * (1.1 + paceNorm * 1.1) * (effectiveRadius / 12);
+        const sprintLean = paceNorm * 0.095; // leans noticeably further forward on fast chains like Sui/Solana!
+        const effortLean = strideWave * 0.032 + sprintLean;
 
         const unitScale = effectiveRadius / MASCOT_COIN_R;
         const drawW = MASCOT_LOGICAL_W * unitScale;
@@ -1061,13 +1237,114 @@ export default function RustHorizonCanvas({
         const coinOffsetX = MASCOT_COIN_X * unitScale;
         const coinOffsetY = MASCOT_COIN_Y * unitScale;
 
-        waveCtx.save();
-        waveCtx.translate(x, y);
-        waveCtx.rotate((trackSlopeAngle + effortLean) * rider.dir);
+        // C2-smooth volume-preserving suction stretch as each mascot & coin glides & whooshes into the nozzle
+        const speedStretch = vacU > 0 ? Math.sin(vacS * Math.PI) * (0.68 + elasticVelBoost * 0.6) : 0;
+        const nearNozzle = vacU > 0 ? Math.max(0, 1 - remainU / 0.36) * 0.30 : 0;
+        const suctionStretchX = 1 + speedStretch + nearNozzle;
+        const suctionPinchY = 1 / Math.pow(suctionStretchX, 0.72);
 
-        // 1. Back layer: forward-leaning cheeky 'iw' mascot pushing with outstretched arms behind the coin
+        waveCtx.save();
+        // Clip each half cleanly AT the center portal slit (x = cx) while sucking so mascots literally
+        // slip INSIDE the hole mouth instead of crossing through to the opposite side!
+        if (holeAperture > 0.04) {
+          waveCtx.beginPath();
+          if (visualFrac < 0.5) {
+            waveCtx.rect(0, 0, cx + portalRx * 0.35, height);
+          } else {
+            waveCtx.rect(cx - portalRx * 0.35, 0, width - (cx - portalRx * 0.35), height);
+          }
+          waveCtx.clip();
+        }
+        waveCtx.translate(x, y);
+        waveCtx.scale(suctionStretchX, suctionPinchY);
+        waveCtx.rotate((slopeRad + effortLean) * rider.dir);
+
+        // 1. Back layer: forward-striding animated walking legs + forward-leaning cheeky 'iw' mascot
+        // Kinematics proof for forward (+x) walking:
+        //   swing = sin(phase), so velocity d(swing)/dt = +cos(phase).
+        //   When cos(phase) > 0: foot moves FORWARD -> LIFTED off the ribbon (forward step!).
+        //   When cos(phase) <= 0: foot moves BACKWARD -> PLANTED ON the ribbon (pushing the body forward!).
+        const strideReach = 11.2 + paceNorm * 6.2; // compact walk on BTC/NGN, athletic long stride on SUI/SOLANA
+        const stepLiftMax = 6.2 + paceNorm * 4.2;
+        const drawWalkingLeg = (
+          hipLogicalX: number,
+          hipLogicalY: number,
+          legPhase: number,
+          isFrontLeg: boolean
+        ) => {
+          const swing = Math.sin(legPhase); // -1 (back push-off) .. +1 (front strike)
+          const forwardSwing = Math.cos(legPhase); // > 0 moving forward (in air), <= 0 pushing back (on ground)
+          const lift = Math.max(0, forwardSwing) * stepLiftMax;
+          const hx = (hipLogicalX - MASCOT_COIN_X) * unitScale;
+          const hy = (hipLogicalY - MASCOT_COIN_Y) * unitScale + pushBobY;
+
+          // Foot sole rests cleanly ON TOP of the wave track baseline (106 + 4 shoe radius = 110 = coin bottom)
+          const footLogicalX = hipLogicalX - 2 + swing * strideReach;
+          const footLogicalY = 106 - lift;
+          const fx = (footLogicalX - MASCOT_COIN_X) * unitScale;
+          const fy = (footLogicalY - MASCOT_COIN_Y) * unitScale;
+
+          // Authentic forward-pointing knee joint (always bends toward forward travel +x)
+          const kneeBendX = (5.8 + lift * 0.45) * unitScale;
+          const kneeBendY = -(1.8 + lift * 0.35) * unitScale;
+          const kx = (hx + fx) * 0.5 + kneeBendX;
+          const ky = (hy + fy) * 0.5 + kneeBendY;
+
+          waveCtx.save();
+          waveCtx.lineCap = 'round';
+          waveCtx.lineJoin = 'round';
+          waveCtx.shadowBlur = 0;
+          waveCtx.globalAlpha = effAlpha * (isFrontLeg ? 1 : 0.88);
+
+          // Leg outline + vibrant fill matching the mascot's cartoon arms
+          waveCtx.beginPath();
+          waveCtx.moveTo(hx, hy);
+          waveCtx.quadraticCurveTo(kx, ky, fx, fy);
+          waveCtx.strokeStyle = mascot.shade;
+          waveCtx.lineWidth = Math.max(1.6, 8.8 * unitScale);
+          waveCtx.stroke();
+          waveCtx.strokeStyle = isFrontLeg ? mascot.fill : mascot.shade;
+          waveCtx.lineWidth = Math.max(1.1, 5.8 * unitScale);
+          waveCtx.stroke();
+
+          // Cute rounded walking sneaker pointing forward (+x) with natural heel-toe roll
+          const footTilt =
+            forwardSwing > 0.05
+              ? -0.18 * forwardSwing
+              : swing < -0.2
+                ? 0.26 * (-swing - 0.2)
+                : 0;
+          const shoeX = fx + 4.0 * unitScale;
+          const shoeY = fy;
+          waveCtx.translate(shoeX, shoeY);
+          waveCtx.rotate(footTilt);
+
+          waveCtx.beginPath();
+          waveCtx.ellipse(0, 0, Math.max(2.0, 7.2 * unitScale), Math.max(1.3, 4.1 * unitScale), 0, 0, Math.PI * 2);
+          waveCtx.fillStyle = isFrontLeg ? mascot.fill : mascot.shade;
+          waveCtx.fill();
+          waveCtx.strokeStyle = mascot.shade;
+          waveCtx.lineWidth = Math.max(0.85, 1.8 * unitScale);
+          waveCtx.stroke();
+
+          // Crisp white sneaker sole highlight
+          waveCtx.beginPath();
+          waveCtx.moveTo(-4.5 * unitScale, 2.2 * unitScale);
+          waveCtx.quadraticCurveTo(0, 3.8 * unitScale, 4.8 * unitScale, 2.0 * unitScale);
+          waveCtx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
+          waveCtx.lineWidth = Math.max(0.75, 1.5 * unitScale);
+          waveCtx.stroke();
+          waveCtx.restore();
+        };
+
         waveCtx.save();
         if (rider.dir === -1) waveCtx.scale(-1, 1);
+
+        // Back walking leg behind torso (half-cycle offset for authentic alternating stride, firmly planted)
+        drawWalkingLeg(52, 85, walkPhase + Math.PI, false);
+
+        // Forward-leaning cheeky 'iw' mascot torso + pushing arms
+        waveCtx.save();
         waveCtx.translate(pushSurgeX * rider.dir, pushBobY);
         waveCtx.globalAlpha = effAlpha;
         waveCtx.shadowColor = `rgba(${mascot.glowRgb}, ${isLight ? '0.26' : '0.48'})`;
@@ -1075,24 +1352,31 @@ export default function RustHorizonCanvas({
         waveCtx.shadowOffsetY = 2;
         waveCtx.drawImage(mascot.bodyCanvas, -coinOffsetX, -coinOffsetY, drawW, drawH);
 
-        // Crisp kinetic work-effort / push speed streaks trailing right behind the compact mascot!
-        const streakPulse = 0.45 + 0.55 * Math.sin(rider.callPhase * Math.PI * 2);
-        const streakLen = (14 + Math.min(18, rider.currentSpeed * 190)) * unitScale;
-        const streakYs = [48, 68, 88];
-        waveCtx.shadowBlur = 0;
-        waveCtx.lineCap = 'round';
-        waveCtx.lineWidth = Math.max(1.1, 2.2 * unitScale);
-        for (let s = 0; s < streakYs.length; s += 1) {
-          const sy = (streakYs[s]! - MASCOT_COIN_Y) * unitScale;
-          const sxRight = (16 - MASCOT_COIN_X - (s === 1 ? 4 : 0)) * unitScale;
-          const sxLeft = sxRight - streakLen * (s === 1 ? 1.15 : 0.8);
-          waveCtx.globalAlpha = effAlpha * (0.30 + streakPulse * 0.34) * (s === 1 ? 1 : 0.72);
-          waveCtx.strokeStyle = `rgba(${mascot.glowRgb}, 0.9)`;
-          waveCtx.beginPath();
-          waveCtx.moveTo(sxLeft, sy);
-          waveCtx.lineTo(sxRight, sy);
-          waveCtx.stroke();
+        // Crisp kinetic work-effort / push speed streaks — subtle on slow chains (BTC/NGN), vibrant & long on fast chains (SUI/SOL)!
+        if (paceNorm > 0.12) {
+          const streakPulse = 0.45 + 0.55 * Math.sin(walkPhase);
+          const streakLen = (6 + paceNorm * 28) * unitScale;
+          const streakYs = [48, 68, 88];
+          waveCtx.shadowBlur = 0;
+          waveCtx.lineCap = 'round';
+          waveCtx.lineWidth = Math.max(1.0, (1.4 + paceNorm * 1.1) * unitScale);
+          for (let s = 0; s < streakYs.length; s += 1) {
+            const sy = (streakYs[s]! - MASCOT_COIN_Y) * unitScale;
+            const sxRight = (16 - MASCOT_COIN_X - (s === 1 ? 4 : 0)) * unitScale;
+            const sxLeft = sxRight - streakLen * (s === 1 ? 1.15 : 0.8);
+            waveCtx.globalAlpha = effAlpha * paceNorm * (0.28 + streakPulse * 0.42) * (s === 1 ? 1 : 0.72);
+            waveCtx.strokeStyle = `rgba(${mascot.glowRgb}, 0.9)`;
+            waveCtx.beginPath();
+            waveCtx.moveTo(sxLeft, sy);
+            waveCtx.lineTo(sxRight, sy);
+            waveCtx.stroke();
+          }
         }
+        waveCtx.restore();
+
+        // Front walking leg striding in front of lower torso hip (firmly planted on track)
+        drawWalkingLeg(70, 88, walkPhase, true);
+
         waveCtx.restore();
 
         // 2. Middle layer: crisp, highly legible official international token coin right at (0, 0) ON the track!
@@ -1128,8 +1412,90 @@ export default function RustHorizonCanvas({
 
         waveCtx.restore();
       }
+      waveCtx.restore(); // release wave envelope clip
 
       waveCtx.restore();
+
+      // 4. Sleek Minimalist Center Portal Slit (optically refined, never lingers alone on empty screen)
+      if (holeAperture > 0.02 && portalRy > 1.5) {
+        waveCtx.save();
+        waveCtx.globalAlpha = Math.min(1, holeAperture * 1.1);
+
+        // Soft feathered depth halo around the sleek narrow slit
+        const slitHaloRx = Math.max(12, portalRx * 2.8);
+        const slitHaloRy = Math.max(18, portalRy * 1.38);
+        const haloGrad = waveCtx.createRadialGradient(cx, bandCenterY, portalRx * 0.3, cx, bandCenterY, slitHaloRy);
+        if (isLight) {
+          haloGrad.addColorStop(0, 'rgba(15, 23, 42, 0.22)');
+          haloGrad.addColorStop(0.45, 'rgba(37, 99, 235, 0.14)');
+          haloGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        } else {
+          haloGrad.addColorStop(0, 'rgba(77, 162, 255, 0.30)');
+          haloGrad.addColorStop(0.45, 'rgba(245, 158, 11, 0.14)');
+          haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        }
+        waveCtx.fillStyle = haloGrad;
+        waveCtx.beginPath();
+        waveCtx.ellipse(cx, bandCenterY, slitHaloRx, slitHaloRy, 0, 0, Math.PI * 2);
+        waveCtx.fill();
+
+        // Sleek dark narrow portal interior where the stretched hero & wave vanish cleanly inside
+        const voidGrad = waveCtx.createRadialGradient(
+          cx,
+          bandCenterY,
+          0,
+          cx,
+          bandCenterY,
+          Math.max(3, portalRy)
+        );
+        if (isLight) {
+          voidGrad.addColorStop(0, '#09090b');
+          voidGrad.addColorStop(0.72, 'rgba(24, 24, 27, 0.92)');
+          voidGrad.addColorStop(1, 'rgba(39, 39, 42, 0.72)');
+        } else {
+          voidGrad.addColorStop(0, '#000000');
+          voidGrad.addColorStop(0.76, '#060812');
+          voidGrad.addColorStop(1, 'rgba(15, 23, 42, 0.85)');
+        }
+        waveCtx.fillStyle = voidGrad;
+        waveCtx.beginPath();
+        waveCtx.ellipse(cx, bandCenterY, Math.max(1.2, portalRx), portalRy, 0, 0, Math.PI * 2);
+        waveCtx.fill();
+
+        // Ultra-neat precision hairline rim with subtle breathing sheen
+        const sheen = 0.6 + 0.32 * Math.sin(portalShimmer);
+        const rimGrad = waveCtx.createLinearGradient(
+          cx,
+          bandCenterY - portalRy,
+          cx,
+          bandCenterY + portalRy
+        );
+        rimGrad.addColorStop(0, `rgba(${suiBlueRgb}, ${(0.78 * sheen * holeAperture).toFixed(3)})`);
+        rimGrad.addColorStop(0.5, `rgba(${sandGoldRgb}, ${(0.92 * sheen * holeAperture).toFixed(3)})`);
+        rimGrad.addColorStop(1, `rgba(${emeraldRgb}, ${(0.78 * sheen * holeAperture).toFixed(3)})`);
+        waveCtx.strokeStyle = rimGrad;
+        waveCtx.lineWidth = Math.max(1.0, 1.65 * holeAperture);
+        waveCtx.beginPath();
+        waveCtx.ellipse(cx, bandCenterY, Math.max(1.5, portalRx + 0.6), portalRy + 0.6, 0, 0, Math.PI * 2);
+        waveCtx.stroke();
+
+        // Subtle vertical axis hairline extending cleanly above/below the slit as headline & ticker stretch inside
+        const axisSpan = portalRy * 1.55;
+        const axisGrad = waveCtx.createLinearGradient(cx, bandCenterY - axisSpan, cx, bandCenterY + axisSpan);
+        axisGrad.addColorStop(0, `rgba(${suiBlueRgb}, 0)`);
+        axisGrad.addColorStop(0.32, `rgba(${suiBlueRgb}, ${(0.28 * holeAperture).toFixed(3)})`);
+        axisGrad.addColorStop(0.5, `rgba(${sandGoldRgb}, ${(0.42 * holeAperture).toFixed(3)})`);
+        axisGrad.addColorStop(0.68, `rgba(${emeraldRgb}, ${(0.28 * holeAperture).toFixed(3)})`);
+        axisGrad.addColorStop(1, `rgba(${emeraldRgb}, 0)`);
+        waveCtx.strokeStyle = axisGrad;
+        waveCtx.lineWidth = 1;
+        waveCtx.beginPath();
+        waveCtx.moveTo(cx, bandCenterY - axisSpan);
+        waveCtx.lineTo(cx, bandCenterY + axisSpan);
+        waveCtx.stroke();
+
+        waveCtx.restore();
+      }
     };
 
     const bootWasm = async () => {
@@ -1220,7 +1586,7 @@ export default function RustHorizonCanvas({
         width: '100%',
         height: '100%',
         pointerEvents: 'none',
-        zIndex: 0,
+        zIndex: 1,
       }}
     />
   );

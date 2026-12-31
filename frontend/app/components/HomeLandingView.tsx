@@ -122,6 +122,13 @@ const CHAPTERS: Chapter[] = [
   },
 ];
 
+const HERO_EYEBROW_WORDS = ['Nigeria', 'First', '·', 'Hands-Free', '·', '₦', 'NGN', '·', 'Stellar', '·', 'Sui'];
+const HERO_H1_WORDS = ['Your', 'hands', 'are', 'full.', 'Your', 'money', 'shouldn’t', 'stop.'];
+const HERO_SUB_WORDS =
+  'Driving in traffic, riding a bike, cooking, or in the shower—you can’t tap through bank apps, P2P chats, bridges, or market charts while life is moving.'.split(
+    ' '
+  );
+
 export default function HomeLandingView() {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [userPicked, setUserPicked] = useState(false);
@@ -129,7 +136,11 @@ export default function HomeLandingView() {
   const [revealArmed, setRevealArmed] = useState(false);
   const [activeChapterId, setActiveChapterId] = useState<string>('');
   const mainRef = useRef<HTMLElement | null>(null);
+  const runwayRef = useRef<HTMLDivElement | null>(null);
   const heroRef = useRef<HTMLElement | null>(null);
+  const heroCopyRef = useRef<HTMLDivElement | null>(null);
+  const wavePocketRef = useRef<HTMLDivElement | null>(null);
+  const tickerBarRef = useRef<HTMLDivElement | null>(null);
 
   const safeIdx = selectedIdx % SUPPORTED_ASSETS.length;
   const activeAsset = SUPPORTED_ASSETS[safeIdx] || SUPPORTED_ASSETS[0]!;
@@ -138,6 +149,8 @@ export default function HomeLandingView() {
     if (userPicked) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const id = window.setInterval(() => {
+      // Keep active ticker text steady while the user is scrolling through the vacuum animation
+      if ((window.scrollY || 0) > 16) return;
       setSelectedIdx((prev) => (prev + 1) % SUPPORTED_ASSETS.length);
     }, 2400);
     return () => window.clearInterval(id);
@@ -154,14 +167,25 @@ export default function HomeLandingView() {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             entry.target.setAttribute('data-visible', 'true');
-            io.unobserve(entry.target);
           }
         });
       },
-      { threshold: 0.12, rootMargin: '0px 0px -6% 0px' }
+      { threshold: 0.02, rootMargin: '0px 0px -2% 0px' }
     );
     items.forEach((el) => io.observe(el));
-    return () => io.disconnect();
+
+    // Allow Chapter 01 to replay its arrival animation cleanly if the user scrolls all the way back to the top
+    const firstChapter = root.querySelector<HTMLElement>('.iws-chapter[data-first-chapter="true"]');
+    const onScrollReset = () => {
+      if (firstChapter && (window.scrollY || 0) < 32 && firstChapter.getAttribute('data-visible') === 'true') {
+        firstChapter.removeAttribute('data-visible');
+      }
+    };
+    window.addEventListener('scroll', onScrollReset, { passive: true });
+    return () => {
+      io.disconnect();
+      window.removeEventListener('scroll', onScrollReset);
+    };
   }, []);
 
   // Track active editorial chapter (matching /doc active kicker accent) and toggle frosted glass
@@ -210,60 +234,269 @@ export default function HomeLandingView() {
     };
   }, []);
 
-  // Apple HIG scroll choreography: keep the hero & ticker dock crisp while onscreen,
-  // then softly lift and dissolve only as the ticker dock itself exits the top edge
-  // (preventing any premature blank gap above Chapter 01 during scroll).
+  // Real Vacuum-Cleaner Particle Suction Physics (ZERO zoom-out, background stays standing still!):
+  // Every individual word in the headline/subcopy/eyebrow, every token value in the live bar, and
+  // every chain pill sits 100% STILL and FULL SIZE until the vacuum airflow from the center nozzle
+  // reaches its radial distance — then it tugs slightly, breaks loose, accelerates exponentially
+  // (1/r² vacuum airflow) along a curved streamline straight into the center nozzle, and vanishes
+  // right inside the hole while the page & frosted card background remain completely standing still!
   useEffect(() => {
+    const runwayEl = runwayRef.current;
     const heroEl = heroRef.current;
-    if (!heroEl) return;
+    const copyEl = heroCopyRef.current;
+    const pocketEl = wavePocketRef.current;
+    const tickerEl = tickerBarRef.current;
+    if (!runwayEl || !heroEl || !copyEl || !pocketEl || !tickerEl) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
 
-    let rafId = 0;
-    const applyHeroExit = () => {
-      rafId = 0;
-      const y = window.scrollY || 0;
-      const parentTop =
-        heroEl.offsetParent instanceof HTMLElement ? heroEl.offsetParent.offsetTop : 0;
-      const layoutBottom = parentTop + heroEl.offsetTop + heroEl.offsetHeight - y;
-      const fadeZone = 160;
+    interface VacuumParticle {
+      el: HTMLElement;
+      dx: number;
+      dy: number;
+      distNorm: number; // 0 (closest to nozzle) .. 1 (farthest outer particle)
+      jitter: number; // tiny deterministic breakaway variance like real individual crumbs
+      isBelowNozzle: boolean;
+      state: 0 | 1 | 2; // 0 = at rest, 1 = actively flying, 2 = swallowed (avoids redundant style writes)
+    }
 
-      if (layoutBottom >= fadeZone) {
-        heroEl.style.opacity = '';
-        heroEl.style.transform = '';
-        heroEl.style.filter = '';
-        heroEl.style.pointerEvents = '';
+    let particles: VacuumParticle[] = [];
+    let measuredForFlight = false;
+    let rafId = 0;
+    let springP = 0;
+    let springVel = 0;
+    let targetP = 0;
+    let lastTs = performance.now();
+
+    const railEl = tickerEl.querySelector<HTMLElement>('.iws-ticker-rail');
+
+    const smoothstep = (x: number) => {
+      const c = Math.min(1, Math.max(0, x));
+      return c * c * (3 - 2 * c);
+    };
+
+    // C2-continuous quintic smootherstep (zero velocity AND zero acceleration at both ends = ultra buttery!)
+    const smootherstep = (x: number) => {
+      const c = Math.min(1, Math.max(0, x));
+      return c * c * c * (c * (c * 6 - 15) + 10);
+    };
+
+    const resetParticleStyles = () => {
+      for (const pt of particles) {
+        if (pt.state !== 0) {
+          pt.el.style.transform = '';
+          pt.el.style.opacity = '';
+          pt.el.style.transition = '';
+          pt.el.style.visibility = '';
+          pt.state = 0;
+        }
+      }
+      copyEl.style.pointerEvents = '';
+      tickerEl.style.opacity = '';
+      tickerEl.style.visibility = '';
+      tickerEl.style.pointerEvents = '';
+      if (railEl) railEl.style.overflow = '';
+    };
+
+    const measureParticles = () => {
+      // Read true resting layout coordinates once before flight (zero layout thrashing during scroll!)
+      const allEls = Array.from(heroEl.querySelectorAll<HTMLElement>('[data-iws-vac]'));
+      for (const el of allEls) {
+        el.style.transform = '';
+        el.style.opacity = '';
+        el.style.visibility = '';
+      }
+
+      const pocketRect = pocketEl.getBoundingClientRect();
+      const nozzleX = pocketRect.left + pocketRect.width * 0.5;
+      const nozzleY = pocketRect.top + pocketRect.height * 0.5;
+
+      const rawList = allEls.map((el, idx) => {
+        const rect = el.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const dx = nozzleX - cx;
+        const dy = nozzleY - cy;
+        const dist = Math.hypot(dx, dy);
+        const hash = Math.sin((idx + 1) * 12.9898) * 43758.5453;
+        const frac = hash - Math.floor(hash);
+        return {
+          el,
+          dx,
+          dy,
+          dist,
+          jitter: (frac - 0.5) * 0.055,
+          isBelowNozzle: cy > nozzleY,
+        };
+      });
+
+      let minD = Infinity;
+      let maxD = 1;
+      for (const item of rawList) {
+        if (item.dist < minD) minD = item.dist;
+        if (item.dist > maxD) maxD = item.dist;
+      }
+      const spanD = Math.max(1, maxD - minD);
+
+      particles = rawList.map((item) => ({
+        el: item.el,
+        dx: item.dx,
+        dy: item.dy,
+        distNorm: (item.dist - minD) / spanD,
+        jitter: item.jitter,
+        isBelowNozzle: item.isBelowNozzle,
+        state: 0,
+      }));
+    };
+
+    const measureTarget = () => {
+      const y = window.scrollY || 0;
+      const vh = window.innerHeight || 720;
+      const runwayTravel = Math.max(380, runwayEl.offsetHeight - vh);
+      targetP = Math.min(1, Math.max(0, y / (runwayTravel * 0.96)));
+    };
+
+    const applyStyle = (rawSpringP: number, vel: number) => {
+      if (rawSpringP <= 0.0008 && Math.abs(vel) < 0.002 && targetP <= 0.0008) {
+        resetParticleStyles();
         return;
       }
 
-      const rawP = Math.min(1, Math.max(0, 1 - layoutBottom / fadeZone));
-      // Smooth Apple cubic ease
-      const eased = rawP * rawP * (3 - 2 * rawP);
-      const opacity = Math.max(0, 1 - eased);
-      const liftY = -(eased * 14);
-      const scale = 1 - eased * 0.02;
-      const blurPx = eased * 4;
+      const p = Math.min(1, Math.max(0, rawSpringP));
+      const velBoost = Math.min(0.24, Math.abs(vel) * 0.14);
 
-      heroEl.style.opacity = opacity.toFixed(3);
-      heroEl.style.transform = `translate3d(0, ${liftY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
-      heroEl.style.filter = blurPx > 0.15 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
-      heroEl.style.pointerEvents = opacity < 0.08 ? 'none' : '';
+      for (let i = 0; i < particles.length; i += 1) {
+        const pt = particles[i]!;
+        // Closest crumbs lift off first (p ~ 0.02); farthest outer words/pills stay 100% still until p ~ 0.58
+        const pStart = Math.max(0.01, 0.02 + pt.distNorm * 0.56 + pt.jitter);
+        const flightDur = 0.28 + pt.distNorm * 0.08;
+
+        if (p <= pStart) {
+          if (pt.state !== 0) {
+            pt.el.style.transform = '';
+            pt.el.style.opacity = '';
+            pt.el.style.transition = '';
+            pt.el.style.visibility = '';
+            pt.state = 0;
+          }
+          continue;
+        }
+
+        const u = Math.min(1, (p - pStart) / flightDur);
+        if (u >= 0.996) {
+          if (pt.state !== 2) {
+            pt.el.style.opacity = '0';
+            pt.el.style.visibility = 'hidden';
+            pt.el.style.transform = `translate3d(${pt.dx.toFixed(2)}px, ${pt.dy.toFixed(2)}px, 0) scale(0.06)`;
+            pt.state = 2;
+          }
+          continue;
+        }
+
+        // SINGLE C2-CONTINUOUS UNIFIED TRAJECTORY (ZERO seam / ZERO backwards micro-jump!):
+        // Starts at zero velocity & zero acceleration (quintic smootherstep), gently tugs off the surface,
+        // curves along a silky aerodynamic intake streamline, then accelerates exponentially (1/r²) into the hole!
+        const s = smootherstep(u);
+        const progX = s * 0.08 + Math.pow(s, 1.75) * 0.92;
+        const progY = s * 0.06 + Math.pow(s, 2.20) * 0.94;
+        const arcBell = Math.sin(s * Math.PI);
+        const arc =
+          arcBell *
+          (pt.isBelowNozzle ? -1 : 1) *
+          Math.min(24, Math.abs(pt.dx) * 0.08);
+        const tx = pt.dx * progX;
+        const ty = pt.dy * progY + arc;
+
+        const airflowAngle =
+          arcBell *
+          Math.max(-30, Math.min(30, (pt.dx / Math.max(90, Math.abs(pt.dy))) * 24));
+
+        // ZERO EARLY ZOOM-OUT: stays full size while gliding in, stretches smoothly along its flight curve,
+        // and ONLY pinches cleanly at the very nozzle lip (u > 0.70) as it slips inside!
+        const speedStretch = arcBell * (0.30 + velBoost * 0.55);
+        const mouthS = smootherstep((u - 0.68) / 0.32);
+        const mouthPinch = 1 - mouthS * 0.88;
+        const scaleY = (1 + speedStretch) * (0.28 + 0.72 * mouthPinch);
+        const scaleX = Math.max(0.08, (1 - speedStretch * 0.28) * mouthPinch);
+
+        const alpha = u > 0.78 ? Math.max(0, 1 - smoothstep((u - 0.78) / 0.22)) : 1;
+
+        if (pt.state !== 1) {
+          pt.el.style.transition = 'none';
+          pt.el.style.visibility = 'visible';
+          pt.state = 1;
+        }
+        pt.el.style.opacity = alpha.toFixed(3);
+        pt.el.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotate(${airflowAngle.toFixed(2)}deg) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)})`;
+      }
+
+      // KEEP THE FROSTED CARD BACKGROUND STANDING 100% STILL (NO scale, NO translate, NO zoom-out!)
+      // Smoothly fade the empty frosted shell AFTER all content inside has been vacuumed clean off it.
+      if (railEl) railEl.style.overflow = p > 0.008 ? 'visible' : '';
+      const cardFade = Math.max(0, 1 - smoothstep((p - 0.74) / 0.20));
+      tickerEl.style.opacity = cardFade.toFixed(3);
+      tickerEl.style.visibility = cardFade < 0.005 ? 'hidden' : 'visible';
+      tickerEl.style.pointerEvents = p > 0.06 ? 'none' : '';
+      copyEl.style.pointerEvents = p > 0.06 ? 'none' : '';
+    };
+
+    const step = (now: number) => {
+      rafId = 0;
+      const dt = Math.min(0.033, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      measureTarget();
+
+      // Silky cinema critically-damped inertia spring (k = 72, damping = 15.5, ζ ≈ 0.91):
+      // turns even clicky discrete mouse-wheel notches into liquid 120fps continuous flow!
+      const force = (targetP - springP) * 72;
+      springVel = (springVel + force * dt) * Math.exp(-15.5 * dt);
+      springP += springVel * dt;
+
+      const settled = Math.abs(targetP - springP) < 0.0004 && Math.abs(springVel) < 0.0012;
+      if (settled) {
+        springP = targetP;
+        springVel = 0;
+        if (targetP <= 0.0008) {
+          measuredForFlight = false;
+        }
+      }
+
+      applyStyle(springP, springVel);
+
+      if (!settled) {
+        rafId = window.requestAnimationFrame(step);
+      }
     };
 
     const schedule = () => {
-      if (!rafId) rafId = window.requestAnimationFrame(applyHeroExit);
+      measureTarget();
+      if (!measuredForFlight && targetP > 0.001 && springP <= 0.002) {
+        measureParticles();
+        measuredForFlight = true;
+      }
+      if (!rafId) {
+        lastTs = performance.now();
+        rafId = window.requestAnimationFrame(step);
+      }
     };
 
-    applyHeroExit();
+    const onResize = () => {
+      measureParticles();
+      measureTarget();
+      applyStyle(springP, springVel);
+    };
+
+    measureParticles();
+    measureTarget();
+    springP = targetP;
+    springVel = 0;
+    applyStyle(springP, 0);
     window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule, { passive: true });
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
-      heroEl.style.opacity = '';
-      heroEl.style.transform = '';
-      heroEl.style.filter = '';
-      heroEl.style.pointerEvents = '';
+      window.removeEventListener('resize', onResize);
+      resetParticleStyles();
     };
   }, []);
 
@@ -317,39 +550,41 @@ export default function HomeLandingView() {
           will-change: transform, opacity, filter, clip-path;
         }
 
-        /* 01 · Hands-Full: Directional Curtain Glide + Split-Slide Columns */
+        /* 01 · Hands-Full: Emerges cleanly out of depth right as the hero hole-fall completes */
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"] .iws-chapter-bar {
-          transform: translate3d(-34px, 0, 0);
-          clip-path: inset(0 22% 0 0);
+          transform: translate3d(0, 32px, 0) scale(0.92);
+          filter: blur(7px);
           transition:
-            opacity 0.62s cubic-bezier(0.22, 1, 0.36, 1),
-            transform 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-            clip-path 0.78s cubic-bezier(0.22, 1, 0.36, 1);
+            opacity 0.68s cubic-bezier(0.16, 1, 0.3, 1),
+            transform 0.82s cubic-bezier(0.16, 1, 0.3, 1),
+            filter 0.72s cubic-bezier(0.16, 1, 0.3, 1);
         }
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"] .iws-reveal-visual {
-          transform: translate3d(0, 22px, 0);
+          transform: translate3d(0, 40px, 0) scale(0.93);
+          filter: blur(6px);
           transition:
-            opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1) 110ms,
-            transform 0.7s cubic-bezier(0.22, 1, 0.36, 1) 110ms;
+            opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1) 120ms,
+            transform 0.84s cubic-bezier(0.16, 1, 0.3, 1) 120ms,
+            filter 0.74s cubic-bezier(0.16, 1, 0.3, 1) 120ms;
         }
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"] .iws-item:nth-child(1) {
-          transform: translate3d(-28px, 8px, 0);
+          transform: translate3d(-24px, 28px, 0) scale(0.95);
           transition:
-            opacity 0.64s cubic-bezier(0.22, 1, 0.36, 1) 180ms,
-            transform 0.74s cubic-bezier(0.22, 1, 0.36, 1) 180ms;
+            opacity 0.68s cubic-bezier(0.16, 1, 0.3, 1) 210ms,
+            transform 0.8s cubic-bezier(0.16, 1, 0.3, 1) 210ms;
         }
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"] .iws-item:nth-child(2) {
-          transform: translate3d(28px, 8px, 0);
+          transform: translate3d(24px, 28px, 0) scale(0.95);
           transition:
-            opacity 0.64s cubic-bezier(0.22, 1, 0.36, 1) 270ms,
-            transform 0.74s cubic-bezier(0.22, 1, 0.36, 1) 270ms;
+            opacity 0.68s cubic-bezier(0.16, 1, 0.3, 1) 300ms,
+            transform 0.8s cubic-bezier(0.16, 1, 0.3, 1) 300ms;
         }
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"][data-visible="true"] .iws-chapter-bar,
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"][data-visible="true"] .iws-reveal-visual,
         .iws-main[data-reveal-armed="true"] [data-reveal-kind="curtain-glide"][data-visible="true"] .iws-item {
           opacity: 1;
-          transform: translate3d(0, 0, 0);
-          clip-path: inset(0 0 0 0);
+          transform: translate3d(0, 0, 0) scale(1);
+          filter: blur(0px);
         }
 
         /* 02 · Debts & Payroll: Apple Depth-of-Field Rack Focus */
@@ -492,6 +727,15 @@ export default function HomeLandingView() {
         }
 
         @media (prefers-reduced-motion: reduce) {
+          .iws-hero-portal-runway {
+            height: auto !important;
+          }
+          .iws-chapters-curtain {
+            margin-top: 0 !important;
+          }
+          .iws-hero {
+            position: relative !important;
+          }
           .iws-main[data-reveal-armed="true"] [data-iws-reveal] .iws-chapter-bar,
           .iws-main[data-reveal-armed="true"] [data-iws-reveal] .iws-reveal-visual,
           .iws-main[data-reveal-armed="true"] [data-iws-reveal] .iws-item,
@@ -506,13 +750,13 @@ export default function HomeLandingView() {
           }
         }
 
-        /* Minimal Top-Left Brand Mark (Sidebar handles navigation) */
+        /* Minimal Top-Left Brand Mark docked cleanly at top-left of the full-screen hero */
         .iws-top-mark {
-          position: relative;
-          z-index: 10;
-          max-width: 1040px;
-          margin: 0 auto;
-          padding: calc(22px + env(safe-area-inset-top, 0px)) 24px 0;
+          width: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: flex-start;
+          padding: calc(22px + env(safe-area-inset-top, 0px)) 0 0;
         }
         .iws-brand {
           display: inline-flex;
@@ -527,23 +771,62 @@ export default function HomeLandingView() {
 
         .iws-main {
           position: relative;
+          width: 100%;
+        }
+
+        /* Luxurious Apple-flagship scroll runway (360svh) so visitors genuinely feel every word, pill,
+           mascot, and ribbon vacuuming smoothly into the center nozzle before Chapter 01 blooms in */
+        .iws-hero-portal-runway {
+          position: relative;
+          width: 100%;
+          height: 360svh;
+        }
+
+        /* FULL-SCREEN PINNED APPLE HIG HERO BANNER — outer pin has NO transform so position:sticky is 100% browser-safe */
+        .iws-hero {
+          position: sticky;
+          top: 0;
           z-index: 2;
           max-width: 1040px;
           margin: 0 auto;
-          padding: 0 24px;
+          height: 100svh;
+          padding: 0 24px clamp(18px, 2.6vh, 28px);
+          display: flex;
+          flex-direction: column;
         }
-
-        /* FULL-SCREEN APPLE HIG HERO BANNER — fills first viewport with centered headline + wave and bottom-docked ticker */
-        .iws-hero {
-          min-height: calc(100svh - 48px);
-          padding: 0 0 clamp(18px, 2.6vh, 28px);
+        .iws-hero-inner {
+          width: 100%;
+          flex: 1 1 auto;
           display: flex;
           flex-direction: column;
           align-items: center;
           justify-content: space-between;
           text-align: center;
-          transform-origin: center top;
-          will-change: transform, opacity, filter;
+        }
+
+        /* Full-bleed solid editorial curtain overlapping the tail of the portal runway so Chapter 01
+           arrives immediately as the portal closes (eliminating any blank white gap) */
+        .iws-chapters-curtain {
+          position: relative;
+          z-index: 5;
+          width: 100%;
+          margin-top: -16svh;
+          background: var(--iws-bg);
+        }
+        .iws-chapters-curtain::before {
+          content: '';
+          position: absolute;
+          top: -64px;
+          left: 0;
+          right: 0;
+          height: 64px;
+          background: linear-gradient(180deg, transparent 0%, var(--iws-bg) 100%);
+          pointer-events: none;
+        }
+        .iws-chapters-inner {
+          max-width: 1040px;
+          margin: 0 auto;
+          padding: 0 24px;
         }
         /* Vertically centered stage inside the banner so headline, subcopy, and orbital wave sit dead-center on the screen */
         .iws-hero-stage {
@@ -560,6 +843,8 @@ export default function HomeLandingView() {
           display: flex;
           flex-direction: column;
           align-items: center;
+          transform-origin: center bottom;
+          will-change: transform, opacity, clip-path;
         }
         /* Measured orbital wave pocket paired directly with the centered headline inside the banner stage */
         .iws-wave-pocket {
@@ -576,18 +861,30 @@ export default function HomeLandingView() {
           text-transform: uppercase;
           color: var(--iws-muted);
           margin: 0 0 12px;
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          column-gap: 0.48em;
+          row-gap: 2px;
         }
         .iws-h1 {
           margin: 0 0 12px;
           font-size: clamp(34px, 5.2vw, 62px);
           font-weight: 650;
-          line-height: 1.04;
+          line-height: 1.06;
           letter-spacing: -0.045em;
+          max-width: 780px;
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          column-gap: 0.24em;
+          row-gap: 0.04em;
+        }
+        .iws-h1 .iws-vac-word {
           background: var(--iws-h1-grad);
           -webkit-background-clip: text;
           background-clip: text;
           color: transparent;
-          max-width: 780px;
         }
         .iws-hero-sub {
           margin: 0;
@@ -597,10 +894,20 @@ export default function HomeLandingView() {
           letter-spacing: -0.012em;
           max-width: 610px;
           line-height: 1.48;
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          column-gap: 0.3em;
+          row-gap: 1px;
+        }
+        .iws-vac-word {
+          display: inline-block;
+          will-change: transform, opacity;
         }
 
         /* APPLE HIG FROSTED GLASS ASSET DOCK — cleanly at the base of the first screen below the wave */
         .iws-ticker-bar {
+          position: relative;
           width: 100%;
           border-radius: var(--hig-radius-lg, 20px);
           border: 1px solid var(--iws-border);
@@ -613,6 +920,8 @@ export default function HomeLandingView() {
           flex-direction: column;
           gap: 11px;
           text-align: left;
+          transform-origin: center top;
+          will-change: transform, opacity, clip-path, border-radius;
         }
         .iws-ticker-live {
           display: flex;
@@ -622,6 +931,8 @@ export default function HomeLandingView() {
           gap: 10px;
           font-size: 13px;
           font-variant-numeric: tabular-nums;
+          transform-origin: center top;
+          will-change: transform;
         }
         .iws-ticker-pair {
           display: inline-flex;
@@ -689,8 +1000,8 @@ export default function HomeLandingView() {
           padding: clamp(44px, 6.5vh, 72px) 0 clamp(24px, 4vh, 44px);
         }
         .iws-chapter[data-first-chapter="true"] {
-          margin-top: clamp(12px, 2vh, 22px);
-          padding-top: clamp(20px, 3vh, 34px);
+          margin-top: 0;
+          padding-top: clamp(28px, 4vh, 48px);
         }
         /* Sticky outer rail has NO transform/clip-path so native browser position:sticky hangs rock-solid */
         .iws-chapter-rail {
@@ -1107,14 +1418,20 @@ export default function HomeLandingView() {
             gap: 8px;
           }
           .iws-top-mark {
-            padding: calc(18px + env(safe-area-inset-top, 0px)) 16px 0;
+            padding: calc(18px + env(safe-area-inset-top, 0px)) 0 0;
           }
-          .iws-main {
+          .iws-chapters-inner {
             padding: 0 16px;
           }
+          .iws-hero-portal-runway {
+            height: 300svh;
+          }
+          .iws-chapters-curtain {
+            margin-top: -14svh;
+          }
           .iws-hero {
-            min-height: calc(100svh - 48px);
-            padding: 0 0 calc(16px + env(safe-area-inset-bottom, 0px));
+            height: 100svh;
+            padding: 0 16px calc(16px + env(safe-area-inset-bottom, 0px));
           }
           .iws-hero-stage {
             gap: 12px;
@@ -1164,7 +1481,7 @@ export default function HomeLandingView() {
             font-size: 11.5px;
           }
           .iws-chapter[data-first-chapter="true"] {
-            margin-top: 6px;
+            margin-top: 0;
             padding-top: 18px;
           }
           .iws-graph-strip {
@@ -1209,78 +1526,105 @@ export default function HomeLandingView() {
         }
       `}</style>
 
-      {/* Legible Rust/WASM Bidirectional Sand-Timer Wave — Mobile-Responsive Pushing Mascots */}
-      <RustHorizonCanvas key="chains-v21-mobile-responsive" mode={0} pulseSeq={pulseSeq} />
+      {/* Legible Rust/WASM Bidirectional Sand-Timer Wave — Silky 120fps Vacuum-Cleaner Particle Suction */}
+      <RustHorizonCanvas key="chains-v31-silky-vacuum" mode={0} pulseSeq={pulseSeq} />
 
-      {/* Consistent Right-Edge Sidebar Navigation */}
+      {/* Consistent Top-Right Floating Pill Navigation */}
       <LiquidCurveNav context="home" />
-
-      {/* Minimal Top-Left Brand Mark */}
-      <div className="iws-top-mark">
-        <Link href="/" className="iws-brand">
-          <IWalletLogo variant="mark" size={18} title="iWallet" />
-          <span>iWallet</span>
-        </Link>
-      </div>
 
       <main
         ref={mainRef}
         className="iws-main"
         data-reveal-armed={revealArmed ? 'true' : undefined}
       >
-        {/* FULL-SCREEN BANNER HERO — centered headline + wave stage, bottom-anchored ticker dock */}
-        <section ref={heroRef} className="iws-hero" data-iws-hero="" aria-label="Overview">
-          <div className="iws-hero-stage">
-            <div className="iws-hero-copy">
-              <p className="iws-eyebrow">Nigeria First · Hands-Free · ₦ NGN · Stellar · Sui</p>
-              <h1 className="iws-h1">Your hands are full. Your money shouldn’t stop.</h1>
-              <p className="iws-hero-sub">
-                Driving in traffic, riding a bike, cooking, or in the shower—you can’t tap through
-                bank apps, P2P chats, bridges, or market charts while life is moving.
-              </p>
-            </div>
-
-            <div className="iws-wave-pocket" data-iws-wave-pocket="" aria-hidden="true" />
-          </div>
-
-          <div className="iws-ticker-bar" aria-live="polite">
-            <div className="iws-ticker-live">
-              <div key={activeAsset.id} className="iws-ticker-pair">
-                <span style={{ color: 'var(--iws-subtle)' }}>HAVE</span>
-                <strong style={{ color: 'var(--iws-text)' }}>{activeAsset.have}</strong>
-                <span style={{ color: 'var(--iws-accent)' }}>→</span>
-                <span style={{ color: 'var(--iws-subtle)' }}>NEED</span>
-                <strong style={{ color: 'var(--iws-ngn)' }}>{activeAsset.need}</strong>
+        {/* DEDICATED PORTAL RUNWAY — entire hero section (wave, headline, ticker) converges neatly into the center portal slit */}
+        <div ref={runwayRef} className="iws-hero-portal-runway" data-iws-portal-runway="">
+          <section ref={heroRef} className="iws-hero" data-iws-hero="" aria-label="Overview">
+            <div className="iws-hero-inner">
+              <div className="iws-top-mark">
+                <Link href="/" className="iws-brand">
+                  <IWalletLogo variant="mark" size={18} title="iWallet" />
+                  <span>iWallet</span>
+                </Link>
               </div>
-              <span style={{ color: 'var(--iws-muted)' }}>{activeAsset.friction}</span>
-            </div>
 
-            <div
-              className="iws-ticker-rail"
-              aria-label="Naira and supported blockchains"
-            >
-              {SUPPORTED_ASSETS.map((item, idx) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="iws-rail-btn"
-                  data-ngn={item.chain === 'Nigeria' ? 'true' : 'false'}
-                  data-active={idx === safeIdx ? 'true' : 'false'}
-                  onClick={() => {
-                    setUserPicked(true);
-                    setSelectedIdx(idx);
-                    setPulseSeq((n) => n + 1);
-                  }}
-                >
-                  <TokenLogo token={item.logoId} size={15} />
-                  <span>{item.symbol}</span>
-                </button>
-              ))}
+              <div className="iws-hero-stage">
+                <div ref={heroCopyRef} className="iws-hero-copy">
+                  <p className="iws-eyebrow">
+                    {HERO_EYEBROW_WORDS.map((word, idx) => (
+                      <span key={`eye-${idx}`} className="iws-vac-word" data-iws-vac="">
+                        {word}
+                      </span>
+                    ))}
+                  </p>
+                  <h1 className="iws-h1">
+                    {HERO_H1_WORDS.map((word, idx) => (
+                      <span key={`h1-${idx}`} className="iws-vac-word" data-iws-vac="">
+                        {word}
+                      </span>
+                    ))}
+                  </h1>
+                  <p className="iws-hero-sub">
+                    {HERO_SUB_WORDS.map((word, idx) => (
+                      <span key={`sub-${idx}`} className="iws-vac-word" data-iws-vac="">
+                        {word}
+                      </span>
+                    ))}
+                  </p>
+                </div>
+
+                <div
+                  ref={wavePocketRef}
+                  className="iws-wave-pocket"
+                  data-iws-wave-pocket=""
+                  aria-hidden="true"
+                />
+              </div>
+
+              <div ref={tickerBarRef} className="iws-ticker-bar" aria-live="polite">
+              <div className="iws-ticker-live">
+                <div className="iws-ticker-pair">
+                  <span className="iws-vac-word" data-iws-vac="" style={{ color: 'var(--iws-subtle)' }}>HAVE</span>
+                  <strong className="iws-vac-word" data-iws-vac="" style={{ color: 'var(--iws-text)' }}>{activeAsset.have}</strong>
+                  <span className="iws-vac-word" data-iws-vac="" style={{ color: 'var(--iws-accent)' }}>→</span>
+                  <span className="iws-vac-word" data-iws-vac="" style={{ color: 'var(--iws-subtle)' }}>NEED</span>
+                  <strong className="iws-vac-word" data-iws-vac="" style={{ color: 'var(--iws-ngn)' }}>{activeAsset.need}</strong>
+                </div>
+                <span className="iws-vac-word" data-iws-vac="" style={{ color: 'var(--iws-muted)' }}>{activeAsset.friction}</span>
+              </div>
+
+              <div
+                className="iws-ticker-rail"
+                aria-label="Naira and supported blockchains"
+              >
+                {SUPPORTED_ASSETS.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="iws-rail-btn"
+                    data-iws-vac=""
+                    data-ngn={item.chain === 'Nigeria' ? 'true' : 'false'}
+                    data-active={idx === safeIdx ? 'true' : 'false'}
+                    onClick={() => {
+                      setUserPicked(true);
+                      setSelectedIdx(idx);
+                      setPulseSeq((n) => n + 1);
+                    }}
+                  >
+                    <TokenLogo token={item.logoId} size={15} />
+                    <span>{item.symbol}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </section>
+        </div>
 
-        {/* FOUR EDITORIAL PROBLEM CHAPTERS — full-width visual & 2-col content with sticky top heading bar */}
+        {/* FULL-BLEED EDITORIAL CURTAIN — rises cleanly over the sinking wave hero */}
+        <div className="iws-chapters-curtain">
+          <div className="iws-chapters-inner">
+            {/* FOUR EDITORIAL PROBLEM CHAPTERS — full-width visual & 2-col content with sticky top heading bar */}
         {CHAPTERS.map((chapter, chapterIdx) => {
           const revealKind =
             chapter.id === 'problems'
@@ -1363,9 +1707,11 @@ export default function HomeLandingView() {
             </Link>
           </div>
         </section>
-      </main>
+          </div>
 
-      <SiteFooter activePath="home" />
+          <SiteFooter activePath="home" />
+        </div>
+      </main>
     </div>
   );
 }
