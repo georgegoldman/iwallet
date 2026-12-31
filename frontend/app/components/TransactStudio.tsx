@@ -13,6 +13,11 @@ import { VaultSendAssetsCard } from './VaultSendAssetsCard';
 import NairaOfframpCard, { type QuickVaultSendPayload } from './NairaOfframpCard';
 import HistoryRowsPanel from './HistoryRowsPanel';
 import { collapseTurnEchoes } from '../lib/chatEchoCollapse';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { normalizeSpokenAgentWakeCall as normalizeSpokenAgentWakeCallUtil } from '../lib/wakeWordMatcher';
 import {
   applyFinalInputTranscript,
@@ -22751,11 +22756,10 @@ export default function TransactStudio({
           </p>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
-              type="number"
-              step="0.05"
-              min="0.05"
+              {...DECIMAL_AMOUNT_INPUT_PROPS}
               value={maxBudgetSui}
-              onChange={(e) => setMaxBudgetSui(e.target.value)}
+              onKeyDown={blockNonDecimalKeyDown}
+              onChange={(e) => setMaxBudgetSui(sanitizeDecimalAmountInput(e.target.value))}
               style={{
                 width: 80,
                 background: 'var(--hig-surface-secondary)',
@@ -23117,10 +23121,10 @@ export default function TransactStudio({
 
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
-                  type="number"
-                  step="0.05"
+                  {...DECIMAL_AMOUNT_INPUT_PROPS}
                   value={depositAmount}
-                  onChange={(e) => setDepositAmount(e.target.value)}
+                  onKeyDown={blockNonDecimalKeyDown}
+                  onChange={(e) => setDepositAmount(sanitizeDecimalAmountInput(e.target.value))}
                   placeholder="Amount (SUI)"
                   style={{
                     width: 110,
@@ -23324,11 +23328,10 @@ export default function TransactStudio({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 12, color: 'var(--hig-label-tertiary)' }}>Initial Tunnel Seed (SUI)</span>
             <input
-              type="number"
-              step="0.05"
-              min="0.01"
+              {...DECIMAL_AMOUNT_INPUT_PROPS}
               value={fundingAmountSui}
-              onChange={(e) => setFundingAmountSui(e.target.value)}
+              onKeyDown={blockNonDecimalKeyDown}
+              onChange={(e) => setFundingAmountSui(sanitizeDecimalAmountInput(e.target.value))}
               required
               style={{
                 width: 96,
@@ -23933,11 +23936,10 @@ export default function TransactStudio({
 
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.005"
+                    {...DECIMAL_AMOUNT_INPUT_PROPS}
                     value={tradeAmountSui}
-                    onChange={(e) => setTradeAmountSui(e.target.value)}
+                    onKeyDown={blockNonDecimalKeyDown}
+                    onChange={(e) => setTradeAmountSui(sanitizeDecimalAmountInput(e.target.value))}
                     style={{
                       width: 82,
                       background: 'rgba(5,6,10,0.8)',

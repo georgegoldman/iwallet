@@ -3,6 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import IWalletLogo from './IWalletLogo';
 import type { SupportedTokenLogoId } from './TokenLogo';
 import {
@@ -2570,12 +2575,11 @@ export default function PublicPayView({
                       </span>
                     )}
                     <input
-                      type="number"
-                      step="any"
-                      min="0.00001"
+                      {...DECIMAL_AMOUNT_INPUT_PROPS}
                       required
                       value={amountInput}
-                      onChange={(e) => setAmountInput(e.target.value)}
+                      onKeyDown={blockNonDecimalKeyDown}
+                      onChange={(e) => setAmountInput(sanitizeDecimalAmountInput(e.target.value))}
                       className="iwp-amount-input"
                       placeholder={payMode === 'fiat' ? '25000' : '0.00'}
                       aria-label="Payment amount"

@@ -2,6 +2,11 @@
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
+import {
   buildCoinCalibrationScale,
   calibrationRatioToValue,
   clampBudgetIncrease,
@@ -68,6 +73,7 @@ export default function BudgetCalibrationFader({
     () => clampBudgetIncrease(value, scale.floorSui, scale.maxSui),
     [value, scale.floorSui, scale.maxSui]
   );
+  const [draftText, setDraftText] = useState<string | null>(null);
 
   const fillRatio = useMemo(
     () => valueToCalibrationRatio(safeValue, scale.ticks),
@@ -534,14 +540,17 @@ export default function BudgetCalibrationFader({
           </button>
           <div style={{ position: 'relative', flex: 1 }}>
             <input
-              type="number"
-              min={scale.floorSui}
-              max={maxEditableLimit}
-              step={safeValue >= 100 ? '1' : '0.1'}
+              {...DECIMAL_AMOUNT_INPUT_PROPS}
               disabled={disabled}
-              value={safeValue}
+              value={draftText !== null ? draftText : String(safeValue)}
+              onFocus={() => setDraftText(String(safeValue))}
+              onBlur={() => setDraftText(null)}
+              onKeyDown={blockNonDecimalKeyDown}
               onChange={(e) => {
-                const parsed = Number(e.target.value);
+                const cleaned = sanitizeDecimalAmountInput(e.target.value);
+                setDraftText(cleaned);
+                if (cleaned === '' || cleaned === '.') return;
+                const parsed = Number(cleaned);
                 if (Number.isFinite(parsed)) {
                   onChange(clampBudgetIncrease(parsed, scale.floorSui, maxEditableLimit));
                 }

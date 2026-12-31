@@ -4,6 +4,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AppleOptionPicker from './AppleOptionPicker';
 import { CryptoAssetEmblem } from './CryptoAssetPickerSheet';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { useStudioTheme } from '../providers';
 import {
   buildNearIntentsBridgeProgressLine,
@@ -1129,9 +1134,10 @@ export default function NearIntentsSwapModal({
                     }))}
                   />
                   <input
-                    type="text"
+                    {...DECIMAL_AMOUNT_INPUT_PROPS}
                     value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
+                    onKeyDown={blockNonDecimalKeyDown}
+                    onChange={(e) => setAmount(sanitizeDecimalAmountInput(e.target.value))}
                     placeholder="Amount"
                     style={{
                       width: 116,

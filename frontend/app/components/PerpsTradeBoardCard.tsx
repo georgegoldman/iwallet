@@ -2,6 +2,11 @@
 
 import React, { useCallback, useMemo, useState } from 'react';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { estimateTieredPlatformFee } from '../utils/constants';
 import type { A2UIActionDescriptor } from '../lib/a2ui';
 import { ChainIcon, CryptoAssetEmblem } from './CryptoAssetPickerSheet';
@@ -469,10 +474,10 @@ export default function PerpsTradeBoardCard({
                 >
                   <span style={{ color: 'var(--hig-label-secondary)', fontSize: 12 }}>$</span>
                   <input
-                    type="number"
-                    min={5}
+                    {...DECIMAL_AMOUNT_INPUT_PROPS}
                     value={collateralUsd}
-                    onChange={(e) => setCollateralUsd(e.target.value)}
+                    onKeyDown={blockNonDecimalKeyDown}
+                    onChange={(e) => setCollateralUsd(sanitizeDecimalAmountInput(e.target.value))}
                     style={{
                       width: 60,
                       border: 'none',

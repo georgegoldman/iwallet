@@ -2,6 +2,11 @@
 
 import React, { useEffect, useState } from 'react';
 import AppleOptionPicker from '../AppleOptionPicker';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../../lib/numericInput';
 import NftArtStudioCard from '../NftArtStudioCard';
 import PredictionMarketBoardCard, {
   type PredictionMarketBoardData,
@@ -409,17 +414,19 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
       <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
         {props.label ? <label style={labelStyle}>{String(props.label)}</label> : null}
         <input
-          type="number"
+          {...DECIMAL_AMOUNT_INPUT_PROPS}
           value={strVal}
           disabled={Boolean(ctx.busyAction)}
-          min={typeof props.min === 'number' ? props.min : undefined}
-          max={typeof props.max === 'number' ? props.max : undefined}
-          step={typeof props.step === 'number' ? props.step : 'any'}
+          onKeyDown={blockNonDecimalKeyDown}
           onChange={(e) => {
             if (!bindPath) return;
-            const v = e.target.value;
+            const v = sanitizeDecimalAmountInput(e.target.value);
             if (v === '') {
               ctx.onUpdatePath(bindPath, '');
+              return;
+            }
+            if (v.endsWith('.')) {
+              ctx.onUpdatePath(bindPath, v);
               return;
             }
             const parsed = Number(v);
@@ -3374,12 +3381,10 @@ function AutopilotCockpitWidget({
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', fontWeight: 600 }}>STAKE CAPITAL (USD)</span>
               <input
-                type="number"
-                min={10}
-                max={1000000}
-                step={10}
+                {...DECIMAL_AMOUNT_INPUT_PROPS}
                 value={stakeAmountStr}
-                onChange={(e) => setStakeAmountStr(e.target.value)}
+                onKeyDown={blockNonDecimalKeyDown}
+                onChange={(e) => setStakeAmountStr(sanitizeDecimalAmountInput(e.target.value))}
                 style={{
                   background: 'rgba(0, 0, 0, 0.4)',
                   border: '1px solid var(--hig-separator)',
@@ -3394,12 +3399,10 @@ function AutopilotCockpitWidget({
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 10, color: 'var(--hig-label-tertiary)', fontWeight: 600 }}>DAILY GOAL (USD)</span>
               <input
-                type="number"
-                min={0.5}
-                max={10000}
-                step={0.5}
+                {...DECIMAL_AMOUNT_INPUT_PROPS}
                 value={dailyTargetStr}
-                onChange={(e) => setDailyTargetStr(e.target.value)}
+                onKeyDown={blockNonDecimalKeyDown}
+                onChange={(e) => setDailyTargetStr(sanitizeDecimalAmountInput(e.target.value))}
                 style={{
                   background: 'rgba(0, 0, 0, 0.4)',
                   border: '1px solid var(--hig-separator)',

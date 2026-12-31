@@ -3,6 +3,11 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useStudioTheme } from '../providers';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { estimateTieredPlatformFee } from '../utils/constants';
 import type { A2UIActionDescriptor } from '../lib/a2ui';
 import PredictionOddsChart, { type OddsHistoryPayloadClient } from './PredictionOddsChart';
@@ -731,11 +736,10 @@ export default function PredictionMarketBoardCard({
                             </button>
                           ))}
                           <input
-                            type="number"
-                            min={1}
-                            step="any"
+                            {...DECIMAL_AMOUNT_INPUT_PROPS}
                             value={stakeUsd}
-                            onChange={(e) => setStakeUsd(e.target.value)}
+                            onKeyDown={blockNonDecimalKeyDown}
+                            onChange={(e) => setStakeUsd(sanitizeDecimalAmountInput(e.target.value))}
                             aria-label="Stake USD"
                             style={{
                               width: 64,

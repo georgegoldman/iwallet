@@ -3,6 +3,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { formatFeeRatePct } from '../lib/platformFeeMath';
 import {
   downloadProfessionalReceipt,
@@ -1328,12 +1333,10 @@ export default function NairaOfframpCard({
               </span>
               <input
                 id="iw-offramp-amount-ngn"
-                type="number"
-                inputMode="decimal"
-                min={inputUnit === 'usd' ? '0.35' : '500'}
-                step={inputUnit === 'usd' ? '0.5' : '100'}
+                {...DECIMAL_AMOUNT_INPUT_PROPS}
                 value={amountInputStr}
-                onChange={(e) => setAmountInputStr(e.target.value)}
+                onKeyDown={blockNonDecimalKeyDown}
+                onChange={(e) => setAmountInputStr(sanitizeDecimalAmountInput(e.target.value))}
                 style={{
                   width: '100%',
                   minHeight: isMobile ? 44 : 40,

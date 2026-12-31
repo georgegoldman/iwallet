@@ -3,6 +3,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import AppleOptionPicker from './AppleOptionPicker';
 import { ChainIcon, CryptoAssetEmblem } from './CryptoAssetPickerSheet';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { TokenLogo, type SupportedTokenLogoId } from './TokenLogo';
 import {
   ZERO_DEPLOY_EVM_CHAINS,
@@ -787,11 +792,10 @@ export default function ZeroDeployMultiChainCard({
                     style={inputStyle}
                   />
                   <input
-                    type="number"
-                    step="any"
-                    min="1"
+                    {...DECIMAL_AMOUNT_INPUT_PROPS}
                     value={adaSendAmount}
-                    onChange={(e) => setAdaSendAmount(e.target.value)}
+                    onKeyDown={blockNonDecimalKeyDown}
+                    onChange={(e) => setAdaSendAmount(sanitizeDecimalAmountInput(e.target.value))}
                     placeholder="Amount (ADA, min 1)"
                     style={inputStyle}
                   />
@@ -1174,11 +1178,10 @@ export default function ZeroDeployMultiChainCard({
                   style={inputStyle}
                 />
                 <input
-                  type="number"
-                  step="any"
-                  min="0.000001"
+                  {...DECIMAL_AMOUNT_INPUT_PROPS}
                   value={sendAmount}
-                  onChange={(e) => setSendAmount(e.target.value)}
+                  onKeyDown={blockNonDecimalKeyDown}
+                  onChange={(e) => setSendAmount(sanitizeDecimalAmountInput(e.target.value))}
                   placeholder={`Amount (${sendAsset})`}
                   style={inputStyle}
                 />

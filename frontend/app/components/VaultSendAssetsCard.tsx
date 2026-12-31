@@ -3,6 +3,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import AppleOptionPicker from './AppleOptionPicker';
 import { CryptoAssetEmblem } from './CryptoAssetPickerSheet';
+import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
 import { backendFetch } from '../lib/backendFetch';
 import {
   executeOwnerDirectSend,
@@ -676,13 +681,13 @@ export function VaultSendAssetsCard({
             </div>
           </div>
           <input
-            type="text"
-            inputMode="decimal"
+            {...DECIMAL_AMOUNT_INPUT_PROPS}
             disabled={busy || Boolean(preparedPasskeySend)}
             value={amountInput}
+            onKeyDown={blockNonDecimalKeyDown}
             onChange={(e) => {
               setSendAll(false);
-              setAmountInput(e.target.value);
+              setAmountInput(sanitizeDecimalAmountInput(e.target.value));
             }}
             placeholder={
               selectedBalance ? `Available: ${selectedBalance.formattedBalance}` : '0.00'

@@ -3,6 +3,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import AppleOptionPicker from './AppleOptionPicker';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import {
+  blockNonDecimalKeyDown,
+  blockNonIntegerKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  INTEGER_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+  sanitizeIntegerInput,
+} from '../lib/numericInput';
 import { useStudioTheme } from '../providers';
 import { ShimmerBar, ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
 import SuiLogo from './SuiLogo';
@@ -878,27 +886,27 @@ export default function SuiMultisigTreasuryTab({
               <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(3, 1fr)', gap: 8 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600 }}>Threshold (k)</span>
-                  <input type="number" min={1} value={threshold} onChange={(e) => setThreshold(e.target.value)} style={inputStyle} />
+                  <input {...INTEGER_AMOUNT_INPUT_PROPS} value={threshold} onKeyDown={blockNonIntegerKeyDown} onChange={(e) => setThreshold(sanitizeIntegerInput(e.target.value))} style={inputStyle} />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600 }}>Min Stables (%)</span>
-                  <input type="number" min={0} max={95} value={minStablecoinPct} onChange={(e) => setMinStablecoinPct(e.target.value)} style={inputStyle} />
+                  <input {...INTEGER_AMOUNT_INPUT_PROPS} value={minStablecoinPct} onKeyDown={blockNonIntegerKeyDown} onChange={(e) => setMinStablecoinPct(sanitizeIntegerInput(e.target.value))} style={inputStyle} />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600 }}>Max Asset (%)</span>
-                  <input type="number" min={10} max={100} value={maxSingleTokenPct} onChange={(e) => setMaxSingleTokenPct(e.target.value)} style={inputStyle} />
+                  <input {...INTEGER_AMOUNT_INPUT_PROPS} value={maxSingleTokenPct} onKeyDown={blockNonIntegerKeyDown} onChange={(e) => setMaxSingleTokenPct(sanitizeIntegerInput(e.target.value))} style={inputStyle} />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600 }}>Monthly Burn ($)</span>
-                  <input type="number" min={0} value={monthlyBurnUsd} onChange={(e) => setMonthlyBurnUsd(e.target.value)} style={inputStyle} />
+                  <input {...DECIMAL_AMOUNT_INPUT_PROPS} value={monthlyBurnUsd} onKeyDown={blockNonDecimalKeyDown} onChange={(e) => setMonthlyBurnUsd(sanitizeDecimalAmountInput(e.target.value))} style={inputStyle} />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600 }}>Min Runway (mo)</span>
-                  <input type="number" min={0} value={minRunwayMonths} onChange={(e) => setMinRunwayMonths(e.target.value)} style={inputStyle} />
+                  <input {...INTEGER_AMOUNT_INPUT_PROPS} value={minRunwayMonths} onKeyDown={blockNonIntegerKeyDown} onChange={(e) => setMinRunwayMonths(sanitizeIntegerInput(e.target.value))} style={inputStyle} />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600 }}>Max Impact (bps)</span>
-                  <input type="number" min={10} max={500} value={maxTradeImpactBps} onChange={(e) => setMaxTradeImpactBps(e.target.value)} style={inputStyle} />
+                  <input {...INTEGER_AMOUNT_INPUT_PROPS} value={maxTradeImpactBps} onKeyDown={blockNonIntegerKeyDown} onChange={(e) => setMaxTradeImpactBps(sanitizeIntegerInput(e.target.value))} style={inputStyle} />
                 </label>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

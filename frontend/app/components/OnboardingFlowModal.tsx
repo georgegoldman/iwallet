@@ -6,6 +6,11 @@ import { useStudioTheme } from '../providers';
 import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import {
+  blockNonDecimalKeyDown,
+  DECIMAL_AMOUNT_INPUT_PROPS,
+  sanitizeDecimalAmountInput,
+} from '../lib/numericInput';
+import {
   computeProgressivePlatformFee,
   formatFeeRatePct,
   type ProgressiveFeeSchedule,
@@ -2172,11 +2177,10 @@ export default function OnboardingFlowModal({
                       <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                         <input
                           id="iw-cash-amount"
-                          type="number"
-                          min="1"
-                          step="any"
+                          {...DECIMAL_AMOUNT_INPUT_PROPS}
                           value={cashAmount}
-                          onChange={(e) => setCashAmount(e.target.value)}
+                          onKeyDown={blockNonDecimalKeyDown}
+                          onChange={(e) => setCashAmount(sanitizeDecimalAmountInput(e.target.value))}
                           placeholder={cashAsset === 'xlm' ? '25' : '10'}
                           style={{
                             width: '100%',
@@ -2532,11 +2536,10 @@ export default function OnboardingFlowModal({
                             </label>
                             <input
                               id="iw-ni-amt"
-                              type="number"
-                              step="any"
-                              min="0.0001"
+                              {...DECIMAL_AMOUNT_INPUT_PROPS}
                               value={niAmount}
-                              onChange={(e) => setNiAmount(e.target.value)}
+                              onKeyDown={blockNonDecimalKeyDown}
+                              onChange={(e) => setNiAmount(sanitizeDecimalAmountInput(e.target.value))}
                               style={{
                                 width: '100%',
                                 minHeight: isMobile ? 44 : 38,
