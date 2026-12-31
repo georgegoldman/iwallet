@@ -36,6 +36,7 @@ import {
 } from '../naira/linq-onramp.service.js';
 import {
   NearIntentsService,
+  ceilCleanDepositAmount,
   formatNearIntentsChainRefundHint,
   isAddressValidForNearIntentsChain,
   nearIntentsServiceSingleton,
@@ -1560,20 +1561,58 @@ export class PayInvoiceService {
       }
     }
 
-    const quote = await this.nearIntents.requestQuote({
+    const destChainCode = toNearIntentsChainCode(invoice.settlementChain);
+    const baseQuoteParams = {
       originAsset,
       originChain: opts.originChain,
       destinationAsset: invoice.asset,
-      destinationChain: toNearIntentsChainCode(invoice.settlementChain),
-      amount: invoice.amount,
-      swapType: 'EXACT_OUTPUT',
+      destinationChain: destChainCode,
       slippageBps: 100,
-      dry: false,
       recipient: invoice.recipientAddress,
       refundTo: effectiveRefundTo || undefined,
       stellarOwnerAddress: invoice.recipientStellarAddress || undefined,
       principalKey: `public_pay:${invoice.id}`,
-    });
+    };
+
+    // 1. Dry EXACT_OUTPUT probe discovers exact deposit needed (including bridge & platform charges).
+    // 2. Round UP to at most 3 decimal places (e.g. 0.525414 -> 0.526) and lock a FLEX_INPUT quote
+    //    so payers send a clean 3-decimal amount with zero dust shortfalls or mistyped 6-decimal digits.
+    let quote: Awaited<ReturnType<NearIntentsService['requestQuote']>> | null = null;
+    try {
+      const dryProbe = await this.nearIntents.requestQuote({
+        ...baseQuoteParams,
+        amount: invoice.amount,
+        swapType: 'EXACT_OUTPUT',
+        dry: true,
+      });
+      const probeInNum = Number(dryProbe?.amountInFormatted || 0);
+      if (Number.isFinite(probeInNum) && probeInNum > 0) {
+        const cleanDepositStr = ceilCleanDepositAmount(
+          probeInNum,
+          dryProbe.originToken?.decimals ?? 6
+        );
+        const flexQuote = await this.nearIntents.requestQuote({
+          ...baseQuoteParams,
+          amount: cleanDepositStr,
+          swapType: 'FLEX_INPUT',
+          dry: false,
+        });
+        if (flexQuote?.depositAddress) {
+          quote = flexQuote;
+        }
+      }
+    } catch {
+      // Fall back to direct live EXACT_OUTPUT quote if dry/FLEX_INPUT fails
+    }
+
+    if (!quote) {
+      quote = await this.nearIntents.requestQuote({
+        ...baseQuoteParams,
+        amount: invoice.amount,
+        swapType: 'EXACT_OUTPUT',
+        dry: false,
+      });
+    }
 
     if (!quote.depositAddress) {
       throw new PayValidationError(
@@ -1583,12 +1622,18 @@ export class PayInvoiceService {
       );
     }
 
+    const displayOriginAmount = ceilCleanDepositAmount(
+      quote.amountInFormatted,
+      quote.originToken?.decimals ?? 6
+    );
+
     invoice.crossChainOrder = {
       depositAddress: quote.depositAddress,
       depositMemo: quote.depositMemo ?? null,
       originAsset: quote.originToken.symbol,
       originChain: quote.originToken.blockchain,
-      originAmountFormatted: quote.amountInFormatted,
+      originAmountFormatted:
+        displayOriginAmount !== '0' ? displayOriginAmount : quote.amountInFormatted,
       destinationAsset: quote.destinationToken.symbol,
       destinationChain: quote.destinationToken.blockchain,
       destinationAmountFormatted: quote.amountOutFormatted,

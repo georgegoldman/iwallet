@@ -71,7 +71,7 @@ export class NearIntentsController {
       destinationAsset: string;
       destinationChain?: string;
       amount: string | number;
-      swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+      swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT';
       slippageBps?: number;
       dry?: boolean;
       recipient?: string;
@@ -117,7 +117,7 @@ export class NearIntentsController {
       destinationAsset: string;
       destinationChain?: string;
       amount: string | number;
-      swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+      swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT';
       slippageBps?: number;
       dry?: boolean;
       recipient?: string;

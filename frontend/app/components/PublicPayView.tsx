@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   blockNonDecimalKeyDown,
+  ceilCleanDepositAmount,
   DECIMAL_AMOUNT_INPUT_PROPS,
   sanitizeDecimalAmountInput,
 } from '../lib/numericInput';
@@ -4372,6 +4373,10 @@ export default function PublicPayView({
                       {invoice.crossChainOrder ? (() => {
                         const xc = invoice.crossChainOrder;
                         const xcStatus = String(xc.rawStatus || 'PENDING_DEPOSIT').toUpperCase();
+                        const cleanRequiredAmt =
+                          ceilCleanDepositAmount(xc.originAmountFormatted) !== '0'
+                            ? ceilCleanDepositAmount(xc.originAmountFormatted)
+                            : xc.originAmountFormatted;
                         const reqAmt = Number(xc.originAmountFormatted || 0);
                         const depAmt = Number(xc.depositedAmountFormatted || 0);
                         const remainingAmt =
@@ -4379,7 +4384,7 @@ export default function PublicPayView({
                           Number.isFinite(reqAmt) &&
                           Number.isFinite(depAmt) &&
                           reqAmt > depAmt
-                            ? Number((reqAmt - depAmt).toFixed(6)).toString()
+                            ? ceilCleanDepositAmount(reqAmt - depAmt)
                             : null;
                         const explorerHref =
                           xc.intentsExplorerUrl ||
@@ -4410,7 +4415,7 @@ export default function PublicPayView({
                                 </strong>{' '}
                                 of{' '}
                                 <strong style={{ fontFamily: 'var(--iw-font-mono)' }}>
-                                  {xc.originAmountFormatted} {xc.originAsset}
+                                  {cleanRequiredAmt} {xc.originAsset}
                                 </strong>{' '}
                                 required.
                                 {remainingAmt ? (
@@ -4540,7 +4545,7 @@ export default function PublicPayView({
                                 color: 'var(--iwp-muted)',
                               }}
                             >
-                              Send exact {xc.originAmountFormatted}{' '}
+                              Send {cleanRequiredAmt}{' '}
                               {xc.originAsset} on{' '}
                               {xc.originChain.toUpperCase()}
                             </span>
@@ -4551,15 +4556,15 @@ export default function PublicPayView({
                                 textAlign: 'center',
                               }}
                             >
-                              Tap Copy below to paste the exact decimal amount into your wallet
+                              Rounded up to 3 decimals to cover bridge &amp; platform charges
                             </span>
                           </div>
                           <div className="iwp-kv-list">
                             <div className="iwp-kv">
                               <div>
-                                <div className="iwp-kv-label">Exact Deposit Amount</div>
+                                <div className="iwp-kv-label">Deposit Amount</div>
                                 <div className="iwp-kv-val">
-                                  {xc.originAmountFormatted}{' '}
+                                  {cleanRequiredAmt}{' '}
                                   {xc.originAsset} (
                                   {xc.originChain.toUpperCase()})
                                 </div>
@@ -4568,7 +4573,7 @@ export default function PublicPayView({
                                 type="button"
                                 className="iwp-copy-mini"
                                 onClick={() =>
-                                  copyText('xc-amt', xc.originAmountFormatted)
+                                  copyText('xc-amt', cleanRequiredAmt)
                                 }
                               >
                                 {copiedKey === 'xc-amt' ? 'Copied ✓' : 'Copy'}

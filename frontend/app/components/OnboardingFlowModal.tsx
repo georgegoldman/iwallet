@@ -7,6 +7,7 @@ import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import {
   blockNonDecimalKeyDown,
+  ceilCleanDepositAmount,
   DECIMAL_AMOUNT_INPUT_PROPS,
   sanitizeDecimalAmountInput,
 } from '../lib/numericInput';
@@ -468,8 +469,8 @@ export default function OnboardingFlowModal({
           originChain: chosen.chain,
           destinationAsset: 'USDC',
           destinationChain: niDestVault,
-          amount: amt,
-          swapType: 'EXACT_INPUT',
+          amount: ceilCleanDepositAmount(amt) !== '0' ? ceilCleanDepositAmount(amt) : amt,
+          swapType: 'FLEX_INPUT',
           slippageBps: 100,
           dry: false,
           recipient: targetAddr,
@@ -486,11 +487,15 @@ export default function OnboardingFlowModal({
             `Provide a valid ${chosen.chainLabel} refund address (your sending wallet) so NEAR Intents can generate a deposit address.`
         );
       }
+      const cleanAmountIn =
+        ceilCleanDepositAmount(String(q.amountInFormatted || amt)) !== '0'
+          ? ceilCleanDepositAmount(String(q.amountInFormatted || amt))
+          : String(q.amountInFormatted || amt);
       setNiLiveStatus(null);
       setNiDeposit({
         depositAddress: String(q.depositAddress),
         depositMemo: q.depositMemo || null,
-        amountInFormatted: String(q.amountInFormatted || amt),
+        amountInFormatted: cleanAmountIn,
         originSymbol: chosen.symbol,
         originChain: chosen.chainLabel,
         amountOutFormatted: String(q.amountOutFormatted || ''),
@@ -2446,7 +2451,7 @@ export default function OnboardingFlowModal({
                         Number.isFinite(reqNum) &&
                         Number.isFinite(depNum) &&
                         reqNum > depNum
-                          ? Number((reqNum - depNum).toFixed(6)).toString()
+                          ? ceilCleanDepositAmount(reqNum - depNum)
                           : null;
                       const niExplorerUrl =
                         niLiveStatus?.intentsExplorerUrl ||

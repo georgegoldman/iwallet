@@ -74,3 +74,24 @@ export function blockNonIntegerKeyDown(e: React.KeyboardEvent<HTMLInputElement>)
   if (key >= '0' && key <= '9') return;
   e.preventDefault();
 }
+
+/**
+ * Rounds a cross-chain deposit or remaining shortfall amount UP to at most 3
+ * decimal places (`>= 0.01`, e.g. 0.525414 -> 0.526, 0.472873 -> 0.473) so
+ * payers never mistype 6-decimal dust and fees/charges are always covered.
+ * For tiny high-price fractions (`< 0.01`, e.g. BTC/ETH), keeps 3 significant
+ * digits rounded UP so small payments aren't inflated.
+ */
+export function ceilCleanDepositAmount(rawAmount: number | string, maxDecimals = 6): string {
+  const num = typeof rawAmount === 'number' ? rawAmount : Number(String(rawAmount || '').trim());
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  const decCap = Math.max(0, Math.min(8, Math.trunc(maxDecimals)));
+  let decimals = Math.min(3, decCap);
+  if (num < 0.01) {
+    const exp = Math.floor(Math.log10(num));
+    decimals = Math.min(decCap, Math.max(3, 2 - exp));
+  }
+  const factor = 10 ** decimals;
+  const ceiled = Math.ceil(num * factor - 1e-9) / factor;
+  return ceiled.toFixed(decimals).replace(/\.?0+$/, '');
+}

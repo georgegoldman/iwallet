@@ -220,12 +220,14 @@ export type UnifiedSwapRouteKind =
   | 'near_intents_direct'
   | 'composed_dex_near_intents';
 
+export type NearIntentsSwapType = 'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT';
+
 export interface UnifiedSwapQuoteResult {
   ok: true;
   routeKind: UnifiedSwapRouteKind;
   routeSummary: string;
   dry: boolean;
-  swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+  swapType: NearIntentsSwapType;
   originChain: string;
   originSymbol: string;
   originAsset: string;
@@ -374,7 +376,7 @@ export type StellarAutoBridgePlanResult =
 export interface NearIntentsQuoteResult {
   ok: true;
   dry: boolean;
-  swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+  swapType: NearIntentsSwapType;
   swapId: string | null;
   correlationId: string | null;
   originToken: NearIntentsToken;
@@ -776,6 +778,27 @@ export function baseUnitsToFormatted(rawBase: string | bigint, decimals: number)
   } catch {
     return '0';
   }
+}
+
+/**
+ * Rounds a cross-chain deposit amount UP to at most 3 decimal places for normal
+ * token amounts (`>= 0.01`, e.g. USDC, USDT, SUI, XLM, SOL, BNB, ADA) so payers
+ * never have to enter 6-decimal dust and the slight upward buffer cleanly covers
+ * bridge & platform charges. For tiny high-price fractions (`< 0.01`, e.g. BTC/ETH),
+ * preserves 3 significant digits rounded UP so small payments aren't inflated.
+ */
+export function ceilCleanDepositAmount(rawAmount: number | string, maxDecimals = 6): string {
+  const num = typeof rawAmount === 'number' ? rawAmount : Number(String(rawAmount || '').trim());
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  const decCap = Math.max(0, Math.min(8, Math.trunc(maxDecimals)));
+  let decimals = Math.min(3, decCap);
+  if (num < 0.01) {
+    const exp = Math.floor(Math.log10(num));
+    decimals = Math.min(decCap, Math.max(3, 2 - exp));
+  }
+  const factor = 10 ** decimals;
+  const ceiled = Math.ceil(num * factor - 1e-9) / factor;
+  return ceiled.toFixed(decimals).replace(/\.?0+$/, '');
 }
 
 export function buildChainExplorerTxUrl(chain: string, txHash: string): string {
@@ -1552,7 +1575,7 @@ export class NearIntentsService {
     destinationAsset: string;
     destinationChain?: string;
     amount: string | number;
-    swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+    swapType?: NearIntentsSwapType;
     slippageBps?: number;
     dry?: boolean;
     recipient?: string | null;
@@ -1563,8 +1586,12 @@ export class NearIntentsService {
     stellarOwnerAddress?: string | null;
   }): Promise<NearIntentsQuoteResult> {
     const dry = params.dry !== false;
-    const swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT' =
-      params.swapType === 'EXACT_OUTPUT' ? 'EXACT_OUTPUT' : 'EXACT_INPUT';
+    const swapType: NearIntentsSwapType =
+      params.swapType === 'EXACT_OUTPUT'
+        ? 'EXACT_OUTPUT'
+        : params.swapType === 'FLEX_INPUT'
+          ? 'FLEX_INPUT'
+          : 'EXACT_INPUT';
     const slippageBps = Math.max(
       10,
       Math.min(5000, Math.trunc(Number(params.slippageBps ?? 100) || 100))
@@ -1793,7 +1820,7 @@ export class NearIntentsService {
     const correlationId = parsed.correlationId ? String(parsed.correlationId) : null;
     const signature = parsed.signature ? String(parsed.signature) : null;
     const resolvedAmountIn = String(
-      q.amountIn || (swapType === 'EXACT_INPUT' ? amountBaseUnits : '0')
+      q.amountIn || (swapType !== 'EXACT_OUTPUT' ? amountBaseUnits : '0')
     );
     const resolvedAmountOut = String(
       q.amountOut || (swapType === 'EXACT_OUTPUT' ? amountBaseUnits : '0')
@@ -3897,7 +3924,7 @@ export class NearIntentsService {
     destinationAsset: string;
     destinationChain?: string;
     amount: string | number;
-    swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
+    swapType?: NearIntentsSwapType;
     slippageBps?: number;
     dry?: boolean;
     recipient?: string | null;
@@ -3908,8 +3935,12 @@ export class NearIntentsService {
     stellarOwnerAddress?: string | null;
   }): Promise<UnifiedSwapQuoteResult> {
     const dry = params.dry !== false;
-    const swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT' =
-      params.swapType === 'EXACT_OUTPUT' ? 'EXACT_OUTPUT' : 'EXACT_INPUT';
+    const swapType: NearIntentsSwapType =
+      params.swapType === 'EXACT_OUTPUT'
+        ? 'EXACT_OUTPUT'
+        : params.swapType === 'FLEX_INPUT'
+          ? 'FLEX_INPUT'
+          : 'EXACT_INPUT';
     const slippageBps = Math.max(
       10,
       Math.min(5000, Math.trunc(Number(params.slippageBps ?? 100) || 100))

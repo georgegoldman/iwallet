@@ -384,17 +384,32 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
   it('auto-closes NEAR Intents cross-chain checkout on SUCCESS and auto-expires overdue invoices', async () => {
     let nowMs = 1_750_000_000_000;
     let niStatus = 'PROCESSING';
+    const capturedQuoteCalls: Array<{ dry?: boolean; swapType?: string; amount: string | number }> = [];
 
     const mockNearIntents: any = {
-      requestQuote: async () => ({
-        depositAddress: '0xNearIntentsDeposit1111',
-        depositMemo: null,
-        originToken: { symbol: 'USDC', blockchain: 'base' },
-        destinationToken: { symbol: 'USDC', blockchain: 'sui' },
-        amountInFormatted: '50.15',
-        amountOutFormatted: '50',
-        deadline: new Date(nowMs + 1_800_000).toISOString(),
-      }),
+      requestQuote: async (req: { dry?: boolean; swapType?: string; amount: string | number }) => {
+        capturedQuoteCalls.push({ dry: req.dry, swapType: req.swapType, amount: req.amount });
+        if (req.dry) {
+          return {
+            depositAddress: null,
+            depositMemo: null,
+            originToken: { symbol: 'USDC', blockchain: 'base', decimals: 6 },
+            destinationToken: { symbol: 'USDC', blockchain: 'sui', decimals: 6 },
+            amountInFormatted: '50.154321',
+            amountOutFormatted: '50',
+            deadline: new Date(nowMs + 1_800_000).toISOString(),
+          };
+        }
+        return {
+          depositAddress: '0xNearIntentsDeposit1111',
+          depositMemo: null,
+          originToken: { symbol: 'USDC', blockchain: 'base', decimals: 6 },
+          destinationToken: { symbol: 'USDC', blockchain: 'sui', decimals: 6 },
+          amountInFormatted: String(req.amount),
+          amountOutFormatted: '50.0005',
+          deadline: new Date(nowMs + 1_800_000).toISOString(),
+        };
+      },
       getSwapStatus: async () => ({
         status: niStatus,
         originTxHashes: ['0xBaseTx1'],
@@ -434,10 +449,17 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
 
     // Omitting refundAddress succeeds seamlessly (passes refundTo: undefined so NEAR Intents
     // handles refunds via refundType: 'INTENTS' instead of leaking a Sui address as a Base refundTo)
-    await svc.attachCrossChainCheckout(inv1.id, {
+    const attached = await svc.attachCrossChainCheckout(inv1.id, {
       originAsset: 'USDC',
       originChain: 'base',
     });
+    // Dry probe returned 50.154321 -> rounded UP to 3 decimals (50.155) and locked via FLEX_INPUT
+    assert.equal(capturedQuoteCalls[0]?.dry, true);
+    assert.equal(capturedQuoteCalls[0]?.swapType, 'EXACT_OUTPUT');
+    assert.equal(capturedQuoteCalls[1]?.dry, false);
+    assert.equal(capturedQuoteCalls[1]?.swapType, 'FLEX_INPUT');
+    assert.equal(capturedQuoteCalls[1]?.amount, '50.155');
+    assert.equal(attached.crossChainOrder?.originAmountFormatted, '50.155');
     const mid = await svc.checkAndAutoCloseInvoice(inv1.id);
     assert.equal(mid.invoice.status, 'confirming');
     assert.equal(mid.justClosed, false);
