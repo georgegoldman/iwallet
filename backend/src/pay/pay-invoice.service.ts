@@ -5,6 +5,7 @@ import { getProtocolObjectId, recordVaultTransaction, saveProtocolObjectId } fro
 import { getUserRecordByAddressOrEmail } from '../user_data.js';
 import { isWatcherNotificationExpired } from '../shared/alert-delivery.engine.js';
 import { triggerAutoStageVaultIncoming } from '../vault-worker/auto-stage-bus.js';
+import { notifyIncomingVaultFunds } from '../bills/bills-bus.js';
 import {
   VaultEventsGateway,
   type SystemAlertWsPayload,
@@ -1787,6 +1788,20 @@ export class PayInvoiceService {
       if (invoice.settlementChain === 'sui' && invoice.recipientAddress?.startsWith('0x')) {
         triggerAutoStageVaultIncoming(invoice.recipientAddress, 'pay_invoice_settled', {
           followUpDelayMs: 2_500,
+        });
+      }
+      if (invoice.settlementChain === 'sui' || invoice.settlementChain === 'stellar') {
+        const assetNorm = String(invoice.paidAsset ?? invoice.asset).toUpperCase();
+        const billAsset: 'USDC' | 'USDT' | 'SUI' | 'XLM' =
+          assetNorm === 'USDT' ? 'USDT' : assetNorm === 'SUI' ? 'SUI' : assetNorm === 'XLM' ? 'XLM' : 'USDC';
+        notifyIncomingVaultFunds({
+          identityId: invoice.recipientSuiAddress || invoice.recipientAddress,
+          recipientAddress: invoice.recipientAddress,
+          chain: invoice.settlementChain,
+          asset: billAsset,
+          amount: Number(invoice.paidAmount ?? invoice.amount),
+          txHash: invoice.txHash,
+          sourceLabel: 'Pay Link Receipt',
         });
       }
       void this.notifyRecipientOfPaidInvoice(invoice).catch(() => {});

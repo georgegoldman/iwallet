@@ -573,6 +573,19 @@ export const STUDIO_SLASH_COMMANDS: StudioSlashCommand[] = [
     badge: 'New',
   },
   {
+    command: '/bills',
+    label: 'Bills & Promises',
+    description: 'View drafted monthly bills, debts, to-get reserves & team payroll',
+    template: 'Show my scheduled bills, promises, and to-get drafts',
+    badge: 'New',
+  },
+  {
+    command: '/schedule',
+    label: 'Schedule Payment',
+    description: 'Auto-draft monthly/weekly bills with expiry, allowances, or deposit triggers',
+    template: 'Schedule a monthly bill of 20 USDC to @ due on the 1st, expires in 6 months',
+  },
+  {
     command: '/swap',
     label: 'DeepBook Swap',
     description: 'Swap tokens or place limit orders on DeepBook V3',

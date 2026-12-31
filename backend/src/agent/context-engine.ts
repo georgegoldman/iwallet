@@ -112,7 +112,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   chart_viz:
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area|bar)?\s*chart|smoothed?\s*(?:line\s*)?chart|bar\s*chart|column\s*chart|histogram|waterfall(?:\s*chart)?|polar\s*bar|radial\s*bar|pictorial(?:\s*bar)?|pie\s*chart|donut(?:\s*chart)?|doughnut(?:\s*chart)?|nightingale|rose\s*chart|scatter(?:\s*plot|\s*chart)?|bubble\s*(?:chart|plot)|beeswarm|effect\s*scatter|radar(?:\s*chart)?|spider\s*(?:chart|web)|box\s*plot|boxplot|whisker|heat\s*map|heatmap|calendar\s*(?:heat\s*map|heatmap|chart|activity)|network\s*(?:graph|diagram)|force\s*graph|node\s*graph|topology\s*(?:graph|diagram)|tree\s*(?:diagram|chart)|decision\s*tree|org\s*chart|tree\s*map|treemap|sunburst|parallel\s*coordinates?|sankey(?:\s*diagram)?|flow\s*diagram|cash\s*flow\s*(?:diagram|chart)|chord(?:\s*diagram|\s*chart)?|funnel(?:\s*chart)?|gauge(?:\s*chart)?|speedometer|risk\s*meter|theme\s*river|stream\s*graph|correlation\s*matrix|matrix\s*(?:chart|grid|diagram)|combo\s*chart|dual[- ]?axis|echarts?|data\s*visuali[sz]ation|visuali[sz]ations?|visuali[sz]e|visuali[sz]ing|diagram|plot|graph|charts?\b|allocation\s*(?:chart|breakdown)|portfolio\s*breakdown|break\s*down\s+(?:my\s+)?(?:portfolio|holdings|spending|cash\s*flow|assets)|scorecard|dashboard|compare\s+.+\s+(?:vs\.?|versus|and|against)\s+)\b/i,
   transfer:
-    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send)\b)/i,
+    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send|schedule|scheduled|monthly\s+bill|weekly\s+bill|bills?|paybill|pay\s*bill|allowance|allowances|recurring|auto[- ]?draft|draft\s+funds|promise|promises|debt|debts|owe|owed|to[- ]?get(?:\s+list)?|when\s+money\s+(?:enters|drops|lands|comes\s+in))\b)/i,
   bulk_transfer:
     /\b(?:bulk\s*(?:pay|payment|payments|transfer|transfers|send|payout|payouts)|batch\s*(?:pay|payment|payments|transfer|transfers|send|payout|payouts)|mass\s*(?:pay|payment|transfer|payout)|payroll|payout\s*list|payment\s*list|pay\s+(?:these|all|everyone|them|my\s+team|a\s+list|multiple|several)|list\s+of\s+(?:accounts?|recipients?|people|wallets?|addresses?)|split\s+(?:\d+(?:\.\d+)?\s*[a-z$]*\s*)?(?:equally\s+)?(?:between|among|across)|divide\s+(?:\d+(?:\.\d+)?\s*[a-z$]*\s*)?(?:equally\s+)?(?:between|among|across))\b/i,
   history:
@@ -246,6 +246,9 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'coingecko_mcp_execute',
   'render_data_visualization',
   'send_asset',
+  'create_scheduled_obligation',
+  'list_scheduled_obligations',
+  'manage_scheduled_obligation',
   'manage_bulk_payout_list',
   'execute_bulk_transfer',
   'execute_atomic_ptb',
@@ -316,6 +319,12 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Absorb pending incoming coins into the IIdentityV2 staged_balances bag.',
   send_asset:
     'Send SUI, USDC, or custom tokens from IIdentityV2 to @user, .iwallet.sui, external .sui, 0x address, or contact within spending limits.',
+  create_scheduled_obligation:
+    'Schedule a monthly/weekly bill (with optional expiry date), allowance, or multi-recipient team payroll, OR save an incoming-funds debt/promise/to-get list item that auto-drafts funds & alerts the user when money enters.',
+  list_scheduled_obligations:
+    'List all scheduled bills, allowances, team payroll, student debts/promises, to-get reserves, expiry dates, and total drafted funds.',
+  manage_scheduled_obligation:
+    'Pause, resume, draft now, settle/mark paid, update expiry date, or delete a scheduled bill, allowance, payroll, debt, or to-get item.',
   manage_bulk_payout_list:
     'Manage conversational multi-recipient payout list (add, set, update, remove, split, view, clear) with validation.',
   execute_bulk_transfer:
@@ -1409,7 +1418,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
           '- Autopilot: For capital-growth, daily-target, or yield-staking asks, NEVER lecture; call get_autopilot_status (or start_autopilot_session if told to start) so AutopilotCockpit renders live APY and honest math.',
         ]
       : []),
-    '- Save facts/aliases via remember_user_fact (with semanticContext).',
+    '- Save facts/aliases via remember_user_fact (with semanticContext). For recurring bills (with expiry), weekly allowances, team payroll, student debts/promises, or "to-get" lists that auto-draft when money enters, ALWAYS call create_scheduled_obligation / list_scheduled_obligations / manage_scheduled_obligation.',
     ...(input.domains.has('sui_guard')
       ? [
           '- Sui Guard & MultiSig Treasury: Use mounted sui_* guard/watcher/treasury tools for Sui token due diligence, pre-execution price-sanity guard (enforce BLOCK verdicts), why-moved, Sui pool scout, Sui watchlist, and Sui MultiSig treasury. Cite exact metrics and credit CoinGecko API & Sui RPC.',

@@ -3,6 +3,7 @@ import { AccountModule } from './account/account.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { AutopilotModule } from './autopilot/autopilot.module.js';
+import { BillsModule } from './bills/bills.module.js';
 import { CardanoModule } from './cardano/cardano.module.js';
 import { ChatDagModule } from './chat-dag/chat-dag.module.js';
 import { EvmModule } from './evm/evm.module.js';
@@ -38,6 +39,7 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     NftModule,
     AgentModule,
     AutopilotModule,
+    BillsModule,
     CardanoModule,
     EvmModule,
     OrchestratorModule,

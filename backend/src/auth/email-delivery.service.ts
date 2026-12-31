@@ -377,3 +377,72 @@ export async function dispatchNewAccountWelcomeEmail(params: {
 export function _resetWelcomeEmailDedupeForTest(): void {
   welcomeEmailInFlightOrSent.clear();
 }
+
+export async function sendObligationReminderEmail(params: {
+  to: string;
+  headline: string;
+  summary: string;
+  items: Array<{ title: string; amountLabel: string; detail?: string }>;
+  ctaLabel?: string;
+  fetchFn?: typeof fetch;
+}): Promise<AccountWelcomeEmailResult> {
+  const cleanEmail = String(params.to || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { deliveryMode: 'skipped_unconfigured' };
+  }
+  const appUrl = getPublicAppUrl();
+  const safeHeadline = escapeHtml(params.headline);
+  const safeSummary = escapeHtml(params.summary);
+  const rowsHtml = params.items
+    .slice(0, 8)
+    .map(
+      (it) => `
+      <tr>
+        <td style="padding:10px 0;border-bottom:1px solid #f0f0f2;">
+          <div style="font-size:14px;font-weight:600;color:#1d1d1f;">${escapeHtml(it.title)}</div>
+          ${it.detail ? `<div style="font-size:12px;color:#6e6e73;margin-top:2px;">${escapeHtml(it.detail)}</div>` : ''}
+        </td>
+        <td style="padding:10px 0;border-bottom:1px solid #f0f0f2;text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13.5px;font-weight:700;color:#1d1d1f;white-space:nowrap;">
+          ${escapeHtml(it.amountLabel)}
+        </td>
+      </tr>`
+    )
+    .join('');
+
+  const textLines = [
+    params.headline,
+    '',
+    params.summary,
+    '',
+    ...params.items.map(
+      (it) => `- ${it.title}: ${it.amountLabel}${it.detail ? ` (${it.detail})` : ''}`
+    ),
+    '',
+    `Open iWallet to settle or adjust drafts: ${appUrl}/chat`,
+  ];
+
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:480px;margin:0 auto;padding:32px 20px;background:#f5f5f7;color:#1d1d1f;">
+      <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:18px;padding:26px 24px;">
+        <div style="font-size:11.5px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#d42b00;margin-bottom:8px;">iWallet · Bills &amp; Promises</div>
+        <h1 style="margin:0 0 8px;font-size:19px;font-weight:700;letter-spacing:-0.02em;color:#1d1d1f;">${safeHeadline}</h1>
+        <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#4b5563;">${safeSummary}</p>
+        ${rowsHtml ? `<table style="width:100%;border-collapse:collapse;margin-bottom:20px;">${rowsHtml}</table>` : ''}
+        <a href="${escapeHtml(appUrl)}/chat" style="display:inline-block;background:#18181b;color:#ffffff;text-decoration:none;font-size:13.5px;font-weight:600;padding:11px 18px;border-radius:9999px;">
+          ${escapeHtml(params.ctaLabel || 'Open iWallet to Pay Now')} →
+        </a>
+      </div>
+    </div>
+  `.trim();
+
+  const deliveryMode = await deliverTransactionalEmail({
+    to: cleanEmail,
+    subject: `iWallet: ${params.headline}`,
+    text: textLines.join('\n'),
+    html,
+    fetchFn: params.fetchFn,
+    allowSkipUnconfiguredInProd: true,
+    devLogLine: `[BillsEmail] Reminder email for ${cleanEmail}: ${params.headline} — ${params.summary}`,
+  });
+  return { deliveryMode };
+}

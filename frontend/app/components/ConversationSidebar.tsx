@@ -88,6 +88,8 @@ export interface ConversationSidebarProps {
   onDelete: (conversationId: string) => void;
   onOpenPortfolio?: () => void;
   onOpenDeposit?: () => void;
+  onOpenBills?: () => void;
+  billsDueBadgeCount?: number;
   onOpenLiveWireWatchers?: () => void;
   onOpenBets?: () => void;
   onOpenPerps?: () => void;
@@ -299,6 +301,8 @@ export default function ConversationSidebar({
   onDelete,
   onOpenPortfolio,
   onOpenDeposit,
+  onOpenBills,
+  billsDueBadgeCount = 0,
   onOpenLiveWireWatchers,
   onOpenBets,
   onOpenPerps,
@@ -2884,6 +2888,65 @@ export default function ConversationSidebar({
                 <span>Transaction History</span>
               </span>
             </button>
+
+            {/* Bills & Promises (Scheduled Bills, Debts, To-Get Lists & Payroll) */}
+            {onOpenBills && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setHamburgerOpen(false);
+                  onOpenBills();
+                  if (isMobile) onClose();
+                }}
+                onMouseEnter={() => {
+                  setHoveredNavId('__m_bills__');
+                  closeMoreFlyoutNow();
+                }}
+                onMouseLeave={() => setHoveredNavId((p) => (p === '__m_bills__' ? null : p))}
+                style={menuItemStyle('__m_bills__')}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ color: theme.textMuted }}
+                  >
+                    <rect x="3" y="4" width="18" height="17" rx="3" />
+                    <path d="M16 2v4M8 2v4M3 10h18" />
+                    <path d="M9 15l2 2 4-4" />
+                  </svg>
+                  <span>Bills &amp; Promises</span>
+                </span>
+                {billsDueBadgeCount > 0 && (
+                  <span
+                    aria-label={`${billsDueBadgeCount} drafted bills ready`}
+                    style={{
+                      minWidth: 20,
+                      height: 20,
+                      padding: '0 6px',
+                      borderRadius: 999,
+                      background: theme.accent,
+                      color: '#ffffff',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {billsDueBadgeCount > 9 ? '9+' : billsDueBadgeCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {/* Watchers & Wire */}
             {onOpenLiveWireWatchers && (

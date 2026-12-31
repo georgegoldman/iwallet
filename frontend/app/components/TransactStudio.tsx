@@ -50,6 +50,9 @@ import PortfolioOverviewModal, {
   useLiveTokenUsdPrices,
   type PortfolioAssetRowClient,
 } from './PortfolioOverviewModal';
+import BillsSchedulesModal, {
+  type ObligationDraftSummaryClient,
+} from './BillsSchedulesModal';
 import KycSettingsPanel from './KycSettingsPanel';
 import NearIntentsSwapModal from './NearIntentsSwapModal';
 import {
@@ -3377,6 +3380,8 @@ export default function TransactStudio({
   const onboardingDbHydratedRef = useRef<boolean>(false);
   const [onboardingFlowOpen, setOnboardingFlowOpen] = useState<boolean>(false);
   const [portfolioModalOpen, setPortfolioModalOpen] = useState<boolean>(false);
+  const [billsModalOpen, setBillsModalOpen] = useState<boolean>(false);
+  const [billsSummary, setBillsSummary] = useState<ObligationDraftSummaryClient | null>(null);
   const [onboardingInitialStep, setOnboardingInitialStep] = useState<OnboardingStep>('terms');
   const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(true);
   const [marketUpdateEmailsOptIn, setMarketUpdateEmailsOptIn] = useState<boolean>(true);
@@ -9606,6 +9611,37 @@ export default function TransactStudio({
     };
   }, [authChecked, authSession, reauthRequired]);
 
+  const refreshBillsSummary = useCallback(async () => {
+    if (!authSession || reauthRequired) return;
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/bills`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.summary) {
+        setBillsSummary(data.summary as ObligationDraftSummaryClient);
+      }
+    } catch {
+      // Non-fatal: modal refreshes directly when opened.
+    }
+  }, [authSession, reauthRequired]);
+
+  useEffect(() => {
+    if (!authChecked || !authSession || reauthRequired) return;
+    void refreshBillsSummary();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('openBills') === '1') {
+        setBillsModalOpen(true);
+        params.delete('openBills');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+  }, [authChecked, authSession, reauthRequired, refreshBillsSummary]);
+
   useVaultEventsSocket({
     enabled: Boolean(authChecked && authSession && !reauthRequired),
     identityId: verifiedIdentityId,
@@ -9628,6 +9664,9 @@ export default function TransactStudio({
           now
         ).slice(0, 40)
       );
+      if (alert.id.startsWith('bill-')) {
+        void refreshBillsSummary();
+      }
       if (
         alert.kind === 'system_notice' &&
         (alert.id.startsWith('pay-received-') ||
@@ -16349,6 +16388,8 @@ export default function TransactStudio({
             setOnboardingInitialStep('deposit');
             setOnboardingFlowOpen(true);
           }}
+          onOpenBills={() => setBillsModalOpen(true)}
+          billsDueBadgeCount={billsSummary?.draftedCount || 0}
           onOpenLiveWireWatchers={() => {
             if (isSettingsView) navigateView('chat');
             setLiveWireWatcherFocus({ kind: 'watchers_hub' });
@@ -24406,6 +24447,21 @@ export default function TransactStudio({
             );
           }}
           onClose={() => setPortfolioModalOpen(false)}
+        />
+      )}
+
+      {/* Scheduled Bills, Promises, To-Get Lists & Payroll Modal (Apple HIG) */}
+      {authSession && (
+        <BillsSchedulesModal
+          open={billsModalOpen}
+          onClose={() => setBillsModalOpen(false)}
+          totalPortfolioUsd={portfolioSummary.totalUsd}
+          onSummaryChange={(nextSummary) => setBillsSummary(nextSummary)}
+          onExecuteInChat={(prompt) => {
+            setSidebarPanelMode('chats');
+            navigateView('chat');
+            void sendVoiceOrChatPrompt(prompt);
+          }}
         />
       )}
 

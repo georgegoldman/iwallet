@@ -107,6 +107,9 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'near_intents_quote_swap',
       'near_intents_prepare_swap',
       'near_intents_swap_status',
+      'create_scheduled_obligation',
+      'list_scheduled_obligations',
+      'manage_scheduled_obligation',
     ],
     compoundCapabilities: ['swap', 'atomic_ptb'],
   },
@@ -942,13 +945,25 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     ],
     chart_viz: pick('market', ['render_data_visualization', 'render_onchain_line_chart']),
     transfer: [
-      ...pick('wallet', ['send_asset', 'prepare_passkey_direct_send', 'resolve_transfer_recipient']),
+      ...pick('wallet', [
+        'send_asset',
+        'prepare_passkey_direct_send',
+        'resolve_transfer_recipient',
+        'create_scheduled_obligation',
+        'list_scheduled_obligations',
+        'manage_scheduled_obligation',
+      ]),
       ...pick('identity', ['find_platform_names', 'resolve_suins_name']),
       ...pick('policy', ['add_allowlisted_address']),
     ],
     bulk_transfer: [
       ...canonical('payroll'),
       ...pick('payroll', ['resolve_transfer_recipient', 'get_agent_wallet_assets', 'resolve_token_metadata']),
+      ...pick('wallet', [
+        'create_scheduled_obligation',
+        'list_scheduled_obligations',
+        'manage_scheduled_obligation',
+      ]),
       ...pick('identity', ['find_platform_names']),
     ],
     history: pick('wallet', ['get_iwallet_onchain_history']),
@@ -968,6 +983,11 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     nft: [...canonical('nft')],
     memory_persona: [
       ...canonical('memory'),
+      ...pick('wallet', [
+        'create_scheduled_obligation',
+        'list_scheduled_obligations',
+        'manage_scheduled_obligation',
+      ]),
       ...pick('identity', ['set_agent_call_name', 'check_agent_call_name_available']),
     ],
     sui_guard: [
