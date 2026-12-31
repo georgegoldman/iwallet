@@ -155,6 +155,13 @@ interface InvoiceCrossChainOrder {
   destinationAmountFormatted: string;
   deadline: string | null;
   rawStatus: string;
+  depositedAmountFormatted?: string | null;
+  minAmountInFormatted?: string | null;
+  refundedAmountFormatted?: string | null;
+  refundReason?: string | null;
+  intentsExplorerUrl?: string | null;
+  phaseLabel?: string | null;
+  originTxHash?: string | null;
 }
 
 interface PaymentInvoiceRecord {
@@ -4362,11 +4369,165 @@ export default function PublicPayView({
                   {/* TAB 1 (Crypto - Cross-Chain via NEAR Intents) */}
                   {activeTab === 'crypto' && cryptoInvoiceMode === 'cross_chain' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                      {invoice.crossChainOrder ? (
+                      {invoice.crossChainOrder ? (() => {
+                        const xc = invoice.crossChainOrder;
+                        const xcStatus = String(xc.rawStatus || 'PENDING_DEPOSIT').toUpperCase();
+                        const reqAmt = Number(xc.originAmountFormatted || 0);
+                        const depAmt = Number(xc.depositedAmountFormatted || 0);
+                        const remainingAmt =
+                          xcStatus === 'INCOMPLETE_DEPOSIT' &&
+                          Number.isFinite(reqAmt) &&
+                          Number.isFinite(depAmt) &&
+                          reqAmt > depAmt
+                            ? Number((reqAmt - depAmt).toFixed(6)).toString()
+                            : null;
+                        const explorerHref =
+                          xc.intentsExplorerUrl ||
+                          `https://explorer.near-intents.org/transactions/${encodeURIComponent(xc.depositAddress)}`;
+                        return (
                         <>
+                          {/* Live NEAR Intents Bridge Status Banner (surfaces INCOMPLETE_DEPOSIT, PROCESSING, REFUNDED, FAILED immediately!) */}
+                          {xcStatus === 'INCOMPLETE_DEPOSIT' ? (
+                            <div
+                              role="alert"
+                              style={{
+                                padding: '12px 14px',
+                                borderRadius: 14,
+                                background: 'rgba(245, 158, 11, 0.12)',
+                                border: '1px solid rgba(245, 158, 11, 0.38)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 8,
+                              }}
+                            >
+                              <div style={{ fontSize: 13, fontWeight: 680, color: 'var(--iwp-warn)' }}>
+                                Incomplete deposit detected
+                              </div>
+                              <div style={{ fontSize: 12.5, color: 'var(--iwp-text)', lineHeight: 1.5 }}>
+                                Received{' '}
+                                <strong style={{ fontFamily: 'var(--iw-font-mono)' }}>
+                                  {xc.depositedAmountFormatted || '0'} {xc.originAsset}
+                                </strong>{' '}
+                                of{' '}
+                                <strong style={{ fontFamily: 'var(--iw-font-mono)' }}>
+                                  {xc.originAmountFormatted} {xc.originAsset}
+                                </strong>{' '}
+                                required.
+                                {remainingAmt ? (
+                                  <>
+                                    {' '}
+                                    Send{' '}
+                                    <strong style={{ fontFamily: 'var(--iw-font-mono)' }}>
+                                      {remainingAmt} {xc.originAsset}
+                                    </strong>{' '}
+                                    more to the same address before expiry to complete settlement.
+                                  </>
+                                ) : null}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                {remainingAmt && (
+                                  <button
+                                    type="button"
+                                    className="iwp-copy-mini"
+                                    onClick={() => copyText('xc-rem', remainingAmt)}
+                                  >
+                                    {copiedKey === 'xc-rem'
+                                      ? 'Copied remaining ✓'
+                                      : `Copy remaining (${remainingAmt})`}
+                                  </button>
+                                )}
+                                <a
+                                  href={explorerHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    color: 'var(--iwp-warn)',
+                                    textDecoration: 'underline',
+                                  }}
+                                >
+                                  View on NEAR Intents Explorer ↗
+                                </a>
+                              </div>
+                            </div>
+                          ) : xcStatus === 'KNOWN_DEPOSIT_TX' || xcStatus === 'PROCESSING' ? (
+                            <div
+                              style={{
+                                padding: '11px 14px',
+                                borderRadius: 14,
+                                background: 'var(--iwp-ngn-soft)',
+                                border: '1px solid var(--iwp-ngn-border)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                flexWrap: 'wrap',
+                                gap: 8,
+                              }}
+                            >
+                              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--iwp-ngn)' }}>
+                                {xc.phaseLabel ||
+                                  `Deposit detected on ${xc.originChain.toUpperCase()} · Bridging to ${xc.destinationChain.toUpperCase()}…`}
+                              </div>
+                              <a
+                                href={explorerHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                  color: 'var(--iwp-ngn)',
+                                  textDecoration: 'underline',
+                                }}
+                              >
+                                Track ↗
+                              </a>
+                            </div>
+                          ) : xcStatus === 'REFUNDED' || xcStatus === 'FAILED' ? (
+                            <div
+                              role="alert"
+                              style={{
+                                padding: '12px 14px',
+                                borderRadius: 14,
+                                background: 'rgba(239, 68, 68, 0.10)',
+                                border: '1px solid rgba(239, 68, 68, 0.34)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                              }}
+                            >
+                              <div style={{ fontSize: 13, fontWeight: 680, color: '#ef4444' }}>
+                                Bridge {xcStatus === 'REFUNDED' ? 'refunded' : 'failed'}
+                              </div>
+                              <div style={{ fontSize: 12.5, color: 'var(--iwp-text)', lineHeight: 1.45 }}>
+                                {xc.refundReason ||
+                                  (xc.refundedAmountFormatted
+                                    ? `Refunded ${xc.refundedAmountFormatted} ${xc.originAsset}.`
+                                    : 'The deposit could not be settled — start a fresh quote to try again.')}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                                <a
+                                  href={explorerHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{ fontSize: 12, fontWeight: 600, color: '#ef4444', textDecoration: 'underline' }}
+                                >
+                                  View on NEAR Intents Explorer ↗
+                                </a>
+                                <button
+                                  type="button"
+                                  className="iwp-copy-mini"
+                                  onClick={handleBackToEdit}
+                                >
+                                  Start new quote
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+
                           <div className="iwp-qr-box">
                             <img
-                              src={`https://api.qrserver.com/v1/create-qr-code/?size=164x164&margin=6&data=${encodeURIComponent(invoice.crossChainOrder.depositAddress)}`}
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=164x164&margin=6&data=${encodeURIComponent(xc.depositAddress)}`}
                               alt="Cross-chain deposit QR"
                               width={164}
                               height={164}
@@ -4379,26 +4540,35 @@ export default function PublicPayView({
                                 color: 'var(--iwp-muted)',
                               }}
                             >
-                              Send {invoice.crossChainOrder.originAmountFormatted}{' '}
-                              {invoice.crossChainOrder.originAsset} on{' '}
-                              {invoice.crossChainOrder.originChain.toUpperCase()}
+                              Send exact {xc.originAmountFormatted}{' '}
+                              {xc.originAsset} on{' '}
+                              {xc.originChain.toUpperCase()}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--iwp-subtle)',
+                                textAlign: 'center',
+                              }}
+                            >
+                              Tap Copy below to paste the exact decimal amount into your wallet
                             </span>
                           </div>
                           <div className="iwp-kv-list">
                             <div className="iwp-kv">
                               <div>
-                                <div className="iwp-kv-label">Deposit Amount</div>
+                                <div className="iwp-kv-label">Exact Deposit Amount</div>
                                 <div className="iwp-kv-val">
-                                  {invoice.crossChainOrder.originAmountFormatted}{' '}
-                                  {invoice.crossChainOrder.originAsset} (
-                                  {invoice.crossChainOrder.originChain.toUpperCase()})
+                                  {xc.originAmountFormatted}{' '}
+                                  {xc.originAsset} (
+                                  {xc.originChain.toUpperCase()})
                                 </div>
                               </div>
                               <button
                                 type="button"
                                 className="iwp-copy-mini"
                                 onClick={() =>
-                                  copyText('xc-amt', invoice.crossChainOrder!.originAmountFormatted)
+                                  copyText('xc-amt', xc.originAmountFormatted)
                                 }
                               >
                                 {copiedKey === 'xc-amt' ? 'Copied ✓' : 'Copy'}
@@ -4408,20 +4578,20 @@ export default function PublicPayView({
                               <div>
                                 <div className="iwp-kv-label">1Click Deposit Address</div>
                                 <div className="iwp-kv-val">
-                                  {shortAddr(invoice.crossChainOrder.depositAddress)}
+                                  {shortAddr(xc.depositAddress)}
                                 </div>
                               </div>
                               <button
                                 type="button"
                                 className="iwp-copy-mini"
                                 onClick={() =>
-                                  copyText('xc-addr', invoice.crossChainOrder!.depositAddress)
+                                  copyText('xc-addr', xc.depositAddress)
                                 }
                               >
                                 {copiedKey === 'xc-addr' ? 'Copied ✓' : 'Copy'}
                               </button>
                             </div>
-                            {invoice.crossChainOrder.depositMemo && (
+                            {xc.depositMemo && (
                               <div
                                 className="iwp-kv"
                                 style={{ borderColor: 'var(--iwp-accent)' }}
@@ -4429,14 +4599,14 @@ export default function PublicPayView({
                                 <div>
                                   <div className="iwp-kv-label">Required Deposit Memo</div>
                                   <div className="iwp-kv-val">
-                                    {invoice.crossChainOrder.depositMemo}
+                                    {xc.depositMemo}
                                   </div>
                                 </div>
                                 <button
                                   type="button"
                                   className="iwp-copy-mini"
                                   onClick={() =>
-                                    copyText('xc-memo', invoice.crossChainOrder!.depositMemo!)
+                                    copyText('xc-memo', xc.depositMemo!)
                                   }
                                 >
                                   {copiedKey === 'xc-memo' ? 'Copied ✓' : 'Copy'}
@@ -4444,8 +4614,23 @@ export default function PublicPayView({
                               </div>
                             )}
                           </div>
+                          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                            <a
+                              href={explorerHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                fontSize: 11.5,
+                                color: 'var(--iwp-muted)',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              NEAR Intents Explorer ↗
+                            </a>
+                          </div>
                         </>
-                      ) : (
+                        );
+                      })() : (
                         <>
                           <p style={{ margin: 0, fontSize: 13.5, color: 'var(--iwp-muted)', lineHeight: 1.6 }}>
                             Pay from any of {supportedChainCount}+ supported chains (SOL, ETH, BTC, BNB, TON, Base, Arbitrum &amp; more)—NEAR Intents converts and delivers exact{' '}

@@ -163,6 +163,13 @@ export interface InvoiceCrossChainOrder {
   destinationAmountFormatted: string;
   deadline: string | null;
   rawStatus: string;
+  depositedAmountFormatted?: string | null;
+  minAmountInFormatted?: string | null;
+  refundedAmountFormatted?: string | null;
+  refundReason?: string | null;
+  intentsExplorerUrl?: string | null;
+  phaseLabel?: string | null;
+  originTxHash?: string | null;
 }
 
 export interface PaymentInvoiceRecord {
@@ -749,24 +756,72 @@ export class PayInvoiceService {
     network: SuiNetworkId
   ): Promise<bigint | null> {
     const rpcUrl = getSuiRpcUrl(network);
-    if (!rpcUrl) return null;
     const coinType = getSuiCoinTypeForAsset(asset, network);
+    const targetCoinKey = normalizeSuiCoinTypeKey(coinType);
+
+    if (rpcUrl) {
+      try {
+        const res = await this.fetchImpl(rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'suix_getBalance',
+            params: [ownerAddress, coinType],
+          }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            result?: { totalBalance?: string };
+            error?: { code?: number; message?: string };
+          };
+          const raw = json?.result?.totalBalance;
+          if (typeof raw === 'string' && /^\d+$/.test(raw)) {
+            return BigInt(raw);
+          }
+        }
+      } catch {
+        // Fall through to Sui GraphQL endpoint
+      }
+    }
+
+    // Fallback: Official Sui GraphQL endpoint (public fullnodes deprecated JSON-RPC)
+    const gqlUrl =
+      network === 'mainnet'
+        ? 'https://graphql.mainnet.sui.io/graphql'
+        : network === 'testnet'
+          ? 'https://graphql.testnet.sui.io/graphql'
+          : 'https://graphql.devnet.sui.io/graphql';
     try {
-      const res = await this.fetchImpl(rpcUrl, {
+      const res = await this.fetchImpl(gqlUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'suix_getBalance',
-          params: [ownerAddress, coinType],
+          query: `query ($owner: SuiAddress!) { address(address: $owner) { balances { nodes { coinType { repr } totalBalance } } } }`,
+          variables: { owner: ownerAddress },
         }),
         signal: AbortSignal.timeout(8_000),
       });
       if (!res.ok) return null;
-      const json = (await res.json()) as { result?: { totalBalance?: string } };
-      const raw = json?.result?.totalBalance;
-      return typeof raw === 'string' && /^\d+$/.test(raw) ? BigInt(raw) : null;
+      const json = (await res.json()) as {
+        data?: {
+          address?: {
+            balances?: {
+              nodes?: Array<{ coinType?: { repr?: string }; totalBalance?: string }>;
+            };
+          };
+        };
+      };
+      const nodes = json?.data?.address?.balances?.nodes ?? [];
+      for (const node of nodes) {
+        if (normalizeSuiCoinTypeKey(node?.coinType?.repr || '') === targetCoinKey) {
+          const raw = String(node?.totalBalance || '0');
+          return /^\d+$/.test(raw) ? BigInt(raw) : 0n;
+        }
+      }
+      return 0n;
     } catch {
       return null;
     }
@@ -1539,6 +1594,7 @@ export class PayInvoiceService {
       destinationAmountFormatted: quote.amountOutFormatted,
       deadline: quote.deadline ?? null,
       rawStatus: 'PENDING_DEPOSIT',
+      intentsExplorerUrl: `https://explorer.near-intents.org/transactions/${encodeURIComponent(quote.depositAddress)}`,
     };
     invoice.selectedRail = 'cross_chain';
     invoice.status = 'awaiting_payment';
@@ -1936,6 +1992,22 @@ export class PayInvoiceService {
           depositMemo: invoice.crossChainOrder.depositMemo,
         });
         invoice.crossChainOrder.rawStatus = niStatus.status;
+        invoice.crossChainOrder.depositedAmountFormatted =
+          niStatus.depositedAmountFormatted ?? invoice.crossChainOrder.depositedAmountFormatted ?? null;
+        invoice.crossChainOrder.minAmountInFormatted =
+          niStatus.minAmountInFormatted ?? invoice.crossChainOrder.minAmountInFormatted ?? null;
+        invoice.crossChainOrder.refundedAmountFormatted =
+          niStatus.refundedAmountFormatted ?? invoice.crossChainOrder.refundedAmountFormatted ?? null;
+        invoice.crossChainOrder.refundReason =
+          niStatus.refundReason ?? invoice.crossChainOrder.refundReason ?? null;
+        invoice.crossChainOrder.intentsExplorerUrl =
+          niStatus.intentsExplorerUrl ||
+          invoice.crossChainOrder.intentsExplorerUrl ||
+          `https://explorer.near-intents.org/transactions/${encodeURIComponent(invoice.crossChainOrder.depositAddress)}`;
+        invoice.crossChainOrder.phaseLabel = niStatus.phaseLabel ?? null;
+        if (niStatus.originTxHashes?.[0]) {
+          invoice.crossChainOrder.originTxHash = niStatus.originTxHashes[0];
+        }
         if (niStatus.status === 'SUCCESS') {
           const txHash =
             niStatus.destinationTxHashes?.[0] || niStatus.originTxHashes?.[0] || null;

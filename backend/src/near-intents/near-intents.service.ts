@@ -425,6 +425,10 @@ export interface NearIntentsStatusResult {
   destinationSymbol: string | null;
   amountInFormatted: string | null;
   amountOutFormatted: string | null;
+  depositedAmountFormatted?: string | null;
+  minAmountInFormatted?: string | null;
+  refundedAmountFormatted?: string | null;
+  refundReason?: string | null;
   originTxHashes: string[];
   destinationTxHashes: string[];
   nearTxHashes?: string[];
@@ -2336,10 +2340,29 @@ export class NearIntentsService {
       ? details.intentHashes.map((h: any) => String(h || '').trim()).filter(Boolean)
       : [];
 
-    const originChain = existing?.origin_chain || null;
+    const inferChainFromAssetId = (assetId?: unknown): string | null => {
+      const s = String(assetId || '').trim().toLowerCase();
+      if (!s) return null;
+      if (s.includes('1100_') || s.includes('stellar')) return 'stellar';
+      if (s.startsWith('nep141:sui') || s.includes(':sui-')) return 'sui';
+      if (s.startsWith('nep141:eth') || s.includes(':eth-')) return 'eth';
+      if (s.startsWith('nep141:sol') || s.includes(':sol-')) return 'sol';
+      if (s.startsWith('nep141:base') || s.includes(':base-')) return 'base';
+      if (s.startsWith('nep141:arb') || s.includes(':arb-')) return 'arb';
+      if (s.startsWith('nep141:pol') || s.includes(':pol-')) return 'pol';
+      if (s.startsWith('nep141:bsc') || s.includes(':bsc-')) return 'bsc';
+      if (s.startsWith('nep141:btc') || s.includes(':btc-')) return 'btc';
+      if (s.startsWith('nep141:ton') || s.includes(':ton-')) return 'ton';
+      if (s.startsWith('nep141:avax') || s.includes(':avax-')) return 'avax';
+      if (s.startsWith('nep141:tron') || s.includes(':tron-')) return 'tron';
+      if (s.startsWith('nep141:op') || s.includes(':op-')) return 'op';
+      if (s.startsWith('nep141:near') || s.includes('wrap.near')) return 'near';
+      return null;
+    };
+
+    const originChain = existing?.origin_chain || inferChainFromAssetId(quoteReq?.originAsset);
     const inferredDestChain =
-      existing?.destination_chain ||
-      (String(quoteReq?.destinationAsset || '').includes('1100_') ? 'stellar' : null);
+      existing?.destination_chain || inferChainFromAssetId(quoteReq?.destinationAsset);
     const destinationChain = inferredDestChain;
     const originSymbol = existing?.origin_symbol || null;
     const destinationSymbol =
@@ -2353,10 +2376,34 @@ export class NearIntentsService {
             )
           ? 'USDC'
           : null);
+    const amountInFormatted =
+      details.amountInFormatted ||
+      existing?.amount_in_formatted ||
+      (quoteObj?.amountInFormatted ? String(quoteObj.amountInFormatted) : null);
     const amountOutFormatted =
       details.amountOutFormatted ||
       existing?.amount_out_formatted ||
       (quoteObj?.amountOutFormatted ? String(quoteObj.amountOutFormatted) : null);
+    const depositedAmountFormatted =
+      details.depositedAmountFormatted && String(details.depositedAmountFormatted).trim() !== ''
+        ? String(details.depositedAmountFormatted).trim()
+        : null;
+    const refundedAmountFormatted =
+      details.refundedAmountFormatted &&
+      String(details.refundedAmountFormatted).trim() !== '' &&
+      Number(details.refundedAmountFormatted) > 0
+        ? String(details.refundedAmountFormatted).trim()
+        : null;
+    const refundReason = details.refundReason ? String(details.refundReason).trim() : null;
+    let minAmountInFormatted: string | null = null;
+    if (quoteObj?.minAmountIn && quoteObj?.amountIn && quoteObj?.amountInFormatted) {
+      const qIn = Number(quoteObj.amountIn);
+      const qMin = Number(quoteObj.minAmountIn);
+      const qFmt = Number(quoteObj.amountInFormatted);
+      if (Number.isFinite(qIn) && qIn > 0 && Number.isFinite(qMin) && qMin > 0 && Number.isFinite(qFmt) && qFmt > 0) {
+        minAmountInFormatted = Number(((qMin / qIn) * qFmt).toFixed(6)).toString();
+      }
+    }
 
     let updatedAt = String(data?.updatedAt || new Date().toISOString());
     let settledViaDestinationChain = false;
@@ -2449,9 +2496,12 @@ export class NearIntentsService {
       destinationChain,
       originSymbol,
       destinationSymbol,
-      amountInFormatted:
-        details.amountInFormatted || existing?.amount_in_formatted || null,
+      amountInFormatted,
       amountOutFormatted,
+      ...(depositedAmountFormatted ? { depositedAmountFormatted } : {}),
+      ...(minAmountInFormatted ? { minAmountInFormatted } : {}),
+      ...(refundedAmountFormatted ? { refundedAmountFormatted } : {}),
+      ...(refundReason ? { refundReason } : {}),
       originTxHashes,
       destinationTxHashes,
       nearTxHashes,

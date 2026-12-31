@@ -190,6 +190,16 @@ export default function OnboardingFlowModal({
     destChain: string;
     deadline?: string | null;
   } | null>(null);
+  const [niLiveStatus, setNiLiveStatus] = useState<{
+    status: string;
+    phaseLabel?: string | null;
+    depositedAmountFormatted?: string | null;
+    refundedAmountFormatted?: string | null;
+    refundReason?: string | null;
+    intentsExplorerUrl?: string | null;
+    checkedAtMs: number;
+  } | null>(null);
+  const [niCheckingStatus, setNiCheckingStatus] = useState<boolean>(false);
 
   // Live ₦ Naira Bank Deposit (Linq B2B + One-Time NIN KYC) state
   const [cashAsset, setCashAsset] = useState<'sui' | 'stellar' | 'xlm'>('sui');
@@ -476,6 +486,7 @@ export default function OnboardingFlowModal({
             `Provide a valid ${chosen.chainLabel} refund address (your sending wallet) so NEAR Intents can generate a deposit address.`
         );
       }
+      setNiLiveStatus(null);
       setNiDeposit({
         depositAddress: String(q.depositAddress),
         depositMemo: q.depositMemo || null,
@@ -493,6 +504,54 @@ export default function OnboardingFlowModal({
       setNiBusy(false);
     }
   };
+
+  // Live poll NEAR Intents 1Click deposit status so INCOMPLETE_DEPOSIT / PROCESSING / SUCCESS show immediately
+  const pollNiDepositStatus = async (dep: { depositAddress: string; depositMemo?: string | null }) => {
+    setNiCheckingStatus(true);
+    try {
+      const qs = new URLSearchParams({ depositAddress: dep.depositAddress });
+      if (dep.depositMemo) qs.set('depositMemo', dep.depositMemo);
+      const res = await backendFetch(
+        `${getBackendBaseUrl()}/api/near-intents/status?${qs.toString()}`,
+        { cache: 'no-store' }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.status) {
+        const nextStatus = String(json.status).toUpperCase();
+        setNiLiveStatus({
+          status: nextStatus,
+          phaseLabel: json.phaseLabel || null,
+          depositedAmountFormatted:
+            json.depositedAmountFormatted || json.rawStatus?.swapDetails?.depositedAmountFormatted || null,
+          refundedAmountFormatted:
+            json.refundedAmountFormatted || json.rawStatus?.swapDetails?.refundedAmountFormatted || null,
+          refundReason: json.refundReason || json.rawStatus?.swapDetails?.refundReason || null,
+          intentsExplorerUrl:
+            json.intentsExplorerUrl ||
+            `https://explorer.near-intents.org/transactions/${encodeURIComponent(dep.depositAddress)}`,
+          checkedAtMs: Date.now(),
+        });
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setNiCheckingStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !niDeposit?.depositAddress) return;
+    if (niLiveStatus?.status === 'SUCCESS' || niLiveStatus?.status === 'REFUNDED' || niLiveStatus?.status === 'FAILED') {
+      return;
+    }
+    const dep = { depositAddress: niDeposit.depositAddress, depositMemo: niDeposit.depositMemo };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void pollNiDepositStatus(dep);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, niDeposit?.depositAddress, niDeposit?.depositMemo, niLiveStatus?.status]);
 
   const cashTargetWalletAddress =
     cashAsset === 'sui'
@@ -2378,12 +2437,26 @@ export default function OnboardingFlowModal({
                       gap: 10,
                     }}
                   >
-                    {niDeposit ? (
+                    {niDeposit ? (() => {
+                      const liveSt = String(niLiveStatus?.status || 'PENDING_DEPOSIT').toUpperCase();
+                      const reqNum = Number(niDeposit.amountInFormatted || 0);
+                      const depNum = Number(niLiveStatus?.depositedAmountFormatted || 0);
+                      const remStr =
+                        liveSt === 'INCOMPLETE_DEPOSIT' &&
+                        Number.isFinite(reqNum) &&
+                        Number.isFinite(depNum) &&
+                        reqNum > depNum
+                          ? Number((reqNum - depNum).toFixed(6)).toString()
+                          : null;
+                      const niExplorerUrl =
+                        niLiveStatus?.intentsExplorerUrl ||
+                        `https://explorer.near-intents.org/transactions/${encodeURIComponent(niDeposit.depositAddress)}`;
+                      return (
                       <>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                           <div>
                             <div style={{ fontSize: 13.5, fontWeight: 650, color: 'var(--hig-label)' }}>
-                              Send {niDeposit.amountInFormatted} {niDeposit.originSymbol} ({niDeposit.originChain})
+                              Send exact {niDeposit.amountInFormatted} {niDeposit.originSymbol} ({niDeposit.originChain})
                             </div>
                             <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', marginTop: 1 }}>
                               Lands as ≈ {niDeposit.amountOutFormatted} {niDeposit.destSymbol} in your {niDeposit.destChain}
@@ -2391,7 +2464,10 @@ export default function OnboardingFlowModal({
                           </div>
                           <button
                             type="button"
-                            onClick={() => setNiDeposit(null)}
+                            onClick={() => {
+                              setNiDeposit(null);
+                              setNiLiveStatus(null);
+                            }}
                             style={{
                               minHeight: 30,
                               padding: '0 10px',
@@ -2407,6 +2483,93 @@ export default function OnboardingFlowModal({
                             New
                           </button>
                         </div>
+
+                        {liveSt === 'INCOMPLETE_DEPOSIT' ? (
+                          <div
+                            role="alert"
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: 12,
+                              background: 'rgba(245, 158, 11, 0.12)',
+                              border: '1px solid rgba(245, 158, 11, 0.36)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 6,
+                            }}
+                          >
+                            <div style={{ fontSize: 12.5, fontWeight: 680, color: '#d97706' }}>
+                              Incomplete deposit — received {niLiveStatus?.depositedAmountFormatted || '0'} of {niDeposit.amountInFormatted} {niDeposit.originSymbol}
+                            </div>
+                            {remStr && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: 12, color: 'var(--hig-label-secondary)' }}>
+                                  Send <strong style={{ color: 'var(--hig-label)' }}>{remStr} {niDeposit.originSymbol}</strong> more to complete.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyCashValue('ni-rem', remStr)}
+                                  style={{
+                                    minHeight: 26,
+                                    padding: '0 9px',
+                                    borderRadius: 999,
+                                    border: '1px solid var(--hig-separator)',
+                                    background: 'var(--hig-surface)',
+                                    color: 'var(--hig-label)',
+                                    fontSize: 11.5,
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {cashCopiedKey === 'ni-rem' ? 'Copied' : 'Copy remaining'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : liveSt === 'SUCCESS' ? (
+                          <div
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: 12,
+                              background: 'rgba(16, 185, 129, 0.12)',
+                              border: '1px solid rgba(16, 185, 129, 0.34)',
+                              fontSize: 12.5,
+                              fontWeight: 640,
+                              color: 'var(--hig-green)',
+                            }}
+                          >
+                            ✓ Bridge settled! {niDeposit.destSymbol} delivered to your {niDeposit.destChain}.
+                          </div>
+                        ) : liveSt === 'KNOWN_DEPOSIT_TX' || liveSt === 'PROCESSING' ? (
+                          <div
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: 12,
+                              background: 'rgba(16, 185, 129, 0.10)',
+                              border: '1px solid rgba(16, 185, 129, 0.28)',
+                              fontSize: 12.5,
+                              fontWeight: 600,
+                              color: 'var(--hig-green)',
+                            }}
+                          >
+                            {niLiveStatus?.phaseLabel || `Deposit detected — bridging to your ${niDeposit.destChain}…`}
+                          </div>
+                        ) : liveSt === 'REFUNDED' || liveSt === 'FAILED' ? (
+                          <div
+                            role="alert"
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: 12,
+                              background: 'rgba(239, 68, 68, 0.10)',
+                              border: '1px solid rgba(239, 68, 68, 0.32)',
+                              fontSize: 12.5,
+                              color: '#ef4444',
+                            }}
+                          >
+                            Bridge {liveSt === 'REFUNDED' ? 'refunded' : 'failed'}
+                            {niLiveStatus?.refundReason ? ` · ${niLiveStatus.refundReason}` : '.'}
+                          </div>
+                        ) : null}
+
                         <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0' }}>
                           <div style={{ padding: 8, borderRadius: 12, background: '#ffffff' }}>
                             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -2421,6 +2584,47 @@ export default function OnboardingFlowModal({
                             />
                           </div>
                         </div>
+
+                        <div
+                          style={{
+                            padding: '9px 11px',
+                            borderRadius: 10,
+                            background: 'var(--hig-surface)',
+                            border: '1px solid var(--hig-separator)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--hig-label-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                              Exact Amount
+                            </div>
+                            <code style={{ fontSize: 13, fontWeight: 650, fontFamily: 'var(--iw-font-mono)', color: 'var(--hig-label)' }}>
+                              {niDeposit.amountInFormatted} {niDeposit.originSymbol}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCashValue('ni-amt', niDeposit.amountInFormatted)}
+                            style={{
+                              minHeight: 30,
+                              padding: '0 11px',
+                              borderRadius: 999,
+                              border: '1px solid var(--hig-separator)',
+                              background: 'var(--hig-fill-secondary)',
+                              color: 'var(--hig-label)',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {cashCopiedKey === 'ni-amt' ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+
                         <div
                           style={{
                             padding: '9px 11px',
@@ -2469,8 +2673,37 @@ export default function OnboardingFlowModal({
                             Memo: <code style={{ color: 'var(--hig-label)' }}>{niDeposit.depositMemo}</code>
                           </div>
                         )}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingTop: 2 }}>
+                          <button
+                            type="button"
+                            disabled={niCheckingStatus}
+                            onClick={() => void pollNiDepositStatus(niDeposit)}
+                            style={{
+                              minHeight: 28,
+                              padding: '0 10px',
+                              borderRadius: 999,
+                              border: '1px solid var(--hig-separator)',
+                              background: 'var(--hig-surface)',
+                              color: 'var(--hig-label)',
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {niCheckingStatus ? 'Checking…' : 'Check Bridge Status'}
+                          </button>
+                          <a
+                            href={niExplorerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', textDecoration: 'none', fontWeight: 550 }}
+                          >
+                            NEAR Intents Explorer ↗
+                          </a>
+                        </div>
                       </>
-                    ) : (
+                      );
+                    })() : (
                       <>
                         <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
                           Receive from any of {supportedChainCount}+ supported chains (Solana, Ethereum, Base, Arbitrum, BNB, BTC, TON &amp; more) — settles directly into your Sui or Stellar Vault with zero wallet extensions.
