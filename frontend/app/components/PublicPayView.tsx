@@ -320,16 +320,26 @@ function formatChainName(chain: PaySettlementChain): string {
   }
 }
 
-function toNearIntentsChainCodeClient(chain: PaySettlementChain): string {
-  switch (chain) {
+function toNearIntentsChainCodeClient(chain: string): string {
+  switch (String(chain || '').trim().toLowerCase()) {
+    case 'ethereum':
+      return 'eth';
+    case 'solana':
+      return 'sol';
     case 'polygon':
       return 'pol';
     case 'bnb':
       return 'bsc';
     case 'arbitrum':
       return 'arb';
+    case 'optimism':
+      return 'op';
+    case 'avalanche':
+      return 'avax';
+    case 'bitcoin':
+      return 'btc';
     default:
-      return chain;
+      return String(chain || '').trim().toLowerCase();
   }
 }
 
@@ -339,6 +349,8 @@ export interface PublicPayViewProps {
   prefillAmount?: string;
   prefillAsset?: string;
   prefillChain?: string;
+  prefillMode?: 'fiat' | 'crypto';
+  prefillOrigin?: string;
   prefillMemo?: string;
   prefillTitle?: string;
 }
@@ -389,6 +401,8 @@ export default function PublicPayView({
   prefillAmount,
   prefillAsset,
   prefillChain,
+  prefillMode,
+  prefillOrigin,
   prefillMemo,
   prefillTitle,
 }: PublicPayViewProps) {
@@ -408,10 +422,10 @@ export default function PublicPayView({
   // Create-invoice form state (2 clean tabs: Fiat | Crypto)
   const [rates, setRates] = useState<PublicPayRates>(DEFAULT_PAY_RATES);
   const [payMode, setPayMode] = useState<'fiat' | 'crypto'>(() =>
-    prefillAsset || prefillChain ? 'crypto' : 'fiat'
+    prefillMode || (prefillOrigin || prefillAsset || prefillChain ? 'crypto' : 'fiat')
   );
   const [amountInput, setAmountInput] = useState(() =>
-    prefillAmount || (prefillAsset || prefillChain ? '25' : '25000')
+    prefillAmount || (prefillMode === 'fiat' ? '25000' : prefillOrigin || prefillAsset || prefillChain ? '25' : '25000')
   );
   const [selectedSettlementKey, setSelectedSettlementKey] = useState<string>('');
   const [titleInput, setTitleInput] = useState(prefillTitle || '');
@@ -443,6 +457,8 @@ export default function PublicPayView({
   const [vaultPickerOpen, setVaultPickerOpen] = useState(false);
 
   const [crossOriginId, setCrossOriginId] = useState(() => {
+    const preOrig = String(prefillOrigin || '').trim();
+    if (preOrig) return preOrig;
     const preAsset = String(prefillAsset || '').trim().toUpperCase();
     const preChain = String(prefillChain || '').trim().toLowerCase();
     const matched = FALLBACK_CRYPTO_OPTIONS.find(
@@ -631,14 +647,15 @@ export default function PublicPayView({
       settlementOptions.find((o) => preAsset && o.asset === preAsset) ||
       settlementOptions[0]!;
     setSelectedSettlementKey(match.key);
-    if (!prefillAsset && !prefillChain) {
+    if (!prefillOrigin && !prefillAsset && !prefillChain) {
       setCrossOriginId(match.key);
     }
-  }, [settlementOptions, selectedSettlementKey, prefillAsset, prefillChain]);
+  }, [settlementOptions, selectedSettlementKey, prefillOrigin, prefillAsset, prefillChain]);
 
   // Load invoice if `initialInvoiceId` is in route
   useEffect(() => {
     if (!initialInvoiceId) {
+      setInvoice(null);
       setLoadingInvoice(false);
       return;
     }
@@ -902,7 +919,7 @@ export default function PublicPayView({
       }
 
       setLastCheckedAt(Date.now());
-      router.replace(
+      router.push(
         `/pay/@${profile.username}/${created.id}${needsKycQuery ? '?kyc=1' : ''}`
       );
     } catch (err) {
@@ -911,6 +928,60 @@ export default function PublicPayView({
       setCreating(false);
     }
   };
+
+  const handleBackToEdit = useCallback(() => {
+    if (!profile) {
+      setInvoice(null);
+      return;
+    }
+    const qs = new URLSearchParams();
+    if (invoice) {
+      const wasFiat =
+        activeTab === 'fiat' ||
+        invoice.selectedRail === 'naira' ||
+        invoice.payerCurrency === 'NGN';
+      qs.set('mode', wasFiat ? 'fiat' : 'crypto');
+      const prevAmt =
+        wasFiat && invoice.payerAmount && invoice.payerAmount > 0
+          ? String(invoice.payerAmount)
+          : invoice.payerAmount && invoice.payerAmount > 0
+            ? String(invoice.payerAmount)
+            : String(invoice.amount);
+      if (prevAmt) qs.set('amount', prevAmt);
+      if (invoice.asset) qs.set('asset', invoice.asset);
+      if (invoice.settlementChain) qs.set('chain', invoice.settlementChain);
+      if (!wasFiat) {
+        if (invoice.crossChainOrder?.originChain && invoice.crossChainOrder?.originAsset) {
+          const targetChain = toNearIntentsChainCodeClient(invoice.crossChainOrder.originChain);
+          const targetSym = invoice.crossChainOrder.originAsset.toUpperCase();
+          const matchedOrig = cryptoCatalog.find(
+            (o) =>
+              toNearIntentsChainCodeClient(o.chain) === targetChain &&
+              o.symbol.toUpperCase() === targetSym
+          );
+          qs.set('origin', matchedOrig?.id || `${targetChain}:${targetSym}`);
+        } else if (invoice.settlementChain && invoice.asset) {
+          qs.set(
+            'origin',
+            `${toNearIntentsChainCodeClient(invoice.settlementChain)}:${invoice.asset.toUpperCase()}`
+          );
+        }
+      }
+      if (invoice.memo) qs.set('memo', invoice.memo);
+      if (invoice.title) qs.set('title', invoice.title);
+
+      setPayMode(wasFiat ? 'fiat' : 'crypto');
+      setAmountInput(prevAmt);
+    }
+    setInvoice(null);
+    setInvoiceError(null);
+    setNairaError(null);
+    setCrossError(null);
+    setRailSwitchError(null);
+    setNairaKycRequired(false);
+    const query = qs.toString();
+    router.push(`/pay/@${profile.username}${query ? `?${query}` : ''}`);
+  }, [profile, invoice, activeTab, cryptoCatalog, router]);
 
   const handleSwitchDirectRail = async (
     nextChain: PaySettlementChain,
@@ -3397,20 +3468,58 @@ export default function PublicPayView({
             ) : (
               /* STATE B: Active Auto-Closing Invoice Checkout (height-responsive single-screen fit) */
               <section className="iwp-card iwp-invoice-card">
+                {/* Apple HIG Top Navigation Bar: Always-visible Back / Edit Amount & Token */}
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    flexWrap: 'wrap',
                     gap: 8,
+                    paddingBottom: 8,
+                    borderBottom: '1px solid var(--iwp-border)',
                   }}
                 >
+                  <button
+                    type="button"
+                    onClick={handleBackToEdit}
+                    aria-label="Go back to change amount or token"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      minHeight: 32,
+                      padding: '4px 10px 4px 6px',
+                      marginLeft: -6,
+                      borderRadius: 9999,
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--iwp-text)',
+                      fontSize: 13.5,
+                      fontWeight: 620,
+                      letterSpacing: '-0.01em',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M15 18l-6-6 6-6" />
+                    </svg>
+                    <span>Back</span>
+                  </button>
                   <div
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 7,
+                      gap: 6,
                       fontFamily: 'var(--iw-font-mono)',
                       fontSize: 11,
                       color: invoice.status === 'confirming' ? 'var(--iwp-warn)' : 'var(--iwp-ngn)',
@@ -3420,25 +3529,16 @@ export default function PublicPayView({
                     <span className="iwp-pulse-dot" />
                     <span>
                       {invoice.status === 'confirming'
-                        ? 'Payment detected · Confirming…'
-                        : 'Live · Auto-closes on payment'}
+                        ? 'Confirming…'
+                        : formatCountdown(invoice.expiresAt, nowMs)}
                     </span>
                   </div>
-                  <span
-                    style={{
-                      fontFamily: 'var(--iw-font-mono)',
-                      fontSize: 11,
-                      color: 'var(--iwp-muted)',
-                    }}
-                  >
-                    Invoice {formatCountdown(invoice.expiresAt, nowMs)}
-                  </span>
                 </div>
 
                 <div
                   style={{
                     display: 'flex',
-                    alignItems: 'baseline',
+                    alignItems: 'center',
                     justifyContent: 'space-between',
                     flexWrap: 'wrap',
                     gap: 8,
@@ -3467,23 +3567,37 @@ export default function PublicPayView({
                         </span>
                       ) : null}
                     </div>
+                    <div
+                      style={{
+                        fontFamily: 'var(--iw-font-mono)',
+                        fontSize: 11,
+                        color: 'var(--iwp-muted)',
+                        marginTop: 3,
+                      }}
+                    >
+                      {invoice.code} · {invoice.settlementChain.toUpperCase()} ({invoice.settlementNetwork})
+                    </div>
                     {invoice.memo && (
                       <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 2 }}>
                         Memo: {invoice.memo}
                       </div>
                     )}
                   </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div
-                      style={{
-                        fontFamily: 'var(--iw-font-mono)',
-                        fontSize: 11,
-                        color: 'var(--iwp-muted)',
-                      }}
-                    >
-                      {invoice.code} · {invoice.settlementChain.toUpperCase()} ({invoice.settlementNetwork})
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    className="iwp-preset-btn"
+                    onClick={handleBackToEdit}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '6px 11px',
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span>Change amount / token</span>
+                  </button>
                 </div>
 
                 {/* Apple HIG Sliding Pill Segmented Control (2 clean tabs: Fiat | Crypto) */}
@@ -4473,13 +4587,22 @@ export default function PublicPayView({
                           gap: 8,
                         }}
                       >
-                        <button
-                          type="button"
-                          className="iwp-preset-btn"
-                          onClick={() => setCryptoInvoiceMode('direct')}
-                        >
-                          Pay directly on {formatChainName(invoice.settlementChain)} instead
-                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="iwp-preset-btn"
+                            onClick={handleBackToEdit}
+                          >
+                            ← Change amount / token
+                          </button>
+                          <button
+                            type="button"
+                            className="iwp-preset-btn"
+                            onClick={() => setCryptoInvoiceMode('direct')}
+                          >
+                            Pay directly on {formatChainName(invoice.settlementChain)} instead
+                          </button>
+                        </div>
                         <Link
                           href={`/login?next=${encodeURIComponent(`/?pay=${invoice.recipientUsername}&amount=${invoice.amount}&asset=${invoice.asset}`)}`}
                           style={{ fontSize: 12, color: 'var(--iwp-accent)', fontWeight: 560, textDecoration: 'none' }}
