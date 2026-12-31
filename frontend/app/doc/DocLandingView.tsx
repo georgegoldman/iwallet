@@ -16,7 +16,7 @@ const MATRIX_COLUMNS: MatrixColumn[] = [
       { label: 'Hands-Free Voice Mode', href: '#voice-chat' },
       { label: 'Smart Chat & Live Cards', href: '#voice-chat' },
       { label: 'Simple @username Handles', href: '#identity' },
-      { label: 'Synced Across Devices', href: '#voice-chat' },
+      { label: 'AI Memory & MemWal Sync', href: '#memwal-memory' },
     ],
   },
   {
@@ -44,6 +44,7 @@ const MATRIX_COLUMNS: MatrixColumn[] = [
       { label: '5-Step Getting Started', href: '#quickstart' },
       { label: 'Spending Limits & Face ID', href: '#guardrails' },
       { label: 'Easy Backup & Recovery', href: '#iwallet-key-json' },
+      { label: 'System Architecture', href: '#architecture' },
       { label: 'Frequently Asked', href: '#faq' },
     ],
   },
@@ -778,6 +779,82 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           line-height: 1.58;
           margin: 0;
         }
+        .doc-arch-flow {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .doc-arch-tier {
+          border: 1px solid var(--hig-separator);
+          background: var(--hig-surface);
+          border-radius: var(--hig-radius-md, 14px);
+          padding: 16px 18px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .doc-arch-tier-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+        }
+        .doc-arch-tier-label {
+          font-size: 11px;
+          font-weight: 650;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          color: var(--hig-tint);
+        }
+        .doc-arch-tier-tag {
+          font-family: var(--iw-font-mono);
+          font-size: 11px;
+          color: var(--hig-label-tertiary);
+        }
+        .doc-arch-nodes {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+        }
+        .doc-arch-node {
+          border: 1px solid var(--hig-separator);
+          background: var(--hig-surface-secondary);
+          border-radius: 10px;
+          padding: 12px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .doc-arch-node-title {
+          font-size: 13.5px;
+          font-weight: 600;
+          color: var(--hig-label);
+        }
+        .doc-arch-node-desc {
+          font-size: 12.5px;
+          line-height: 1.5;
+          color: var(--hig-label-secondary);
+        }
+        .doc-arch-arrow {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          font-family: var(--iw-font-mono);
+          font-size: 11px;
+          color: var(--hig-label-tertiary);
+          padding: 2px 0;
+        }
+        .doc-arch-link {
+          color: var(--hig-tint);
+          text-decoration: none;
+          border-bottom: 1px solid transparent;
+          transition: border-color 0.15s ease;
+        }
+        .doc-arch-link:hover {
+          border-bottom-color: var(--hig-tint);
+        }
         .doc-faq-list {
           display: flex;
           flex-direction: column;
@@ -1051,6 +1128,9 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           .doc-comparison {
             grid-template-columns: 1fr;
           }
+          .doc-arch-nodes {
+            grid-template-columns: 1fr;
+          }
           .doc-prompt-row {
             grid-template-columns: 1fr;
             gap: 6px;
@@ -1255,6 +1335,22 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           background: #f3f4f6;
           border-color: #e5e7eb;
           color: #111827;
+        }
+        html[data-theme="light"] .doc-arch-tier {
+          background: #ffffff;
+          border-color: #e5e7eb;
+        }
+        html[data-theme="light"] .doc-arch-node {
+          background: #f9fafb;
+          border-color: #e5e7eb;
+        }
+        html[data-theme="light"] .doc-arch-node-title {
+          color: #111827;
+        }
+        html[data-theme="light"] .doc-arch-node-desc,
+        html[data-theme="light"] .doc-arch-tier-tag,
+        html[data-theme="light"] .doc-arch-arrow {
+          color: #4b5563;
         }
         html[data-theme="light"] .iw-bridge-dissolve {
           background: linear-gradient(180deg, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0) 16%, rgba(255,255,255,0) 80%, rgba(255,255,255,0.92) 96%, #ffffff 100%) !important;
@@ -1769,10 +1865,313 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             </div>
           </section>
 
-          {/* Section 10: FAQ */}
+          {/* Section 10: System Architecture & Dual-Tier AI Memory (MemWal) */}
+          <section id="architecture" className="doc-section">
+            <div className="doc-section-rail">
+              <span className="doc-section-kicker">10 · System Architecture</span>
+              <h2 className="doc-section-title">
+                End-to-end architecture &amp; MemWal AI memory
+              </h2>
+            </div>
+            <div className="doc-section-body">
+              <p>
+                iWallet combines client-side <strong>BN254 Groth16 zero-knowledge proofs</strong>,{' '}
+                <strong>WebAuthn hardware Passkeys</strong>, a{' '}
+                <strong>5-domain federated MCP agent bus</strong>, a{' '}
+                <strong>dual-tier AI memory plane (Cloudflare D1/Vectorize + MemWal on Walrus)</strong>
+                , and zero-gas relayers across <strong>Sui Mainnet</strong>,{' '}
+                <strong>Stellar Mainnet V2</strong>, <strong>NEAR Intents 1Click</strong>, vaultless{' '}
+                <strong>EVM &amp; Cardano</strong> rails, and <strong>Linq NGN</strong> fiat rails.
+              </p>
+
+              {/* Stacked Architecture Diagram */}
+              <div className="doc-arch-flow" aria-label="iWallet layered system architecture">
+                <div className="doc-arch-tier">
+                  <div className="doc-arch-tier-head">
+                    <span className="doc-arch-tier-label">Layer 1 · Client &amp; Local Key Custody</span>
+                    <span className="doc-arch-tier-tag">frontend/ · Next.js 15 PWA · Trust Boundary</span>
+                  </div>
+                  <div className="doc-arch-nodes">
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">Studio PWA &amp; WebAuthn Passkey</div>
+                      <div className="doc-arch-node-desc">
+                        Unified <span className="doc-code">/chat</span>,{' '}
+                        <span className="doc-code">/voice</span>,{' '}
+                        <span className="doc-code">/pay</span>,{' '}
+                        <span className="doc-code">/transactions</span>, and{' '}
+                        <span className="doc-code">/settings</span> with{' '}
+                        <span className="doc-code">iwallet.finance</span> root-pinned Passkey{' '}
+                        <span className="doc-code">rpId</span> and W3C Related Origins.
+                      </div>
+                    </div>
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">On-Device Groth16 Prover &amp; Local Signer</div>
+                      <div className="doc-arch-node-desc">
+                        Browser <span className="doc-code">snarkjs</span> WASM prover (WebCrypto
+                        AES-GCM IndexedDB) plus optional desktop Machine Signer (
+                        <span className="doc-code">127.0.0.1:4789</span>,{' '}
+                        <span className="doc-code">~/.iwallet/zk-keys/</span>). Private witnesses
+                        never touch backend servers.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="doc-arch-arrow" aria-hidden="true">
+                  ↓ JWT / WebAuthn / WebSocket · Signed ZK Proofs Only ↓
+                </div>
+
+                <div className="doc-arch-tier">
+                  <div className="doc-arch-tier-head">
+                    <span className="doc-arch-tier-label">Layer 2 · API, Orchestrator &amp; Federated MCP Bus</span>
+                    <span className="doc-arch-tier-tag">backend/ · NestJS 12 · Railway Docker</span>
+                  </div>
+                  <div className="doc-arch-nodes">
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">Multi-Agent Orchestrator &amp; Live Voice</div>
+                      <div className="doc-arch-node-desc">
+                        DAG planner, single-sign atomic Sui PTB assembler (up to 1,024 Move calls),
+                        Gemini Live bidirectional Voice WebSocket, and Scheduled Payments / Bills /
+                        Payroll engine.
+                      </div>
+                    </div>
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">5-Domain Federated MCP Bus (stdio)</div>
+                      <div className="doc-arch-node-desc">
+                        Domain-isolated tool servers:{' '}
+                        <span className="doc-code">spot-perps</span>,{' '}
+                        <span className="doc-code">yield-lp</span>,{' '}
+                        <span className="doc-code">prediction</span>,{' '}
+                        <span className="doc-code">wallet-kiosk-launch</span>, and{' '}
+                        <span className="doc-code">stellar-soroban</span>, plus CoinGecko Official
+                        MCP.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="doc-arch-arrow" aria-hidden="true">
+                  ↓ HTTPS + Bearer Token (Hot Recall) · AES-GCM / Seal Envelopes (MemWal) ↓
+                </div>
+
+                <div className="doc-arch-tier">
+                  <div className="doc-arch-tier-head">
+                    <span className="doc-arch-tier-label">Layer 3 · Dual-Tier Data &amp; AI Memory Plane</span>
+                    <span className="doc-arch-tier-tag">memory-worker/ + @mysten-incubation/memwal</span>
+                  </div>
+                  <div className="doc-arch-nodes">
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">Cloudflare D1 + Vectorize (Hot Tier)</div>
+                      <div className="doc-arch-node-desc">
+                        Dedicated Worker backing relational tables (<span className="doc-code">APP_DB</span>),
+                        chunked NFT storage, live assistant facts (<span className="doc-code">agent_user_facts</span>),
+                        512-d cosine semantic recall (<span className="doc-code">MEMORY_VECTORS</span>), and
+                        FTS5 trigram + vector chat search.
+                      </div>
+                    </div>
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">MemWal + Mysten Seal + Walrus (Settings → Memory)</div>
+                      <div className="doc-arch-node-desc">
+                        Per-user decentralized encrypted storage for AI memory snapshots and
+                        cross-device Chat DAG sync via{' '}
+                        <span className="doc-code">@mysten-incubation/memwal</span>, Mysten Seal key
+                        servers on Sui, and Walrus blobs.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="doc-arch-arrow" aria-hidden="true">
+                  ↓ 0-Gas Sponsored Relayers · On-Chain Policy Verification ↓
+                </div>
+
+                <div className="doc-arch-tier">
+                  <div className="doc-arch-tier-head">
+                    <span className="doc-arch-tier-label">Layer 4 · Multi-Chain Settlement &amp; Fiat Rails</span>
+                    <span className="doc-arch-tier-tag">Sui Mainnet · Stellar Mainnet V2 · NEAR Intents · Linq NGN</span>
+                  </div>
+                  <div className="doc-arch-nodes">
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">Sui Move 2024 &amp; Stellar Soroban V2</div>
+                      <div className="doc-arch-node-desc">
+                        Sui ZK Vault, Autopilot, Prediction, NFT Kiosk, Memcoin, Seal Policy &amp;
+                        SuiNS (<span className="doc-code">*.iwallet.sui</span>) with Gas Station;
+                        Stellar BN254 Groth16 Factory/Vault + CAP-0051 Passkey Account + Fee-Bump
+                        relayer.
+                      </div>
+                    </div>
+                    <div className="doc-arch-node">
+                      <div className="doc-arch-node-title">Cross-Chain, Vaultless &amp; Naira Rails</div>
+                      <div className="doc-arch-node-desc">
+                        NEAR Intents 1Click (39+ chains, <span className="doc-code">FLEX_INPUT</span>),
+                        $0-deployment EVM (Polygon, Base, BNB, Arbitrum) &amp; Cardano rails, plus
+                        Linq B2B NGN bank onramp/offramp with D1 compliance ledger.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Dedicated MemWal AI Memory Architecture Subsection */}
+              <div id="memwal-memory" className="doc-comparison">
+                <div className="doc-panel">
+                  <div className="doc-panel-label">AI Memory · Hot Query Tier</div>
+                  <h3 className="doc-panel-heading">Cloudflare D1 + 512-d Vectorize Recall</h3>
+                  <p className="doc-panel-copy">
+                    During live chat and voice turns, iWallet recalls contacts, preferences, goals,
+                    and trading rules from <span className="doc-code">memory-worker/</span> using
+                    hybrid vector + recency + importance scoring. Secret files, private keys, and
+                    transient on-chain balances are automatically stripped before indexing. View,
+                    search, edit, or delete saved items anytime under{' '}
+                    <strong>Settings → Memory (What Your Assistant Remembers)</strong>.
+                  </p>
+                </div>
+                <div className="doc-panel">
+                  <div className="doc-panel-label">AI Memory · Decentralized MemWal Tier</div>
+                  <h3 className="doc-panel-heading">MemWal Cloud Backup in Settings → Memory</h3>
+                  <p className="doc-panel-copy">
+                    In <strong>Settings → Memory → MemWal Cloud Backup</strong>, iWallet provisions
+                    an isolated per-user <span className="doc-code">@mysten-incubation/memwal</span>{' '}
+                    account (<span className="doc-code">iwallet-chat-dag-v1</span>) backed by{' '}
+                    <strong>Mysten Seal</strong> key servers and <strong>Walrus</strong>. Toggling{' '}
+                    <strong>Include Assistant Memory</strong> bundles persistent structured facts
+                    and semantic memories (excluding ephemeral 72-hour watcher alerts to save WAL)
+                    with conversation metadata into a gzip-compressed, AES-GCM encrypted{' '}
+                    <span className="doc-code">IWALLET_MEMWAL_BACKUP_CHECKPOINT_V1</span> envelope
+                    alongside cross-device Chat DAG sync (<span className="doc-code">/api/chat/memwal/push</span>{' '}
+                    &amp; <span className="doc-code">/pull</span>).
+                  </p>
+                </div>
+              </div>
+
+              <div className="doc-callout doc-callout-safe">
+                <strong>Hands-Free MemWal Backups with Any Asset:</strong> In{' '}
+                <strong>Settings → Memory</strong>, you can tap <strong>Back Up Now</strong> or
+                schedule automated <strong>Daily, Weekly, or Monthly</strong> backups at a chosen
+                UTC hour. iWallet calculates the exact WAL storage needed from compressed byte size
+                and lets you fund 1-, 7-, or 30-backup WAL reserves using any coin in your Sui vault
+                (SUI, USDC, WAL, etc.) via a single 0-gas Passkey confirmation — then runs scheduled
+                backups automatically from reserve with zero popups.
+              </div>
+
+              {/* Cryptographic & Execution Invariants */}
+              <div className="doc-steps">
+                <div className="doc-step">
+                  <span className="doc-step-num">01</span>
+                  <div>
+                    <h3 className="doc-step-title">BN254 Groth16 Circuit &amp; Domain Separation</h3>
+                    <p className="doc-step-desc">
+                      The Circom circuit (<span className="doc-code">iwallet.circom</span>) proves
+                      knowledge of device-local witness <span className="doc-code">w</span> matching
+                      public <span className="doc-code">identity_hash = Poseidon(w)</span> while
+                      binding <span className="doc-code">intent_hash</span> (
+                      <span className="doc-code">intent_hash²</span>) to the exact nonce, amount or
+                      object tag, and recipient. Per-chain witnesses are cryptographically isolated
+                      (Sui <span className="doc-code">domain = 1</span>, Stellar{' '}
+                      <span className="doc-code">domain = 3</span>,{' '}
+                      <span className="doc-code">IWALLET_STELLAR_V2</span>).
+                    </p>
+                  </div>
+                </div>
+                <div className="doc-step">
+                  <span className="doc-step-num">02</span>
+                  <div>
+                    <h3 className="doc-step-title">Single-Sign Atomic PTB Execution on Sui</h3>
+                    <p className="doc-step-desc">
+                      Multi-step intents (such as DeepBook swap → split payout → vault change
+                      return, or NFT collection boot + Kiosk royalties) fuse into a single atomic
+                      Sui Programmable Transaction Block authorized in one client proving pass and
+                      serialized behind a per-vault mutation lock.
+                    </p>
+                  </div>
+                </div>
+                <div className="doc-step">
+                  <span className="doc-step-num">03</span>
+                  <div>
+                    <h3 className="doc-step-title">Native Soroban BN254 &amp; CAP-0051 Passkey Account</h3>
+                    <p className="doc-step-desc">
+                      Each Stellar user gets a deterministic, non-pooled{' '}
+                      <span className="doc-code">IWalletStellarVault</span> verifying Groth16 proofs
+                      via native Protocol 25+ BN254 pairing host functions, optionally governed by a
+                      CAP-0051 <span className="doc-code">IWalletPasskeyAccount</span> enforcing
+                      hardware <span className="doc-code">secp256r1_verify</span> on-chain.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Verified Mainnet Smart Contracts */}
+              <div id="mainnet-contracts">
+                <p style={{ marginBottom: 12 }}>
+                  <strong>Verified Live Mainnet Deployments</strong> (canonical manifest:{' '}
+                  <span className="doc-code">backend/mainnet-deployment-manifest.json</span>):
+                </p>
+                <div className="doc-prompts-list">
+                  <div className="doc-prompt-row">
+                    <span className="doc-prompt-cmd">Sui · iwallet-protocol (ZK Vault)</span>
+                    <span className="doc-prompt-outcome">
+                      <a
+                        className="doc-arch-link"
+                        href="https://suiscan.xyz/mainnet/object/0x6b85b2199bc3f72570092d10d5bbca10840674c90d4964d974eae740f077d1fd"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span className="doc-code">0x6b85b2199bc3f72570092d10d5bbca10840674c90d4964d974eae740f077d1fd</span>
+                      </a>
+                    </span>
+                  </div>
+                  <div className="doc-prompt-row">
+                    <span className="doc-prompt-cmd">Sui · SuiNS Parent (iwallet.sui)</span>
+                    <span className="doc-prompt-outcome">
+                      <a
+                        className="doc-arch-link"
+                        href="https://suiscan.xyz/mainnet/object/0x618132a718a65ee5f52a90f21533177bdf6cf4f53998e49d42cb167e9339756d"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span className="doc-code">0x618132a718a65ee5f52a90f21533177bdf6cf4f53998e49d42cb167e9339756d</span>
+                      </a>
+                    </span>
+                  </div>
+                  <div className="doc-prompt-row">
+                    <span className="doc-prompt-cmd">Sui · Autopilot / Prediction / NFT / Memcoin / Seal</span>
+                    <span className="doc-prompt-outcome">
+                      Autopilot <span className="doc-code">0xb8c0be94...7ae6</span> · Prediction{' '}
+                      <span className="doc-code">0x1574270a...8d60</span> · NFT Kiosk{' '}
+                      <span className="doc-code">0x7bcaf766...2520</span> · Memcoin{' '}
+                      <span className="doc-code">0x158b24b4...0eae</span> · Seal Policy{' '}
+                      <span className="doc-code">0x0346b0a8...0261</span>
+                    </span>
+                  </div>
+                  <div className="doc-prompt-row">
+                    <span className="doc-prompt-cmd">Stellar Mainnet V2 · Vault Factory</span>
+                    <span className="doc-prompt-outcome">
+                      <a
+                        className="doc-arch-link"
+                        href="https://stellar.expert/explorer/public/contract/CAGLU6HPLJCRIZN2NGBSDXZUJO4PCV24G52M7BSSY7PF7LCY6DGLHBQE"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span className="doc-code">CAGLU6HPLJCRIZN2NGBSDXZUJO4PCV24G52M7BSSY7PF7LCY6DGLHBQE</span>
+                      </a>
+                    </span>
+                  </div>
+                  <div className="doc-prompt-row">
+                    <span className="doc-prompt-cmd">Stellar Mainnet V2 · WASM Hashes</span>
+                    <span className="doc-prompt-outcome">
+                      Vault <span className="doc-code">0b8e0115...5db8</span> · CAP-0051 Passkey{' '}
+                      <span className="doc-code">eeae2a8f...c816</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 11: FAQ */}
           <section id="faq" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">10 · Questions</span>
+              <span className="doc-section-kicker">11 · Questions</span>
               <h2 className="doc-section-title">Frequently asked</h2>
             </div>
             <div className="doc-section-body">
@@ -1924,6 +2323,24 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                     only a Passkey-gated Zero-Knowledge credential that our servers never hold. You
                     can lower limits, pause Auto-Earn, rotate your ZK credential, or withdraw
                     everything with your Passkey anytime.
+                  </p>
+                </details>
+                <details className="doc-faq-item" name="iwallet-doc-faq">
+                  <summary>
+                    <span>How is my AI assistant&apos;s memory stored and backed up with MemWal?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    iWallet uses a dual-tier memory design. Active facts, saved contacts, and 512-d
+                    semantic recall live in Cloudflare D1 + Vectorize for instant responses (and can
+                    be viewed or edited anytime in <strong>Settings → Memory</strong>). For
+                    decentralized encrypted backup and cross-device sync, open{' '}
+                    <strong>Settings → Memory → MemWal Cloud Backup</strong> and keep{' '}
+                    <strong>Include Assistant Memory</strong> enabled — iWallet compresses and
+                    AES-GCM encrypts your persistent assistant memory and chat history into your
+                    personal <span className="doc-code">@mysten-incubation/memwal</span> account
+                    backed by Mysten Seal and Walrus, with manual or automated Daily/Weekly/Monthly
+                    backups payable from any Sui asset you hold.
                   </p>
                 </details>
                 <details className="doc-faq-item" name="iwallet-doc-faq">

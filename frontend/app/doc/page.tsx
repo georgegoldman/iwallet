@@ -2,9 +2,9 @@ import React from 'react';
 import DocLandingView from './DocLandingView';
 
 export const metadata = {
-  title: 'iWallet Docs — Cross-Chain Sends, Swaps, Risk Checks & Security',
+  title: 'iWallet Docs — Architecture, MemWal AI Memory, Cross-Chain Vaults & Security',
   description:
-    'Complete guide to using iWallet across Sui and Stellar: cross-chain sends, best-price swaps, live risk checks, Face ID spending limits, and recovery.',
+    'Complete guide and system architecture for iWallet across Sui Mainnet, Stellar Mainnet V2, NEAR Intents, Naira rails, Passkey-gated ZK security, and MemWal encrypted AI memory.',
 };
 
 export default function DocumentationPage() {

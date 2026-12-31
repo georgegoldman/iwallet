@@ -61,8 +61,9 @@ flowchart TB
         SUI_ECO["Sui Ecosystem (DeepBook V3 CLOB · SuiNS .iwallet.sui · Sui Kiosk · Walrus)"]
     end
 
-    subgraph L6["Layer 6 — Persistence & Telemetry"]
-        DB["Supabase / Postgres (Profiles · Vault Tx Ledger · NFT Catalog · Chat DAG · Semantic Memory)"]
+    subgraph L6["Layer 6 — Persistence, AI Memory & Decentralized Backup"]
+        DB["Cloudflare D1 + Vectorize (memory-worker/: Profiles · Vault Tx Ledger · Chat DAG · Hot AI Memory · 512-d Cosine Recall)"]
+        MEMWAL["MemWal Cloud Storage (Settings -> Memory: @mysten-incubation/memwal · Mysten Seal · Walrus Encrypted AI Memory & Chat DAG Backups)"]
     end
 
     UI --> CTX
@@ -106,6 +107,7 @@ flowchart TB
     SSE --> UI
     ORCH --> DB
     ZK_EXEC --> DB
+    ORCH --> MEMWAL
 ```
 
 ---
@@ -214,7 +216,39 @@ flowchart LR
 
 ---
 
-## 6. Layer-by-Layer Component Map
+## 6. Dual-Tier AI Memory, Chat DAG Sync & MemWal Architecture
+
+iWallet splits assistant memory and conversation persistence across a low-latency query tier and a user-controlled encrypted decentralized archival tier configured in **Settings → Memory**:
+
+```mermaid
+flowchart LR
+    Settings["Settings -> Memory (MemWalBackupPanel + AgentMemoryPanel)"]
+    MemSvc["MemoryService + ChatDagController (backend/src/memory/ & src/chat-dag/)"]
+    Hot["Cloudflare D1 + Vectorize (memory-worker/: Hot Facts · 512-d Semantic Recall · FTS5 Chat Search)"]
+    Sync["MemWalChatSyncService + MemWalBackupService (AES-GCM + Gzip · 30m Sweep · WAL Reserve)"]
+    Walrus["MemWal / Walrus + Mysten Seal (@mysten-incubation/memwal · Per-User Account)"]
+
+    Settings <-->|"Edit Facts / Configure Schedule & WAL Reserve"| MemSvc
+    MemSvc <-->|"Sub-second Recall & Hybrid Scoring"| Hot
+    MemSvc -->|"Include Assistant Memory Snapshot + Chat DAG Segments"| Sync
+    Sync <-->|"Encrypted Envelopes (IWALLET_MEMWAL_BACKUP_V1)"| Walrus
+```
+
+### How Each Tier Works
+
+1. **Hot Recall & Live Memory (`memory-worker/` — Cloudflare D1 + Vectorize):**
+   - Stores active structured user facts (`agent_user_facts`), 512-d Matryoshka semantic memories (`agent_semantic_memories` + `MEMORY_VECTORS`), and FTS5 trigram + vector chat search (`chat_search_index` + `CHAT_VECTORS`) for real-time context assembly during chat and voice turns.
+   - Enforces hygiene invariants: rejects secret material (`.env`, `.iwallet-key.json`, private keys) and transient balance strings so live balances are always read directly from chain.
+   - Exposed in **Settings → Memory (`What Your Assistant Remembers`)** via `AgentMemoryPanel` for viewing, searching, editing, and pruning facts.
+2. **Encrypted Decentralized Memory & Chat Backup via MemWal (`Settings → Memory → MemWal Cloud Backup`):**
+   - **UI & Control Surface:** `frontend/app/components/MemWalBackupPanel.tsx` lets users trigger manual **Back Up Now** snapshots, choose automated **Daily / Weekly / Monthly** schedules (UTC hour), toggle **`Include Assistant Memory`**, and pre-fund WAL storage reserves.
+   - **Per-User Provisioning & Cross-Device Chat DAG Sync (`backend/src/chat-dag/memwal-chat-sync.service.ts`):** Provisions an isolated `@mysten-incubation/memwal` account per user room (`namespace: iwallet-chat-dag-v1`), integrates Mysten Seal key servers on Sui, and pushes/pulls AES-GCM encrypted `ChatDagSegment` bundles (`POST /api/chat/memwal/push`, `POST /api/chat/memwal/pull`) with durable staging fallback and real-time WebSocket sync (`VaultEventsGateway`).
+   - **AI Memory Archival (`backend/src/chat-dag/memwal-backup.service.ts`):** When **`Include Assistant Memory`** is enabled, snapshots persistent user facts (up to 200) and semantic memories (up to 120) — automatically stripping ephemeral 72-hour watcher alerts to conserve WAL — gzips them into an `IWALLET_MEMWAL_BACKUP_CHECKPOINT_V1` manifest, AES-GCM encrypts the payload with the room's derived payload key, and writes the envelope to Walrus via `client.remember(...)`.
+   - **Pay-With-Any-Asset WAL Storage Desk (`/api/chat/memwal/backup/payment/prepare` & `/execute`):** Calculates exact WAL cost from compressed payload size (`WALRUS_WAL_PER_MB_PER_EPOCH`, `WALRUS_WRITE_FEE_WAL_PER_MB`), lets users pay from any Sui vault coin (SUI, USDC, WAL, etc.) via a single zero-gas sponsored Passkey `owner_withdraw`, converts to WAL backup credits (`1`, `7`, or `30` backup packs), and debits credits automatically during the 30-minute background scheduler sweep (`runScheduledSweep`).
+
+---
+
+## 7. Layer-by-Layer Component Map
 
 | Layer | Directory / Module | Key Responsibilities |
 | :--- | :--- | :--- |
@@ -224,24 +258,26 @@ flowchart LR
 | **Multi-Agent Orchestrator** | `backend/src/orchestrator/{planner,blackboard,risk-guard,scheduler,ptb-assembler}.ts` | DAG task planning across 16 specialists, recipient pre-resolution, risk gating, cross-agent atomic PTB assembly, and dry-run validation. |
 | **A2UI v1.0 Protocol** | `backend/src/a2ui/{a2ui.types,a2ui-surfaces.builder,a2ui-action.executor}.ts` | Strictly validated declarative UI surfaces (Autopilot Cockpit, Guarded TradePlanCard, NFT Collection Chooser, Marketplace Browser, Drop Card, Launch/Mint Studio) mapped deterministically to MCP tools. |
 | **Federated MCP Bus** | `backend/src/mcp/{mcp.service.ts,servers/*,tools/*}` | 4 domain MCP servers (`wallet-kiosk-launch=71`, `spot-perps=24`, `yield-lp=10`, `prediction=6` = **111 tools**) with `InMemoryTransport` reads and isolated subprocess turns. |
+| **AI Memory & MemWal Backup** | `backend/src/memory/`, `backend/src/chat-dag/memwal-{chat-sync,backup}.service.ts`, `memory-worker/`, `frontend/app/components/MemWalBackupPanel.tsx` | Hot D1 + 512-d Vectorize recall (`agent_user_facts`, `agent_semantic_memories`, FTS5 chat search) paired with Settings-managed `@mysten-incubation/memwal` + Mysten Seal + Walrus encrypted AI memory snapshots, Chat DAG sync, and pay-with-any-asset WAL reserves. |
 | **ZK Relay & Gas Station** | `backend/src/zk/`, `backend/src/gas-station/`, `backend/src/iwallet_zk.ts` | HMAC-signed single/bundle ZK intent tokens, `/api/zk/execute-bundle`, vault mutex locking, adaptive gas estimation & vault reimbursement. |
 | **NFT Studio & Compiler** | `backend/src/nft/{nft-kiosk.service,nft-template-compiler,dicebear-catalog}.ts` | Dynamic Move 2024 compilation (`v2.6`), single-PTB collection boot, Sui Kiosk + TransferPolicy royalties, V7 vault NFT custody, DiceBear art studio. |
 | **Sui Move Packages** | `iwallet-protocol/`, `nft-protocol/`, `memcoin-protocol/`, `prediction-protocol/`, `seal_policy/` | On-chain ZK vault (`IIdentityV2` V7), NFT & royalty policies, bonding-curve launchpad + Cetus graduation, prediction markets, Mysten Seal policy. |
 
 ---
 
-## 7. Deployment Topology
+## 8. Deployment Topology
 
 | Service | Runtime | Hosting / Local Port |
 | :--- | :--- | :--- |
-| **Frontend Web App** | Next.js 16 (App Router) + React 19 | Vercel (`frontend/` root) · Local `http://localhost:3000` |
-| **Backend API, Orchestrator & MCP Bus** | NestJS + Node.js / TypeScript + Sui CLI | Railway (`backend/` root) · Local `http://localhost:3001` |
+| **Frontend Web App** | Next.js 15 (App Router) + React 19 | Vercel (`frontend/` root) · Local `http://localhost:3000` |
+| **Backend API, Orchestrator & MCP Bus** | NestJS + Node.js 22 / TypeScript + Sui CLI | Railway (`backend/` root) · Local `http://localhost:3001` |
 | **Local Machine ZK Signer** *(optional desktop daemon)* | Local loopback HTTP signer (`~/.iwallet/zk-keys`) | Localhost only `http://127.0.0.1:4789` |
-| **Database & Storage** | Supabase Postgres + Walrus / Object Storage | Managed cloud |
-| **Blockchain Execution Layer** | Sui Network (Move 2024 · Testnet / Mainnet) | Sui Fullnode & GraphQL RPC |
+| **Primary DB & Hot AI Memory** | Cloudflare Worker + D1 + 512-d Vectorize (`memory-worker/`) | Cloudflare Workers · Local `http://127.0.0.1:8787` |
+| **Decentralized AI Memory & Chat Backup** | `@mysten-incubation/memwal` + Mysten Seal + Walrus (configured in **Settings → Memory**) | Walrus / MemWal Relayer |
+| **Blockchain Execution Layer** | Sui Mainnet (Move 2024) · Stellar Mainnet (Soroban V2) · Vaultless EVM & Cardano · NEAR Intents | Fullnode / Soroban / 1Click RPCs |
 
 ---
 
-## 8. Related Architecture Specifications
+## 9. Related Architecture Specifications
 
 - **Autonomous Trading ("Autopilot")**: See [AUTOPILOT_ARCHITECTURE.md](./AUTOPILOT_ARCHITECTURE.md) for the closed-loop `TradingSessionVault` (`autopilot-protocol/`), Mysten Seal `seal_approve_autopilot`, single-sign `autopilot_session_boot` PTB leg, CIO slow-loop / RiskDaemon fast-loop separation, and 4-milestone roadmap.

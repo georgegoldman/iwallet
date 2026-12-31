@@ -1,156 +1,256 @@
 # iWallet
 
-**One intelligent, non-custodial multi-chain smart wallet for autonomous finance, real-time market intelligence, and voice execution.**
-
-### Solana × CoinGecko AI Agent Rail *(Built Dec 11–15, 2026 — Long Tail: AI Agents with CoinGecko Data)*
-
-- **Live App (Voice & Chat Studio):** [https://iwalletfi.vercel.app](https://iwalletfi.vercel.app)
-- **Demo Video (≤ 3 min):** _[Add YouTube / Loom URL here before submitting]_
-- **Live Solana Devnet Program #1 (BN254 Groth16 ZK Vault):** [`DQjPrzkoJbRr1PWsyRNVHkiGZ7VJYfUnaRNpCt2HLmSP`](https://explorer.solana.com/address/DQjPrzkoJbRr1PWsyRNVHkiGZ7VJYfUnaRNpCt2HLmSP?cluster=devnet)
-- **Live Solana Devnet Program #2 (Pinocchio 0.12 Atomic PTB Router):** [`BzgQXKS5DELZu7V4M9dgjyYRb3XftGgoBY5rQ6QUcD5u`](https://explorer.solana.com/address/BzgQXKS5DELZu7V4M9dgjyYRb3XftGgoBY5rQ6QUcD5u?cluster=devnet)
-
-> **Data Attribution:** All live token prices, DEX pool reserves, OHLCV charts, holder concentration, Megafilter screens, and treasury valuations are **Data by [CoinGecko API](https://www.coingecko.com/en/api)** (Analyst Pro + CoinGecko Official MCP Server).
+Monorepo for **iWallet** ([`iwallet.finance`](https://www.iwallet.finance)) — a non-custodial, multi-chain smart-wallet platform built around client-side **BN254 Groth16 ZK authorization**, **WebAuthn Passkeys**, sponsored execution on **Sui Mainnet** and **Stellar Soroban Mainnet**, vaultless **EVM** & **Cardano** rails, **NEAR Intents 1Click** cross-chain routing, **Linq NGN** fiat rails, **Gemini Live Voice** + federated **MCP** agent orchestration, and a **Cloudflare D1 + Vectorize** persistence layer.
 
 ---
 
-## Solana × CoinGecko Highlights
-
-Most crypto AI agents simply print CoinGecko prices in a chat bubble. **iWallet's Solana rail turns live CoinGecko data into a deterministic pre-execution circuit breaker enforced directly on-chain:**
-
-1. **Pre-Execution Price Guard & Guarded Jupiter Swaps:** Benchmarks every live Jupiter swap quote against live CoinGecko spot/onchain pricing and **deterministically BLOCKS execution before signing** whenever negative price deviation exceeds user policy (default `1.5%` / `150 bps`) or the output token triggers rug flags.
-2. **Grounded Token-2022 Due-Diligence & "Why Did It Move?":** Combines CoinGecko price history (`24h/7d/30d/ATH`), DEX liquidity, top-10 holder concentration, GT security scores, and same-category comparables with **Solana Mainnet RPC Token-2022 extension inspection** (`permanentDelegate`, `transferHook`, `transferFee`, `defaultFrozen`, live mint/freeze authority) and clickable endpoint provenance links.
-3. **Long-Tail Megafilter Trap Filter & Autonomous Watchers:** Screens long-tail Solana pools via CoinGecko Analyst `/onchain/pools/megafilter` + `/trades` to reject active mint/freeze authority, one-sided sell-locks, and low-unique-trader wash trading—pushing real-time briefs into Live Wire, Telegram, and Discord.
-4. **Squads V4 Multisig Treasury Agent:** Audits live Solana treasury holdings via RPC + CoinGecko pricing, detects runway/concentration breaches, sizes rebalance tranches against CoinGecko's deepest Solana DEX pools (`SINGLE_SWAP` vs `SPLIT_TWAP`, keeping AMM impact `<50 bps`), and drafts real unsigned **`@sqds/multisig` V4** transactions (`vaultTransactionCreate` + `proposalCreate`).
-5. **Two Live Custom Rust Solana Programs on Devnet:**
-   - **`iwallet_sol_vault` (`groth16-solana 0.3.1`):** Verifies browser-generated `snarkjs` BN254 Groth16 proofs directly via Solana's native `alt_bn128` syscalls (~82k CU) with on-chain per-tx & rolling 24h spend caps, single-use Nonce PDAs, emergency pause kill-switch, and 0-gas relayer settlement.
-   - **`iwallet_sol_ptb_router` (`Pinocchio 0.12`, ~29 KB SBF):** Brings Sui-style atomic Programmable Transaction Blocks to Solana—up to 16 sequential CPIs with dynamic `BalanceDelta` / `ReturnData` output piping, on-chain `PolicyConfig` program whitelist + spend cap, `ceil(CU × 1.1)` optimization, and SIMD-0385 V1 (4KB) / V0+ALT serialization.
-
----
-
-## Architecture Flow
+## System Architecture
 
 ```mermaid
-flowchart LR
-  User["iWallet Studio (Voice, Chat, Market Drawer & Settings)"]
-  Agent["Grounded Solana AI Agent + 5-Domain Federated MCP Bus"]
-  CG["CoinGecko Analyst Pro API + CoinGecko Official MCP (mcp.api.coingecko.com/mcp)"]
-  Guard["Deterministic Risk, Rug Shield & Price-Sanity Circuit Breaker"]
-  ZK["Solana Program #1: BN254 Groth16 ZK Vault (DQjPrzko...)"]
-  PTB["Solana Program #2: Pinocchio 0.12 PTB Router (BzgQXKS5...)"]
-  Eco["Jupiter V6 · Squads V4 Multisig · Token-2022 RPC · Solana Blinks"]
+flowchart TB
+  subgraph Client["Client & Local Custody"]
+    Web["frontend/ (Next.js 15 PWA · :3000) — WebAuthn Passkey · snarkjs Groth16 Prover · Chat/Voice Studio · /pay · /transactions · /settings"]
+    Signer["Local Machine Signer (:4789) — ~/.iwallet/zk-keys/ · Local Chat DAG"]
+  end
 
-  User <-->|"WebAuthn Passkey / JWT / WS"| Agent
-  Agent <-->|"Prices, Pools, Megafilter, Trades, OHLCV, Official MCP"| CG
-  CG -->|"Traceable Citations + Metrics"| Guard
-  Guard -->|"BLOCK Bad Quotes / Rugs Before Signing"| User
-  Guard -->|"ALLOW Verified Intents"| ZK
-  Guard -->|"ALLOW Guarded Atomic CPIs"| PTB
-  Guard -->|"ALLOW Liquidity-Sized Proposals & Swaps"| Eco
+  subgraph Core["API & Agent Runtime"]
+    API["backend/ (NestJS 12 · :3001) — Multi-Agent Orchestrator · Gemini Live Voice WS · Scheduled Bills/Payroll · Gas Station & Relayers"]
+    MCP["5-Domain Federated MCP Bus (stdio) — spot-perps · yield-lp · prediction · wallet-kiosk-launch · stellar-soroban"]
+  end
+
+  subgraph Storage["Data & Memory Plane"]
+    Worker["memory-worker/ (Cloudflare Worker · :8787 local) — D1 APP_DB · D1 DB (hot AI memory + FTS5) · Vectorize (512-d cosine)"]
+    MemWal["MemWal Cloud Storage (Settings -> Memory) — @mysten-incubation/memwal · Mysten Seal · Walrus Encrypted AI Memory & Chat DAG"]
+  end
+
+  subgraph Rails["On-Chain, Cross-Chain & Fiat Rails"]
+    Sui["Sui Mainnet (Move 2024) — ZK Vault · Autopilot · Prediction · NFT Kiosk · Memcoin · Seal · SuiNS"]
+    Stellar["Stellar Mainnet (Soroban V2) — BN254 Groth16 Vault & Factory · CAP-0051 Passkey Account · Fee-Bump"]
+    Multi["Cross-Chain & Vaultless Rails — NEAR Intents 1Click (39+ chains) · EVM (Polygon/Base/BNB/Arb) · Cardano"]
+    Ext["Fiat & Market Data — Linq B2B NGN On/Offramp (NUBAN + KYC Ledger) · CoinGecko API & Official MCP"]
+  end
+
+  Web <-->|"JWT / WebAuthn / WS"| API
+  Web <-->|"Loopback HTTP"| Signer
+  API <--> MCP
+  API <-->|"HTTPS + Bearer Token"| Worker
+  API <-->|"Encrypted Envelopes (AES-GCM / Seal)"| MemWal
+  API <--> Sui
+  API <--> Stellar
+  API <--> Multi
+  API <--> Ext
 ```
 
+### Cryptographic & Execution Model
+
+- **Client-Side Groth16 Proofs ([`backend/circuits/iwallet.circom`](./backend/circuits/iwallet.circom)):** Proves knowledge of a device-local private witness `w` matching public `identity_hash = Poseidon(w)` while cryptographically binding `intent_hash` (`intent_hash^2`) into the proof footprint.
+- **Chain-Isolated Witness Derivation:** The master secret never leaves the user's device (browser vault or optional local machine signer at `~/.iwallet/zk-keys/`). Per-chain witnesses are domain-separated (e.g., Sui `domain = 1`, Stellar `domain = 3`) and intent hashes use domain-tagged Keccak256 payloads masked into the BN254 scalar field (`< BN254_R`).
+- **Passkey Guardrails & Zero-Gas Relayers:**
+  - **WebAuthn Domain Pinning:** Production pins Passkey `rpId` to `iwallet.finance` with W3C Related Origin Requests (`/.well-known/webauthn`).
+  - **Sui:** Gas Station sponsors PTBs (`vault.move` ZK withdrawals, owner recovery, SuiNS subnames, swaps, NFT Kiosk, and autopilot sessions).
+  - **Stellar:** Soroban V2 contracts verify BN254 Groth16 proofs natively on-chain (`IWALLET_STELLAR_V2`), optional CAP-0051 `IWalletPasskeyAccount` enforces hardware `secp256r1_verify` for policy/pause/recovery calls, and a Fee-Bump relayer sponsors network fees.
+- **Zero-Contract Vaultless Rails:** EVM (Polygon, Base, BNB Chain, Arbitrum) and Cardano (Koios / Blockfrost) run with zero custom on-chain deployments; cross-chain swaps and shortfalls route through NEAR Intents 1Click (`FLEX_INPUT`).
+
+### AI Memory, Chat DAG Sync & MemWal Architecture
+
+iWallet uses a **dual-tier persistence model** for assistant memory and conversation state, managed by users under **Settings → Memory**:
+
+1. **Hot Recall & Indexing Tier (`memory-worker/` + [`backend/src/memory/`](./backend/src/memory/)):**
+   - Stores live structured user facts (`agent_user_facts` — contacts, preferences, goals, trading rules) and semantic memories (`agent_semantic_memories` + 512-d cosine `MEMORY_VECTORS` in Cloudflare Vectorize) alongside FTS5 trigram + vector chat search (`CHAT_VECTORS`).
+   - Automatically strips secrets/key material and transient on-chain balances before indexing; users can inspect, search, or edit stored items in **Settings → Memory (`What Your Assistant Remembers`)**.
+2. **Encrypted Decentralized Storage & Backup via MemWal (`@mysten-incubation/memwal` + Mysten Seal + Walrus):**
+   - Configured in **Settings → Memory → MemWal Cloud Backup** ([`frontend/app/components/MemWalBackupPanel.tsx`](./frontend/app/components/MemWalBackupPanel.tsx)) and served by [`MemWalChatSyncService`](./backend/src/chat-dag/memwal-chat-sync.service.ts) and [`MemWalBackupService`](./backend/src/chat-dag/memwal-backup.service.ts).
+   - **Cross-Device Chat DAG Sync (`/api/chat/memwal/push`, `/api/chat/memwal/pull`):** Provisions a per-user MemWal account (`namespace: iwallet-chat-dag-v1`) backed by Mysten Seal key servers on Sui, syncing AES-GCM encrypted `ChatDagSegment` envelopes (`IWALLET_CHAT_DAG_SEGMENT_V1`) across devices with durable staging fallback.
+   - **AI Memory & Chat Cloud Backups (`/api/chat/memwal/backup/*`):** Supports manual **Back Up Now** or scheduled **Daily / Weekly / Monthly** backups (30-minute background sweep). When **`Include Assistant Memory`** is enabled in Settings, persistent structured facts and semantic memories (excluding ephemeral 72-hour watcher alerts) are bundled with conversation metadata into a gzip-compressed `IWALLET_MEMWAL_BACKUP_CHECKPOINT_V1` manifest, AES-GCM encrypted per room, and committed to Walrus via `@mysten-incubation/memwal`.
+   - **Pay-With-Any-Asset WAL Reserve:** Quotes WAL storage cost from compressed byte size and lets users fund 1-, 7-, or 30-backup WAL reserves using any Sui vault holding (SUI, USDC, WAL, etc.) via zero-gas sponsored Passkey `owner_withdraw`, enabling hands-free scheduled backups.
+
 ---
 
-## What Was Built From December 1, 2026 Onward
+## Repository Layout
 
-iWallet originally began as a non-custodial ZK agentic wallet on Sui. **The entire isolated Solana × CoinGecko AI Agent stack was built fresh from December 11–15, 2026 specifically for this hackathon**, with zero entanglement with the legacy Sui rail:
+> **Important:** Do **not** add a root `package.json`. Railway (`backend/`) and Vercel (`frontend/`) rely on independent service roots for monorepo auto-detection.
 
-| Date | Component | Key Files |
+| Path | Stack | Purpose |
 | :--- | :--- | :--- |
-| **Dec 11–12** | **BN254 Groth16 ZK Vault Rust Program** (`alt_bn128` verifier, PDA treasury, per-tx/daily caps, single-use nonce PDAs, `snarkjs` real-proof Rust test & Devnet deploy) | [`solana-protocol/`](./solana-protocol/README.md), [`frontend/app/lib/solanaZkClient.ts`](./frontend/app/lib/solanaZkClient.ts) |
-| **Dec 11–13** | **CoinGecko Analyst Pro Client + Deterministic Rug Shield, Price-Sanity Guard, Why-Did-It-Move & Megafilter Pool Scout** | [`backend/src/solana/coingecko-analyst.service.ts`](./backend/src/solana/coingecko-analyst.service.ts), [`backend/src/solana/solana-guard.service.ts`](./backend/src/solana/solana-guard.service.ts), [`backend/src/solana/solana-agent.service.ts`](./backend/src/solana/solana-agent.service.ts) |
-| **Dec 12–13** | **CoinGecko Official MCP Client + Standalone Solana MCP Server + Solana Agent Kit Plugin + Solana Actions/Blinks** | [`backend/src/coingecko-mcp/coingecko-mcp.client.ts`](./backend/src/coingecko-mcp/coingecko-mcp.client.ts), [`backend/src/mcp/tools/coingecko-mcp.tool.ts`](./backend/src/mcp/tools/coingecko-mcp.tool.ts), [`backend/src/solana/solana-coingecko.mcp-server.ts`](./backend/src/solana/solana-coingecko.mcp-server.ts), [`backend/src/solana/solana-agent-kit-plugin.ts`](./backend/src/solana/solana-agent-kit-plugin.ts) |
-| **Dec 13–14** | **Squads V4 Multisig Treasury Agent + Autonomous Watchers + Live Wire Alerts** (CoinGecko pool-liquidity TWAP sizing + real `@sqds/multisig` V4 unsigned proposals) | [`backend/src/solana/squads-treasury.service.ts`](./backend/src/solana/squads-treasury.service.ts), [`backend/src/solana/solana-alert-brief.service.ts`](./backend/src/solana/solana-alert-brief.service.ts), [`frontend/app/components/SquadsTreasuryTab.tsx`](./frontend/app/components/SquadsTreasuryTab.tsx), [`frontend/app/components/WatchersSettingsTab.tsx`](./frontend/app/components/WatchersSettingsTab.tsx) |
-| **Dec 14–15** | **Pinocchio 0.12 Atomic PTB Router Rust Program + LiteSVM E2E Suite + Cost Optimizer & Orchestrator Routing** | [`solana-ptb-protocol/`](./solana-ptb-protocol/README.md), [`backend/src/solana/solana-ptb.service.ts`](./backend/src/solana/solana-ptb.service.ts), [`backend/src/solana/solana-ptb-builder.ts`](./backend/src/solana/solana-ptb-builder.ts) |
+| [`frontend/`](./frontend/) | Next.js 15, React 19, Zustand, ECharts, Three.js | Installable PWA: Chat & Live Voice Studio (`/chat`, `/voice`), unified Fiat & Crypto invoices (`/pay`), activity ledger (`/transactions`), vault/passkey/watcher settings (`/settings`). |
+| [`backend/`](./backend/) | NestJS 12, TypeScript, Node 22+, `snarkjs` | REST/WS API, Circom circuit artifacts, multi-agent orchestrator, Gemini Live Voice bridge, scheduled bills/promises/payroll engine (`src/bills/`), Linq NGN onramp/offramp (`src/naira/`), NEAR Intents (`src/near-intents/`), Sui Guard & Stellar watchers, local machine signer (`src/local-signer/`), and federated MCP servers (`src/mcp/`). |
+| [`memory-worker/`](./memory-worker/) | Cloudflare Workers, D1, Vectorize, Wrangler | Standalone HTTP worker backing all 21+ relational tables (`APP_DB`), chunked NFT artwork storage, agent semantic memory (`DB` + `MEMORY_VECTORS`), and FTS5 trigram + semantic chat search (`CHAT_VECTORS`). See [`memory-worker/README.md`](./memory-worker/README.md). |
+| [`iwallet-protocol/`](./iwallet-protocol/) | Sui Move 2024 | Core BN254 Groth16 ZK spend-policy vault (`sources/vault.move`). |
+| [`stellar-protocol/`](./stellar-protocol/) | Rust, Soroban SDK 28 | Soroban workspace: `contracts/vault`, `contracts/factory`, and CAP-0051 `contracts/passkey-account`. See [`stellar-protocol/README.md`](./stellar-protocol/README.md). |
+| [`autopilot-protocol/`](./autopilot-protocol/) | Sui Move 2024 | Delegated on-chain autonomous trading session contracts (`sources/trading_session.move`). |
+| [`prediction-protocol/`](./prediction-protocol/) | Sui Move 2024 | On-chain prediction markets (`sources/market.move`). |
+| [`nft-protocol/`](./nft-protocol/) | Sui Move 2024 | Dynamic NFT collections, Kiosk royalty rules, and composable accessories. |
+| [`memcoin-protocol/`](./memcoin-protocol/) | Sui Move 2024 | Agent launchpad policy, tunnel, and Cetus graduation contracts. |
+| [`seal_policy/`](./seal_policy/) | Sui Move 2024 | Mysten Seal access-control policy for encrypted vault state (`sources/zk_vault.move`). |
+| [`scripts/`](./scripts/) | Bash | Local multi-service orchestrator ([`scripts/dev-local.sh`](./scripts/dev-local.sh)). |
+| [`docs/`](./docs/) | Markdown | Architecture specs, delegation/autopilot designs, and Passkey/Mainnet recovery guides. |
 
 ---
 
-## How CoinGecko API Is Used
+## Live Mainnet Deployments
 
-Every market figure, risk score, spread calculation, and liquidity check is grounded directly in live **Data by [CoinGecko API](https://www.coingecko.com/en/api)** (`https://pro-api.coingecko.com/api/v3` Analyst Pro + automatic public fallback) and **CoinGecko Official MCP Server** (`https://mcp.api.coingecko.com/mcp`), returning explicit endpoint citations with every response:
+Canonical package IDs, UpgradeCaps, TransferPolicies, and deployment digests are tracked in [`backend/mainnet-deployment-manifest.json`](./backend/mainnet-deployment-manifest.json).
 
-| Feature | CoinGecko Endpoints & Surfaces Used | How It Drives Deterministic Agent Decisions |
-| :--- | :--- | :--- |
-| **Pre-Execution Price Guard** | `/onchain/simple/networks/solana/token_price/{addresses}`, `/simple/price` | Benchmarks live Jupiter V6 swap quotes; deterministically **BLOCKS** execution before signing when negative deviation exceeds user policy (default `150 bps` / `1.5%`). |
-| **Token Due-Diligence & Rug Shield** | `/onchain/networks/solana/tokens/{address}`, `/info`, `/top_holders`, `/pools`, `/pools/{pool}/ohlcv/hour`, `/coins/{id}`, `/coins/markets` | Scores DEX liquidity depth, top-10 holder concentration, GT security score, 24h/7d/30d/ATH history, and same-category comparables alongside Solana RPC Token-2022 checks (`ALLOW / CAUTION / BLOCK`). |
-| **Long-Tail Megafilter Pool Scout** | `/onchain/pools/megafilter?networks=solana`, `/onchain/networks/solana/new_pools`, `/onchain/networks/solana/pools/{pool}/trades` | Screens newly launched & active Solana pools; inspects recent pool trades to drop wash-trading traps, one-sided sell-locks, thin reserves, and live mint/freeze authority. |
-| **"Why Did It Move?" Explainer** | `/coins/{id}`, `/coins/top_gainers_losers`, `/onchain/networks/solana/trending_pools`, pool buy/sell counts & OHLCV swings | Explains sudden 24h token moves with sourced order-flow turnover and category shifts—never hallucinated narratives. |
-| **Squads V4 Treasury Sizing** | `/onchain/networks/solana/tokens/{address}/pools`, `/onchain/simple/networks/solana/token_price/{addresses}` | Prices live Solana RPC holdings in USD and sizes rebalance tranches against the deepest Solana DEX pools (`SINGLE_SWAP` vs `SPLIT_TWAP`, keeping AMM impact `<50 bps`). |
-| **CoinGecko Official MCP + Standalone MCP** | `https://mcp.api.coingecko.com/mcp` (`coingecko_mcp_execute`, `coingecko_mcp_search_docs`) & `pnpm --dir backend run mcp:solana` | Enables cross-chain global dominance, trending, OHLC, and multi-token comparisons via Official CoinGecko MCP, plus exposes 6 grounded Solana+CoinGecko tools for Claude/Cursor. |
+### Sui Mainnet
 
----
+| Component | Object / Package ID |
+| :--- | :--- |
+| **`iwallet-protocol` (ZK Vault)** | [`0x6b85b2199bc3f72570092d10d5bbca10840674c90d4964d974eae740f077d1fd`](https://suiscan.xyz/mainnet/object/0x6b85b2199bc3f72570092d10d5bbca10840674c90d4964d974eae740f077d1fd) |
+| **`autopilot-protocol`** | [`0xb8c0be94ac4c33d98844c894adfa98a1482f065ada6df3af569a67847f4a7ae6`](https://suiscan.xyz/mainnet/object/0xb8c0be94ac4c33d98844c894adfa98a1482f065ada6df3af569a67847f4a7ae6) |
+| **`prediction-protocol`** | [`0x1574270abd71cfe515ffd883b1fbb91292460c382cbb15437f99bea724fb8d60`](https://suiscan.xyz/mainnet/object/0x1574270abd71cfe515ffd883b1fbb91292460c382cbb15437f99bea724fb8d60) |
+| **`nft-protocol`** | [`0x7bcaf7667b7a2b6651e3940634326afff55a6774131e15cb4e8c8d1123dd2520`](https://suiscan.xyz/mainnet/object/0x7bcaf7667b7a2b6651e3940634326afff55a6774131e15cb4e8c8d1123dd2520) |
+| **`memcoin-protocol`** | [`0x158b24b45892d14270e9ae7ff33fa5d0882cf13f1b931d44e0fb736de6c80eae`](https://suiscan.xyz/mainnet/object/0x158b24b45892d14270e9ae7ff33fa5d0882cf13f1b931d44e0fb736de6c80eae) |
+| **`seal_policy`** | [`0x0346b0a8d01c967d569b1b213e70f78ef17b4622eb20332c1aa5bdbde4d70261`](https://suiscan.xyz/mainnet/object/0x0346b0a8d01c967d569b1b213e70f78ef17b4622eb20332c1aa5bdbde4d70261) (Policy: `0x1702f48d04b0460a5f5201b905970acb295a995500973d3e2c66835be3384c6f`) |
+| **SuiNS Parent (`iwallet.sui`)** | [`0x618132a718a65ee5f52a90f21533177bdf6cf4f53998e49d42cb167e9339756d`](https://suiscan.xyz/mainnet/object/0x618132a718a65ee5f52a90f21533177bdf6cf4f53998e49d42cb167e9339756d) |
 
-## How Solana Is Used
+### Stellar Mainnet (Soroban V2 · `IWALLET_STELLAR_V2`)
 
-1. **Live Devnet Program #1 — BN254 Groth16 ZK Spend-Policy Vault (`solana-protocol/`):**
-   - Program ID: [`DQjPrzkoJbRr1PWsyRNVHkiGZ7VJYfUnaRNpCt2HLmSP`](https://explorer.solana.com/address/DQjPrzkoJbRr1PWsyRNVHkiGZ7VJYfUnaRNpCt2HLmSP?cluster=devnet)
-   - Verifies browser-generated `snarkjs` Groth16 proofs via Solana native `alt_bn128` syscalls (`groth16-solana 0.3.1`, ~82k CU) with PDA Vault state (`[b"iwallet_vault", owner]`), Treasury PDA (`[b"iwallet_treasury", vault]`), and single-use Nonce PDAs (`[b"iwallet_nonce", vault, nonce]`).
-   - **Verified Live Devnet Transactions:**
-     - `InitVault` + Treasury Funding: [`2ufCNjyx...`](https://explorer.solana.com/tx/2ufCNjyxAWHobxos9fheVgpfcwvT86Q55a4JxW7HpWSt9FRiabLzyaFcu5nfAMWQ2Kdvudocaz3svwcJA3dfq7X2?cluster=devnet)
-     - Gas-Sponsored BN254 Groth16 `WithdrawWithProof` (zero owner signature): [`5RNRW1yH...`](https://explorer.solana.com/tx/5RNRW1yHe3ecEhThwxEnWFHRoBjPZ4xLXoEWgsCsgJexR27WfU2nvzeq187kZV1mj5LaSKVCGzR2uA61rKdLD2dh?cluster=devnet)
-     - Owner-Sovereign Recovery (`OwnerWithdraw`): [`3h86ZPnQ...`](https://explorer.solana.com/tx/3h86ZPnQ4yt31zHKBHKq4VHGVhaaj3KiCnCBqzyBoQXwvpTZ7DpGagorX6N6xtoAV9zeVdbPE9CJyhEwQjmLh6wb?cluster=devnet)
-2. **Live Devnet Program #2 — Pinocchio 0.12 Atomic PTB Router (`solana-ptb-protocol/`):**
-   - Program ID: [`BzgQXKS5DELZu7V4M9dgjyYRb3XftGgoBY5rQ6QUcD5u`](https://explorer.solana.com/address/BzgQXKS5DELZu7V4M9dgjyYRb3XftGgoBY5rQ6QUcD5u?cluster=devnet) ([Deploy Tx](https://explorer.solana.com/tx/522eCKHhgCfDCFDVErKGhHRqYnmGniq4KgKMzi2x5iqicr4a7fBfy4XkC1zaQgN97pntyPQgBYBH5GXgGtaHq5r2?cluster=devnet))
-   - Executes up to 16 sequential CPIs atomically with dynamic `PipeConfig::BalanceDelta` & `PipeConfig::ReturnData` patching, anti-reentrancy protection, on-chain `PolicyConfig` program whitelist & cumulative spend cap, `ceil(unitsConsumed * 1.1)` CU limit, and V1 (4KB) / V0+ALT serialization.
-3. **Squads V4 Multisig (`@sqds/multisig`):** Reads live Squads V4 vault PDAs and drafts real unsigned `vaultTransactionCreate` + `proposalCreate` rebalance transactions.
-4. **Jupiter V6 Guarded Swaps & Solana Mainnet RPC Token-2022 Inspection:** Parses live SPL & Token-2022 mint extensions (`permanentDelegate`, `transferHook`, `transferFee`, `mintAuthority`, `freezeAuthority`) and builds guarded Jupiter swap instructions.
-5. **Solana Actions / Blinks:** Spec-compliant `GET/POST /api/solana/actions/fund-vault` (`X-Action-Version: 2.1.3`) with live CoinGecko SOL USD pricing.
+| Component | Contract ID / Hash |
+| :--- | :--- |
+| **`IWalletStellarFactory`** | [`CAGLU6HPLJCRIZN2NGBSDXZUJO4PCV24G52M7BSSY7PF7LCY6DGLHBQE`](https://stellar.expert/explorer/public/contract/CAGLU6HPLJCRIZN2NGBSDXZUJO4PCV24G52M7BSSY7PF7LCY6DGLHBQE) |
+| **`IWalletStellarVault` WASM Hash** | `0b8e01155fcd3ed670a92e77d025c8f164d011b6e9455549e91787cde0195db8` |
+| **`IWalletPasskeyAccount` (CAP-0051) WASM Hash** | `eeae2a8fcdedd17079d6ca524d50806588afb2cc42dcb3838ffa1a545bcac816` |
+| **Native XLM SAC / USDC SAC** | `CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA` / `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75` |
 
 ---
 
-## Screenshots
+## Local Setup & Development
 
-> Add 3–4 screenshots captured from iWallet Studio into `docs/screenshots/` before final push:
-> 1. `docs/screenshots/01-price-guard-block.png` — Pre-Execution CoinGecko Price Guard blocking `-6.8%` bad quote vs allowing live Jupiter swap
-> 2. `docs/screenshots/02-token-audit-citations.png` — Grounded Token-2022 Rug Shield memo with live tool traces & clickable CoinGecko citations
-> 3. `docs/screenshots/03-megafilter-squads.png` — CoinGecko Megafilter trap rejections & Squads V4 liquidity-sized rebalance proposal
-> 4. `docs/screenshots/04-devnet-programs.png` — Pinocchio PTB Simulator + Live Solana Explorer Groth16 & Pinocchio Devnet proofs
+### Prerequisites
 
----
+- **Node.js `>= 22`** and **`pnpm` `10+`**
+- **Optional (Smart Contracts):**
+  - [Sui CLI](https://docs.sui.io/guides/developer/getting-started/sui-install) for building/testing Move packages and compiling dynamic NFT Move templates
+  - Rust toolchain + [Stellar CLI](https://developers.stellar.org/docs/tools/cli) for `stellar-protocol/`
 
-## Local Setup & Verification
-
-Zero secrets are committed to this repository. Template environment files are provided at [`backend/.env.example`](./backend/.env.example) and [`frontend/.env.example`](./frontend/.env.example).
+### 1. Install Dependencies
 
 ```bash
-# 1. Configure environment variables (never commit real keys)
-cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env.local
-# Add COINGECKO_PRO_API_KEY (optional: falls back to public CoinGecko API) and OPENROUTER_API_KEY (optional: deterministic grounded fallback works without an LLM key)
-
-# 2. Install dependencies
 pnpm --dir backend install
 pnpm --dir frontend install
+pnpm --dir memory-worker install
+```
 
-# 3. Verify Rust Solana programs (Groth16 real snarkjs proof + Pinocchio LiteSVM E2E)
-cd solana-protocol && cargo test && cd ..
-cargo test --manifest-path solana-ptb-protocol/e2e-tests/Cargo.toml
+### 2. Configure Environment Files
 
-# 4. Run backend tests, typecheck, and build
+Never commit `.env`, `.env.local`, `.dev.vars`, or private keys. Copy the templates and populate required values:
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env.local
+```
+
+Minimum local settings:
+- **`frontend/.env.local`**: Set `NEXT_PUBLIC_BACKEND_URL=http://localhost:3001`, plus target `NEXT_PUBLIC_SUI_NETWORK` / `NEXT_PUBLIC_STELLAR_NETWORK` and package/SAC IDs from [`frontend/.env.example`](./frontend/.env.example).
+- **`backend/.env`**: Configure key groups from [`backend/.env.example`](./backend/.env.example):
+  - **Core & Auth:** `SESSION_SECRET` (32+ chars), `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY` (or `EMAIL_DEV_RETURN_CODE=true` for local-only email OTP testing).
+  - **AI & Voice:** `OPENROUTER_API_KEY`, `OPENAI_API_KEY` (embeddings), `GEMINI_API_KEY` (Gemini Live Voice).
+  - **Data & Memory (`memory-worker` + MemWal):** Set `CF_MEMORY_WORKER_URL=http://127.0.0.1:8787`, `CF_MEMORY_API_TOKEN`, and `EMBEDDING_DIMENSIONS=512` (defaults both `DB_BACKEND` and `MEMORY_STORE_BACKEND` to `cloudflare`). Put the matching `MEMORY_API_TOKEN=...` in `memory-worker/.dev.vars`. Optionally configure `MEMWAL_SERVER_URL` (`_DEVNET` / `_TESTNET` / `_MAINNET`), `MEMWAL_ACCOUNT_ID`, `MEMWAL_PRIVATE_KEY`, and `MEMWAL_VAULT_SECRET` for encrypted Walrus/MemWal AI memory & chat DAG backups.
+  - **Chains (Strictly Per-Environment):** Populate `*_DEVNET`, `*_TESTNET`, or `*_MAINNET` variables for Sui (`SUI_NETWORK`, `IWALLET_PACKAGE_ID_*`, `SUI_PRIVATE_KEY_*`) and Stellar (`STELLAR_NETWORK`, `STELLAR_VAULT_FACTORY_ID_*`, `STELLAR_RELAYER_SECRET_KEY_*`). Unscoped variables apply only to the active network so Testnet/Devnet IDs never leak onto Mainnet.
+  - **Optional Rails & Data:** `LINQ_API_KEY` / `LINQ_WEBHOOK_SECRET` (Nigeria NGN rails), `NEAR_INTENTS_API_KEY` (waives 1Click fee), `COINGECKO_PRO_API_KEY` / `COINGECKO_MCP_*`, `CARDANO_BLOCKFROST_PROJECT_ID`, and `EVM_RPC_URL_*` (public RPC fallbacks are built-in).
+
+If running against local-disk Cloudflare D1 (`CF_MEMORY_WORKER_URL=http://127.0.0.1:8787`), apply schemas once:
+
+```bash
+pnpm --dir memory-worker run schema:local
+```
+
+### 3. Boot the Full Local Stack
+
+Use [`scripts/dev-local.sh`](./scripts/dev-local.sh) to manage all local services together (reusing any healthy externally started servers):
+
+```bash
+./scripts/dev-local.sh              # Foreground (Ctrl+C stops all managed processes)
+./scripts/dev-local.sh --background # Background daemon mode
+./scripts/dev-local.sh --status     # Check HTTP health, stale backend builds, signer & platform users
+./scripts/dev-local.sh --stop       # Stop managed processes (add --force to free ports)
+```
+
+| Service | Local URL | Log File |
+| :--- | :--- | :--- |
+| Frontend (Next.js) | `http://localhost:3000` | `/tmp/iwallet-local/frontend.log` |
+| Backend (NestJS) | `http://localhost:3001` (`/health`) | `/tmp/iwallet-local/backend.log` |
+| Local Machine ZK Signer | `http://127.0.0.1:4789` (`/health`) | `/tmp/iwallet-local/local-signer.log` |
+| Local Cloudflare D1 Worker *(when `CF_MEMORY_WORKER_URL` is localhost)* | `http://127.0.0.1:8787` (`/v1/health`) | `/tmp/iwallet-local/local-d1.log` |
+
+---
+
+## Verification, Tests & Builds
+
+Run local verification before pushing upstream (see [`AGENTS.md`](./AGENTS.md)):
+
+```bash
+# 1. Backend tests, typecheck & production build
 cd backend
-npx tsx --test src/solana/solana-rail.spec.ts src/solana/solana-ptb.spec.ts src/coingecko-mcp/coingecko-mcp.spec.ts
+npx tsx --test src/suins_match.spec.ts
+# Or run specific rail/module suites (65+ *.spec.ts files under backend/src/):
+# npx tsx --test src/bills/bills.spec.ts src/near-intents/near-intents.spec.ts src/stellar/stellar-vault.spec.ts
 pnpm run typecheck && pnpm run build
 cd ..
 
-# 5. Build frontend and boot the full stack locally
+# 2. Frontend production build
 cd frontend && pnpm run build && cd ..
-./scripts/dev-local.sh
-# Open http://localhost:3000 (Chat/Voice Studio, Market Drawer -> Solana · CG, Settings -> Balances & Limits / Treasury / Watchers)
 
-# 6. Optional: Run the standalone Solana + CoinGecko MCP server for Claude/Cursor
-pnpm --dir backend run mcp:solana
+# 3. Cloudflare memory-worker typecheck, D1/FTS5/contract tests & SQLite query plans
+cd memory-worker && pnpm run typecheck && pnpm test && pnpm run explain && cd ..
+
+# 4. Smart contract test suites (optional)
+cd stellar-protocol && cargo test && stellar contract build && cd ..
+cd iwallet-protocol && sui move test && cd ..
+
+# 5. Verify running local stack
+./scripts/dev-local.sh --status
 ```
-
-See also:
-- [`solana-protocol/README.md`](./solana-protocol/README.md) — Detailed BN254 Groth16 ZK Vault & CoinGecko Rail guide
-- [`solana-ptb-protocol/README.md`](./solana-ptb-protocol/README.md) — Pinocchio 0.12 Atomic PTB Router & LiteSVM guide
 
 ---
 
-<details>
-<summary><strong>Background: Original iWallet Multi-Chain Core Architecture (Pre-Dec 1 Sui Foundation)</strong></summary>
+## Federated MCP Servers & Local Signer CLI
 
-iWallet's original core established client-side Groth16 genesis (`IdentityHash = Poseidon(w)`), device-local witness custody with WebAuthn Passkey authorization, BN254 scalar field bitmasking (`0x1F` MSB truncation + Little-Endian reversal for Keccak256 intent binding), and sponsored PTB composability on Sui. The Solana rail built Dec 11–15, 2026 brings this same non-custodial ZK authorization philosophy natively to Solana with domain-separated witnesses (`w_solana = Poseidon(w_master, 2)`), Solana `alt_bn128` verification, Pinocchio atomic PTBs, and CoinGecko deterministic market guardrails.
+### Standalone Stdio MCP Servers
 
-</details>
+`backend/` exposes five domain-isolated MCP servers via [`backend/src/mcp/servers/stdio-runner.ts`](./backend/src/mcp/servers/stdio-runner.ts) (plus the legacy unified entrypoint `pnpm --dir backend run mcp`):
 
-*Data by [CoinGecko API](https://www.coingecko.com/en/api).*
+| Script | Domain | Scope |
+| :--- | :--- | :--- |
+| `pnpm --dir backend run mcp:spot-perps` | `spot-perps` | Spot routing, DeepBook/Cetus/Bluefin7k quotes, perpetuals & market intelligence |
+| `pnpm --dir backend run mcp:yield-lp` | `yield-lp` | Yield, LP positions, and liquidity tooling |
+| `pnpm --dir backend run mcp:prediction` | `prediction` | On-chain prediction markets |
+| `pnpm --dir backend run mcp:wallet-kiosk-launch` | `wallet-kiosk-launch` | ZK vault transfers, SuiNS, NFT Kiosk, token launches, Sui Guard & CoinGecko MCP bridge |
+| `pnpm --dir backend run mcp:stellar` | `stellar-soroban` | Stellar Soroban ZK vault, CAP-0051 Passkey account, swaps & Always Watching alerts |
+
+Set `IWALLET_BOUND_USER` (JSON auth principal) in the subprocess environment when binding a stdio MCP server to a specific user identity.
+
+### Local Machine ZK Signer
+
+For desktop local-first custody outside browser storage (`~/.iwallet/zk-keys/`):
+
+```bash
+pnpm --dir backend run signer        # Start loopback signer daemon on http://127.0.0.1:4789
+pnpm --dir backend run signer:list   # List keys in ~/.iwallet/zk-keys/
+pnpm --dir backend run signer:import # Import an exported .iwallet-key.json
+```
+
+---
+
+## Production Deployment Topology
+
+| Service | Host | Root Directory | Build / Deploy Config |
+| :--- | :--- | :--- | :--- |
+| **Frontend** | Vercel | `frontend/` | [`frontend/vercel.json`](./frontend/vercel.json) (`pnpm install --frozen-lockfile && pnpm run build`) |
+| **Backend** | Railway | `backend/` | [`backend/railway.json`](./backend/railway.json) + [`backend/Dockerfile`](./backend/Dockerfile) (Node 22 + pinned Linux Sui CLI & pre-warmed Move 2024 cache, healthcheck `/health`) |
+| **Memory & App DB** | Cloudflare Workers | `memory-worker/` | [`memory-worker/wrangler.jsonc`](./memory-worker/wrangler.jsonc) — `pnpm --dir memory-worker run deploy:prod` (isolated `iwallet-memory-prod` / `iwallet-app-db-prod` D1 + `512`-d Vectorize indexes) |
+
+---
+
+## Further Documentation
+
+- [`AGENTS.md`](./AGENTS.md) — Local-first UX verification & push workflow rules
+- [`memory-worker/README.md`](./memory-worker/README.md) — Cloudflare D1 + Vectorize architecture, tenancy, scoring, provisioning & migration
+- [`stellar-protocol/README.md`](./stellar-protocol/README.md) — Soroban BN254 Groth16 Vault, Factory & Testnet/Mainnet contract tooling
+- [`docs/PASSKEY_AND_MAINNET_FAQ.md`](./docs/PASSKEY_AND_MAINNET_FAQ.md) — `iwallet.finance` WebAuthn `rpId`, zero-gas balance sweep, domain recovery & Stellar CAP-0051 Passkey guardrails
+- [`docs/SYSTEM_ARCHITECTURE.md`](./docs/SYSTEM_ARCHITECTURE.md) — Detailed backend & protocol architecture notes
+- [`docs/AUTOPILOT_ARCHITECTURE.md`](./docs/AUTOPILOT_ARCHITECTURE.md) & [`docs/DELEGATION_MODEL.md`](./docs/DELEGATION_MODEL.md) — Delegated trading session & spend-policy design
+
+---
+
+*Market data includes live feeds powered by [CoinGecko API](https://www.coingecko.com/en/api).*
