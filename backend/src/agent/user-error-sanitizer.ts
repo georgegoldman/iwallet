@@ -23,7 +23,7 @@ const INTERNAL_LLM_PROVIDER_LEAK_RE =
   /(?:credit_balance_exhausted|insufficient_quota|no credits remaining|add credits to continue|exceeded your current quota|platform\.openai\.com|api\.openai\.com|openrouter\.ai|invalid_api_key|incorrect api key provided|rate limit reached for|openai\s+api\s+error)/i;
 
 const INTERNAL_TECHNICAL_LEAK_RE =
-  /(?:GAS_STATION_LOW_SUI|GAS_STATION_UNAVAILABLE|InsufficientGas|insufficient\s+MIST\s+for\s+gas|Transaction resolution failed|exceed_egress_quota|spend\s+caps?|upgrade\s+their\s+plan|service\s+for\s+this\s+project\s+is\s+restricted|cf-db|memory-worker|D1_ERROR|SQLITE_|supabase|getIWalletAgentsForUser|getUserRecordByAddressOrEmail|PGRST\d+|Could not find the table\s+'[^']+'\s+in the schema cache|relation\s+"[^"]+"\s+does not exist|Unknown federated MCP tool|MCP error -\d+|MCP session subprocess exited|iwallet-[a-z0-9-]+-mcp|faucet\.sui\.io|deploymentMode\s*=|sui move build|ECONNREFUSED|ETIMEDOUT|Cannot read properties of|TypeError:|ReferenceError:|"_mcp"\s*:|"errorCode"\s*:|"ok"\s*:\s*false|credit_balance_exhausted|insufficient_quota|no credits remaining|add credits to continue|exceeded your current quota|platform\.openai\.com|api\.openai\.com|openrouter\.ai|invalid_api_key|incorrect api key provided)/i;
+  /(?:GAS_STATION_LOW_SUI|GAS_STATION_UNAVAILABLE|InsufficientGas|insufficient\s+MIST\s+for\s+gas|Transaction resolution failed|exceed_egress_quota|spend\s+caps?|upgrade\s+their\s+plan|service\s+for\s+this\s+project\s+is\s+restricted|cf-db|memory-worker|D1_ERROR|SQLITE_|supabase|getIWalletAgentsForUser|getUserRecordByAddressOrEmail|PGRST\d+|Could not find the table\s+'[^']+'\s+in the schema cache|relation\s+"[^"]+"\s+does not exist|Unknown federated MCP tool|MCP error -\d+|MCP session subprocess exited|iwallet-[a-z0-9-]+-mcp|faucet\.sui\.io|deploymentMode\s*=|sui move build|LINQ_API_KEY|backend\/\.env|ECONNREFUSED|ETIMEDOUT|Cannot read properties of|TypeError:|ReferenceError:|"_mcp"\s*:|"errorCode"\s*:|"ok"\s*:\s*false|credit_balance_exhausted|insufficient_quota|no credits remaining|add credits to continue|exceeded your current quota|platform\.openai\.com|api\.openai\.com|openrouter\.ai|invalid_api_key|incorrect api key provided)/i;
 
 const NFT_TOOL_NAMES = new Set([
   'launch_nft_collection',
@@ -73,6 +73,15 @@ const PREDICTION_TOOL_NAMES = new Set([
   'place_prediction_bet',
   'redeem_prediction_winnings',
   'resolve_prediction_market',
+]);
+
+const NAIRA_TOOL_NAMES = new Set([
+  'naira_onramp_quote',
+  'naira_onramp_create',
+  'naira_onramp_status',
+  'naira_offramp_quote',
+  'naira_offramp_create',
+  'naira_offramp_status',
 ]);
 
 /**
@@ -161,6 +170,9 @@ export function buildFriendlyErrorForTool(toolName?: string | null): string {
   }
   if (PREDICTION_TOOL_NAMES.has(tool)) {
     return 'There was a problem completing your prediction market request. Please try again in a moment.';
+  }
+  if (NAIRA_TOOL_NAMES.has(tool)) {
+    return 'There was a problem connecting to the ₦ Naira bank transfer service. Please try again in a moment.';
   }
   return 'There was a problem completing your request. Please try again in a moment.';
 }
@@ -345,18 +357,40 @@ export function unwrapUserActionableToolError(
     };
   }
 
-  // If the tool returned a structured error envelope with any other failure (e.g. validation or
-  // unexpected NFT failure), ensure we never leave raw JSON exposed.
+  // If the tool returned a structured error envelope with any other failure (e.g. validation,
+  // KYC requirement, missing multi-turn onramp/offramp fields, or unexpected NFT failure),
+  // preserve safe user-actionable guidance and ensure we never leave raw JSON exposed.
   if (env && env.ok === false) {
+    let rawObj: Record<string, unknown> | null = null;
+    if (raw.startsWith('{') && raw.endsWith('}')) {
+      try {
+        const p = JSON.parse(raw);
+        if (p && typeof p === 'object' && !Array.isArray(p)) {
+          rawObj = p as Record<string, unknown>;
+        }
+      } catch {
+        // ignore
+      }
+    }
     const clean = stripTechnicalErrorPrefixes(effectiveMessage);
     const looksHumanSafe =
       Boolean(clean) &&
       !clean.startsWith('{') &&
       !INTERNAL_TECHNICAL_LEAK_RE.test(clean) &&
-      clean.length <= 240;
+      clean.length <= 360;
+    const isActionableNairaPrompt = Boolean(
+      rawObj &&
+        (rawObj.kycRequired === true ||
+          rawObj.needsOnrampDetails === true ||
+          rawObj.needsBankDetails === true ||
+          rawObj.insufficientBalance === true ||
+          String(rawObj.code || '').toLowerCase() === 'kyc_required' ||
+          NAIRA_TOOL_NAMES.has(effectiveTool.toLowerCase()))
+    );
     if (
       looksHumanSafe &&
-      (effectiveCode === 'VALIDATION_ERROR' ||
+      (isActionableNairaPrompt ||
+        effectiveCode === 'VALIDATION_ERROR' ||
         effectiveCode === 'LOCKED_IN_KIOSK' ||
         effectiveCode === 'SOULBOUND_NON_TRANSFERABLE' ||
         effectiveCode === 'FORBIDDEN_OWNERSHIP' ||
@@ -366,7 +400,9 @@ export function unwrapUserActionableToolError(
       return {
         handled: true,
         isInternal: false,
-        errorCode: effectiveCode,
+        errorCode:
+          effectiveCode ||
+          (rawObj?.kycRequired === true ? 'KYC_REQUIRED' : 'VALIDATION_ERROR'),
         reply: clean,
       };
     }

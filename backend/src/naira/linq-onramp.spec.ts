@@ -473,3 +473,150 @@ test('AI voice/chat context router isolates ₦ Naira onramp turns cleanly and b
   assert.ok(receipt?.metrics.some((m) => m.label === 'Virtual Account (NUBAN)' && m.value === '9375364936'));
   assert.ok(receipt?.metrics.some((m) => m.label.includes('0.1%') && m.value === '₦15.00'));
 });
+
+test('Voice AI onramp channel: worker env propagation, spoken routing, multi-turn follow-ups, error preservation & anti-double-ask', async () => {
+  const { buildScopedWorkerEnv } = await import('../mcp/worker/session-runner.js');
+  const { classifyTurnDomains, tryDeterministicToolReply } = await import('../agent/context-engine.js');
+  const { unwrapUserActionableToolError } = await import('../agent/user-error-sanitizer.js');
+  const {
+    normalizeVoiceAsrTranscript,
+    isSkippedActionableLiveVoiceTurn,
+    buildFriendlyWorkerStatus,
+  } = await import('../live-voice/live-voice.service.js');
+  const { detectReadOnlyFastLane } = await import('../orchestrator/scheduler.js');
+
+  // 1. Isolated MCP worker subprocess MUST inherit LINQ_* and XLM oracle keys so naira_onramp_create works in production
+  const prevLinqKey = process.env.LINQ_API_KEY;
+  const prevLinqBase = process.env.LINQ_API_BASE_URL;
+  const prevCoinStats = process.env.COINSTATS_API_KEY;
+  process.env.LINQ_API_KEY = 'linq_live_test_key';
+  process.env.LINQ_API_BASE_URL = 'https://linq.example';
+  process.env.COINSTATS_API_KEY = 'cs_test_key';
+  try {
+    const workerEnv = buildScopedWorkerEnv('sess_onramp_1', {
+      address: '0x7d20dcdb2bca4f508ea9613994683eb4e76e9c4ed371169677c1be02aaf0b58e',
+      gmail: 'voice@example.com',
+      sub: 'voice-sub',
+      kind: 'user',
+    });
+    assert.equal(workerEnv.LINQ_API_KEY, 'linq_live_test_key');
+    assert.equal(workerEnv.LINQ_API_BASE_URL, 'https://linq.example');
+    assert.equal(workerEnv.COINSTATS_API_KEY, 'cs_test_key');
+  } finally {
+    if (prevLinqKey === undefined) delete process.env.LINQ_API_KEY;
+    else process.env.LINQ_API_KEY = prevLinqKey;
+    if (prevLinqBase === undefined) delete process.env.LINQ_API_BASE_URL;
+    else process.env.LINQ_API_BASE_URL = prevLinqBase;
+    if (prevCoinStats === undefined) delete process.env.COINSTATS_API_KEY;
+    else process.env.COINSTATS_API_KEY = prevCoinStats;
+  }
+
+  // 2. Spoken ASR normalization for onramp / Naira / NUBAN / spoken thousands
+  assert.equal(
+    normalizeVoiceAsrTranscript('I want to on ramp five thousand nai ra to my Sui vault'),
+    'I want to onramp 5000 naira to my Sui vault'
+  );
+  assert.equal(
+    normalizeVoiceAsrTranscript('deposit 10 k naira via new ban'),
+    'deposit 10000 naira via NUBAN'
+  );
+
+  // 3. Natural spoken onramp phrasings route strictly to naira_onramp (never wallet_balance or stellar_testnet_faucet)
+  for (const phrase of [
+    'Fund my wallet with Naira',
+    'Fund my Sui vault with 10,000 Naira',
+    'Fund my Stellar vault with 5k Naira',
+    'I want to use the onramp channel',
+    'Add 15,000 naira to my account',
+    'Top up my wallet via bank transfer',
+    'Pay @david with ₦5,000',
+    'Deposit 5k naira into my Sui wallet',
+  ]) {
+    const domains = classifyTurnDomains(phrase);
+    assert.deepEqual([...domains], ['naira_onramp'], `Expected naira_onramp for: ${phrase}`);
+    const fast = detectReadOnlyFastLane(phrase, []);
+    assert.equal(fast?.specialist, 'onramp', `Expected onramp specialist for: ${phrase}`);
+    assert.equal(fast?.capability, 'naira_onramp_create', `Expected naira_onramp_create for: ${phrase}`);
+  }
+
+  // 4. Stale offramp history MUST NOT hijack an explicit current-turn onramp request
+  const staleOfframpHistory = [
+    { role: 'user' as const, content: 'Cash out ₦10,000 to my OPay account 8012345678' },
+    { role: 'assistant' as const, content: 'Locked your OPay bank payout via Linq.' },
+  ];
+  assert.deepEqual(
+    [...classifyTurnDomains('Onramp 5,000 naira', staleOfframpHistory)],
+    ['naira_onramp']
+  );
+
+  // 5. Multi-turn onramp clarification answers (including "10 USDC to Sui") stay on naira_onramp (never hijacked to deepbook_trade)
+  const onrampClarifyHistory = [
+    { role: 'user' as const, content: 'I want to onramp' },
+    {
+      role: 'assistant' as const,
+      content: 'How much Naira (or USDC/XLM) would you like to deposit, and should it go into your Sui Vault or Stellar Vault?',
+    },
+  ];
+  assert.deepEqual(
+    [...classifyTurnDomains('10 USDC to Sui', onrampClarifyHistory)],
+    ['naira_onramp']
+  );
+  assert.deepEqual(
+    [...classifyTurnDomains('Put 15,000 naira into my Sui wallet please, let us do USDC on Sui right now', onrampClarifyHistory)],
+    ['naira_onramp']
+  );
+
+  // 6. Live Voice skipped-turn guard: avoids double-asking on clean incomplete opener, recovers refusals & complete asks
+  assert.equal(
+    isSkippedActionableLiveVoiceTurn(
+      'I want to onramp',
+      'How much Naira would you like to deposit, and should it go to your Sui or Stellar vault?'
+    ),
+    false
+  );
+  assert.equal(
+    isSkippedActionableLiveVoiceTurn(
+      'I want to onramp',
+      "I'm sorry, Naira onramping is not supported right now."
+    ),
+    true
+  );
+  assert.equal(
+    isSkippedActionableLiveVoiceTurn(
+      'Onramp 10,000 naira to my Sui vault',
+      'Sure, I will set that up.'
+    ),
+    true
+  );
+  assert.ok(
+    buildFriendlyWorkerStatus([
+      { name: 'execute_iwallet_action', args: { request: 'Fund my Sui wallet with 10,000 naira' } } as any,
+    ]).includes('Naira bank account')
+  );
+
+  // 7. Error sanitizer preserves actionable KYC & missing-detail prompts while masking raw env leaks
+  const kycStep = {
+    tool: 'naira_onramp_create',
+    args: { amountNgn: 10000, destinationChain: 'sui' },
+    result: JSON.stringify({
+      ok: false,
+      kycRequired: true,
+      code: 'kyc_required',
+      message: 'One-time Identity & KYC verification is required. Go to Settings → Identity & KYC (/settings?tab=kyc).',
+    }),
+  };
+  const kycUnwrapped = unwrapUserActionableToolError(kycStep);
+  assert.equal(kycUnwrapped.handled, true);
+  assert.equal(kycUnwrapped.isInternal, false);
+  assert.ok(kycUnwrapped.reply?.includes('/settings?tab=kyc'));
+  assert.equal(tryDeterministicToolReply([kycStep]), JSON.parse(kycStep.result).message);
+
+  const envLeakUnwrapped = unwrapUserActionableToolError({
+    tool: 'naira_onramp_create',
+    result: 'naira_onramp_create failed: LINQ_API_KEY is not configured in backend/.env yet.',
+  });
+  assert.equal(envLeakUnwrapped.handled, true);
+  assert.equal(envLeakUnwrapped.isInternal, true);
+  assert.ok(!envLeakUnwrapped.reply?.includes('LINQ_API_KEY'));
+  assert.ok(envLeakUnwrapped.reply?.includes('Naira bank transfer'));
+});

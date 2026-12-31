@@ -979,8 +979,16 @@ export async function appendChatTurnToUserRecordInDb(params: {
   const txOnlyReceipts = Array.isArray(params.receipts)
     ? params.receipts.filter(
         (r) =>
-          Array.isArray(r?.transactions) &&
-          r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))
+          (Array.isArray(r?.transactions) &&
+            r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
+          (Array.isArray(r?.objects) &&
+            r.objects.some((obj: any) =>
+              /linq\s+(?:offramp\s+)?order\s+id/i.test(String(obj?.label || ''))
+            )) ||
+          (Array.isArray(r?.metrics) &&
+            r.metrics.some((m: any) =>
+              /virtual\s+account\s*\(nuban\)|nuban\s+account/i.test(String(m?.label || ''))
+            ))
       )
     : [];
 

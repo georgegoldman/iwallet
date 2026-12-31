@@ -544,8 +544,14 @@ export class LinqOnrampService {
     return key;
   }
 
+  /**
+   * Always merges fresh persisted orders from storage so orders created inside isolated
+   * MCP tool subprocesses (`naira_onramp_create`) are immediately visible to the main
+   * NestJS API (`naira_onramp_status`, `GET /api/naira/orders`, `POST /api/naira/webhooks/linq`)
+   * without cross-process stale cache or overwrite races.
+   */
   private async ensureOrdersHydrated(): Promise<void> {
-    if (this.hydrated || this.disablePersistence) {
+    if (this.disablePersistence) {
       this.hydrated = true;
       return;
     }
@@ -556,7 +562,48 @@ export class LinqOnrampService {
       const parsed = JSON.parse(raw) as LinqB2BOnrampOrder[];
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          if (item?.orderId) this.ordersById.set(item.orderId, item);
+          if (!item?.orderId) continue;
+          const existing = this.ordersById.get(item.orderId);
+          if (!existing) {
+            this.ordersById.set(item.orderId, item);
+            continue;
+          }
+          const itemUpdated = item.updatedAt || '';
+          const existingUpdated = existing.updatedAt || '';
+          if (
+            itemUpdated > existingUpdated ||
+            (item.terminal && !existing.terminal) ||
+            (item.completed && !existing.completed)
+          ) {
+            this.ordersById.set(item.orderId, {
+              ...existing,
+              ...item,
+              ownerGmail: item.ownerGmail ?? existing.ownerGmail ?? null,
+              ownerAddress: item.ownerAddress ?? existing.ownerAddress ?? null,
+              ownerIdentityId: item.ownerIdentityId ?? existing.ownerIdentityId ?? null,
+              settledNotificationSent: Boolean(
+                item.settledNotificationSent || existing.settledNotificationSent
+              ),
+              platformFeeRecorded: Boolean(
+                item.platformFeeRecorded || existing.platformFeeRecorded
+              ),
+            });
+          } else {
+            // Preserve richer metadata written by another process without reverting newer status
+            this.ordersById.set(item.orderId, {
+              ...item,
+              ...existing,
+              ownerGmail: existing.ownerGmail ?? item.ownerGmail ?? null,
+              ownerAddress: existing.ownerAddress ?? item.ownerAddress ?? null,
+              ownerIdentityId: existing.ownerIdentityId ?? item.ownerIdentityId ?? null,
+              settledNotificationSent: Boolean(
+                existing.settledNotificationSent || item.settledNotificationSent
+              ),
+              platformFeeRecorded: Boolean(
+                existing.platformFeeRecorded || item.platformFeeRecorded
+              ),
+            });
+          }
         }
       }
     } catch {
@@ -581,7 +628,7 @@ export class LinqOnrampService {
   }
 
   private async ensureVerifiedCustomersHydrated(): Promise<void> {
-    if (this.verifiedCustomersHydrated || this.disablePersistence) {
+    if (this.disablePersistence) {
       this.verifiedCustomersHydrated = true;
       return;
     }
@@ -1449,7 +1496,8 @@ export class LinqOnrampService {
       if (
         code === 'customer_not_found' ||
         code === 'kyc_required' ||
-        /unknown\s+customerref|create\s+the\s+customer\s+first|b2b\/customers|verify.*nin|kyc\s+(?:is\s+)?required|not\s+verified/i.test(
+        res.status === 428 ||
+        /unknown\s+customerref|create\s+the\s+customer\s+first|b2b\/customers|verify.*nin|nin\s+(?:is\s+)?required|kyc\s+(?:is\s+)?(?:required|pending|incomplete|unverified)|not\s+verified/i.test(
           msg
         )
       ) {

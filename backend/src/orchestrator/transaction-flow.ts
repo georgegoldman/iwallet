@@ -357,6 +357,49 @@ export function assessTransactionFlowAndComplexity(params: {
   }
 
   // ---------------------------------------------------------------------------
+  // 3A. Dedicated ₦ Naira Onramp (`onramp`) & Offramp (`offramp`) flows
+  //     Prevent fiat-to-crypto NUBAN deposits from ever falling through to Sui transfer flows.
+  // ---------------------------------------------------------------------------
+  if (domains.size === 1 && domains.has('naira_onramp')) {
+    const isStatus =
+      /\b(?:status|sta\s*tus|check|track|pending|did\s+(?:it|my)|history|orders?|update(?:\s+(?:in|of|on))?\s+(?:the\s+|my\s+)?(?:transaction|deposit|order|on[- ]?ramp)|what(?:'s|\s+is|\s+was)\s+the\s+update)\b/i.test(
+        clean
+      );
+    const isQuoteOnly =
+      /\b(?:rate|quote|how\s+much|price|estimate)\b/i.test(clean) &&
+      !/\b(?:deposit|fund|top\s*up|buy|create|generate|open|start|on[- ]?ramp|pay|send)\b/i.test(clean);
+    const capability = isStatus
+      ? 'naira_onramp_status'
+      : isQuoteOnly
+        ? 'naira_onramp_quote'
+        : 'naira_onramp_create';
+    return {
+      complexity: 'simple_read',
+      complexityScore: 1,
+      executionStrategy: 'fast_lane_read',
+      summary: `Naira Onramp Agent (${capability})`,
+      boundRails,
+      groundedCrossChain: null,
+      stages: [
+        {
+          step: 1,
+          specialist: 'onramp',
+          capability,
+          rail: 'multi',
+          kind: 'read',
+          purpose:
+            capability === 'naira_onramp_create'
+              ? 'Generate one-time Nigerian NUBAN virtual bank account via Linq delivering into Sui or Stellar vault'
+              : capability === 'naira_onramp_quote'
+                ? 'Quote live Linq NGN/USD and NGN/XLM onramp exchange rate and progressive fee'
+                : 'Check live Linq Naira onramp settlement status',
+        },
+      ],
+      tasks: [],
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // 3B. Dedicated Scheduled Payments Agent (`scheduler`) flow
   //     Handles one-time future payments, recurring bills/allowances/payroll,
   //     incoming-funds debts/promises, to-get reserves, and schedule management

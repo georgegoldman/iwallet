@@ -32,7 +32,7 @@ import type {
 } from './bills.types.js';
 
 const STORAGE_KEY = 'iwallet_scheduled_obligations_v1';
-const SCHEDULER_INTERVAL_MS = 60_000;
+const SCHEDULER_INTERVAL_MS = 15_000;
 const APPROX_USD_PRICES: Record<string, number> = {
   USDC: 1,
   USDT: 1,
@@ -1412,6 +1412,63 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
         summary,
       };
     });
+  }
+
+  /** Lists ephemeral (<72h) due / drafted / reminded scheduled payment & reminder notifications for a user. */
+  async listRecentNotificationsForUser(user: AuthUser): Promise<SystemAlertWsPayload[]> {
+    await this.syncFromStorage();
+    await this.evaluateDueAndExpiredForOwner(user);
+    const nowMs = this.nowFn();
+    const cutoffMs = nowMs - 72 * 3_600_000;
+    const out: SystemAlertWsPayload[] = [];
+    for (const ob of this.obligationsById.values()) {
+      if (!this.matchesUserOwnership(ob, user)) continue;
+      if (ob.status === 'paid' || ob.status === 'cancelled' || ob.status === 'paused') continue;
+      const latestTriggerIso = ob.lastDraftedAt || ob.lastReminderAt || ob.updatedAt;
+      const latestMs = Date.parse(latestTriggerIso || '');
+      if (!Number.isFinite(latestMs) || latestMs < cutoffMs) continue;
+      const isDueOrDrafted = ob.status === 'due' || ob.status === 'drafted';
+      const hasRecentReminder = Boolean(ob.lastReminderAt && Date.parse(ob.lastReminderAt) >= cutoffMs);
+      if (!isDueOrDrafted && !hasRecentReminder) continue;
+
+      const amtLabel = ob.totalAmount > 0 ? ` (${ob.totalAmount} ${ob.asset})` : '';
+      const actionHint =
+        ob.recipients.length > 1
+          ? `${ob.recipients.length} recipients ready`
+          : ob.recipients.length === 1
+            ? `to ${ob.recipients[0]!.target}`
+            : ob.actionPrompt
+              ? `"${ob.actionPrompt}"`
+              : ob.kind === 'reminder'
+                ? 'transaction reminder ready'
+                : 'reserved in drafts';
+      const title =
+        ob.status === 'drafted' && ob.totalAmount > 0
+          ? `Funds Drafted: ${ob.title}${amtLabel}`
+          : ob.status === 'due'
+            ? ob.kind === 'reminder'
+              ? `Reminder Due: ${ob.title}${amtLabel}`
+              : `Payment Due Now: ${ob.title}${amtLabel}`
+            : `Upcoming ${ob.kind}: ${ob.title}${amtLabel}`;
+      const summary = isDueOrDrafted
+        ? `${ob.title}${amtLabel} (${actionHint}) is due now. Open Schedules & Reminders to run it in one tap.`
+        : `${ob.title}${amtLabel} (${actionHint}) is coming up soon.`;
+
+      out.push({
+        id: `obl-alert-${ob.id}-${ob.status}-${latestMs}`,
+        chain: ob.chain,
+        source: 'system_bg',
+        kind: 'system_notice',
+        severity: isDueOrDrafted ? 'high' : 'warning',
+        title,
+        summary,
+        body: summary,
+        createdAt: latestTriggerIso,
+        symbol: ob.asset,
+        primaryUrl: '/chat?openBills=1',
+      });
+    }
+    return out.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 20);
   }
 
   /** Allows authenticated user to test incoming-funds auto-drafting for their promises & to-get list. */

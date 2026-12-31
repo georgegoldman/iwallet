@@ -526,6 +526,90 @@ async function clearPendingOfframpDraft(customerRef: string): Promise<void> {
   );
 }
 
+interface PendingOnrampDraft {
+  destinationChain?: 'sui' | 'stellar';
+  asset?: string;
+  recipient?: string;
+  amountNgn?: number;
+  amountUsd?: number;
+  amountCrypto?: number;
+  updatedAt: number;
+}
+
+const PENDING_ONRAMP_DRAFTS = new Map<string, PendingOnrampDraft>();
+const PENDING_ONRAMP_TTL_MS = 10 * 60 * 1000;
+
+async function readMergedOnrampDraft(
+  customerRef: string,
+  incoming: {
+    destinationChain?: 'sui' | 'stellar';
+    asset?: string;
+    recipient?: string;
+    amountNgn?: number;
+    amountUsd?: number;
+    amountCrypto?: number;
+  }
+): Promise<PendingOnrampDraft> {
+  const now = Date.now();
+  const dbKey = `linq_onramp_draft_v1:${customerRef}`;
+  let prev = PENDING_ONRAMP_DRAFTS.get(customerRef);
+  if (!prev) {
+    try {
+      const raw = await getProtocolObjectId(dbKey, '');
+      if (raw) {
+        const parsed = JSON.parse(raw) as PendingOnrampDraft;
+        if (parsed && typeof parsed.updatedAt === 'number') prev = parsed;
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+  const base: PendingOnrampDraft =
+    prev && now - prev.updatedAt <= PENDING_ONRAMP_TTL_MS ? prev : { updatedAt: now };
+
+  const hasNewAmount =
+    (incoming.amountNgn && Number.isFinite(incoming.amountNgn) && incoming.amountNgn > 0) ||
+    (incoming.amountUsd && Number.isFinite(incoming.amountUsd) && incoming.amountUsd > 0) ||
+    (incoming.amountCrypto && Number.isFinite(incoming.amountCrypto) && incoming.amountCrypto > 0);
+
+  const rawIncomingRecipient = String(incoming.recipient || '').trim();
+  const isExplicitSelf = /^(?:me|my|myself|self|my\s+vault|my\s+wallet)$/i.test(rawIncomingRecipient);
+
+  const merged: PendingOnrampDraft = {
+    destinationChain: incoming.destinationChain || base.destinationChain,
+    asset: incoming.asset?.trim() || base.asset,
+    recipient: isExplicitSelf ? undefined : rawIncomingRecipient || base.recipient,
+    amountNgn: hasNewAmount
+      ? incoming.amountNgn && incoming.amountNgn > 0
+        ? incoming.amountNgn
+        : undefined
+      : base.amountNgn,
+    amountUsd: hasNewAmount
+      ? incoming.amountUsd && incoming.amountUsd > 0
+        ? incoming.amountUsd
+        : undefined
+      : base.amountUsd,
+    amountCrypto: hasNewAmount
+      ? incoming.amountCrypto && incoming.amountCrypto > 0
+        ? incoming.amountCrypto
+        : undefined
+      : base.amountCrypto,
+    updatedAt: now,
+  };
+  PENDING_ONRAMP_DRAFTS.set(customerRef, merged);
+  await saveProtocolObjectId(dbKey, JSON.stringify(merged), 'Temporary multi-turn onramp draft').catch(
+    () => {}
+  );
+  return merged;
+}
+
+async function clearPendingOnrampDraft(customerRef: string): Promise<void> {
+  PENDING_ONRAMP_DRAFTS.delete(customerRef);
+  await saveProtocolObjectId(`linq_onramp_draft_v1:${customerRef}`, '', 'Cleared onramp draft').catch(
+    () => {}
+  );
+}
+
 function resolveLinqAssetFromArgs(args: {
   asset?: string;
   destinationChain?: string;
@@ -542,19 +626,14 @@ function resolveLinqAssetFromArgs(args: {
   return 'sui';
 }
 
-async function resolveCallerDestinationAddress(asset: LinqOnrampAsset): Promise<{
-  walletAddress: string;
+async function resolveCallerOnrampIdentity(user: AuthUser): Promise<{
   ownerGmail: string | null;
   ownerAddress: string | null;
   ownerIdentityId: string | null;
   customerRef: string;
+  suiAddress: string | null;
+  stellarAddress: string | null;
 }> {
-  const ctx = currentExecutionContext();
-  const user = ctx?.user;
-  if (!user) {
-    throw new Error('Sign in with Google first to use ₦ Naira bank onramping.');
-  }
-
   const principalEmailOrSub = user.gmail || user.sub || user.address || '';
   const customerRef = deriveLinqCustomerRef(principalEmailOrSub);
 
@@ -564,24 +643,9 @@ async function resolveCallerDestinationAddress(asset: LinqOnrampAsset): Promise<
     { requireSpendCredentials: false }
   ).catch(() => null);
   const ownerIdentityId = (ownAgent?.identity_id || user.agentId || '').trim() || null;
+  const suiCandidate = (ownerIdentityId || user.address || '').trim();
+  const suiAddress = /^0x[0-9a-fA-F]{64}$/.test(suiCandidate) ? suiCandidate : null;
 
-  if (asset === 'sui') {
-    const suiAddr = (ownerIdentityId || user.address || '').trim();
-    if (!/^0x[0-9a-fA-F]{64}$/.test(suiAddr)) {
-      throw new Error(
-        'Your Sui Vault is not activated yet. Complete Passkey onboarding first before onramping to Sui.'
-      );
-    }
-    return {
-      walletAddress: suiAddr,
-      ownerGmail: user.gmail || null,
-      ownerAddress: user.address || null,
-      ownerIdentityId,
-      customerRef,
-    };
-  }
-
-  // Stellar destination: resolve caller's classic G... owner address
   const lookupKeys = [user.gmail, user.address, ownerIdentityId, user.sub].filter(
     (k): k is string => Boolean(k && k.trim())
   );
@@ -594,22 +658,18 @@ async function resolveCallerDestinationAddress(asset: LinqOnrampAsset): Promise<
   const deviceOwner =
     lookupKeys.length > 0 ? resolveBoundStellarDeviceOwnerForUser(lookupKeys) : null;
   const vaultOwner = lookupKeys.length > 0 ? resolveBoundStellarOwnerForUser(lookupKeys) : null;
-  const stellarAddr = String(
+  const stellarCandidate = String(
     binding?.owner_address || deviceOwner || vaultOwner || ''
   ).trim();
-
-  if (!/^G[A-Z2-7]{55}$/.test(stellarAddr)) {
-    throw new Error(
-      'Your Stellar Vault is not linked yet. Activate Stellar in Settings or choose your Sui Vault for this Naira deposit.'
-    );
-  }
+  const stellarAddress = /^G[A-Z2-7]{55}$/.test(stellarCandidate) ? stellarCandidate : null;
 
   return {
-    walletAddress: stellarAddr,
     ownerGmail: user.gmail || null,
     ownerAddress: user.address || null,
     ownerIdentityId,
     customerRef,
+    suiAddress,
+    stellarAddress,
   };
 }
 
@@ -642,6 +702,11 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
         .positive()
         .optional()
         .describe('Optional Naira amount to estimate (e.g. 25000)'),
+      amountUsd: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Optional USD amount to estimate (e.g. 10)'),
       amountCrypto: z
         .number()
         .positive()
@@ -655,9 +720,13 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
         const cryptoAmt =
           args.amountCrypto && args.amountCrypto > 0
             ? Number(args.amountCrypto)
-            : args.amountNgn && args.amountNgn > 0
-              ? Number((args.amountNgn / quote.rateNgnPerAsset).toFixed(asset === 'xlm' ? 4 : 6))
-              : 10;
+            : args.amountUsd && args.amountUsd > 0
+              ? asset === 'xlm' && quote.xlmUsdPrice && quote.xlmUsdPrice > 0
+                ? Number((args.amountUsd / quote.xlmUsdPrice).toFixed(4))
+                : Number(args.amountUsd)
+              : args.amountNgn && args.amountNgn > 0
+                ? Number((args.amountNgn / quote.rateNgnPerAsset).toFixed(asset === 'xlm' ? 4 : 6))
+                : 10;
         const platformFee = computeLinqPlatformFeeQuote({
           asset,
           amountStableCoin: cryptoAmt,
@@ -667,6 +736,8 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
           applySpreadToRate: readEnvBool('LINQ_APPLY_PLATFORM_FEE_SPREAD', true),
         });
         const estimatedNgn = Number((cryptoAmt * quote.rateNgnPerAsset + platformFee.feeNgn).toFixed(2));
+        const chainLabel = quote.receiveChain === 'sui' ? 'Sui' : 'Stellar';
+        const guidedReply = `Live Naira onramp rate is ₦${quote.rateNgnPerAsset.toLocaleString('en-NG')} per ${quote.receiveSymbol} (${chainLabel}). ${cryptoAmt} ${quote.receiveSymbol} is about ₦${estimatedNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} before bank rail fees (iWallet fee ${platformFee.ratePct}%). Say the amount and vault whenever you want me to generate your one-time bank account.`;
         return asText({
           ok: true,
           provider: 'Linq B2B (Nigeria NUBAN)',
@@ -678,6 +749,7 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
           estimatedNgnBeforeBankFee: estimatedNgn,
           platformFee,
           maxUsdcOrderUsd: quote.maxAssetAmount,
+          guidedReply,
         });
       } catch (err) {
         return asError('naira_onramp_quote failed', err);
@@ -693,12 +765,12 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
     risk: 'R',
     readOnly: false,
     description:
-      'Creates a live one-time Nigerian NUBAN virtual bank account via Linq so the user can deposit ₦ Naira from any Nigerian bank directly into their own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR pay another iWallet @username directly in ₦ Naira cash (pass recipient="@username"). Supports either amountNgn or amountCrypto. If one-time NIN verification is required, returns kycRequired=true cleanly.',
+      'Creates a live one-time Nigerian NUBAN virtual bank account via Linq so the user can deposit ₦ Naira from any Nigerian bank directly into their own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR pay another iWallet @username directly in ₦ Naira cash (pass recipient="@username"). Supports amountNgn, amountUsd, or amountCrypto. Merges multi-turn details automatically. If one-time NIN verification is required, returns kycRequired=true cleanly.',
     schema: {
       destinationChain: z
         .enum(['sui', 'stellar'])
         .optional()
-        .describe('Destination vault: "sui" (default) or "stellar"'),
+        .describe('Destination vault: "sui" or "stellar"'),
       asset: z
         .string()
         .optional()
@@ -712,6 +784,11 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
         .positive()
         .optional()
         .describe('Amount in Nigerian Naira to deposit or pay (e.g. 10000 or 25000)'),
+      amountUsd: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Optional US Dollar amount to deposit or pay via Naira (e.g. 5 or 10)'),
       amountCrypto: z
         .number()
         .positive()
@@ -725,30 +802,133 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (args, user) => {
       try {
-        const asset = resolveLinqAssetFromArgs(args);
-        const callerDest = await resolveCallerDestinationAddress(asset);
+        const ctxUser = currentExecutionContext()?.user || user;
+        if (!ctxUser) {
+          return asText({
+            ok: false,
+            errorCode: 'VALIDATION_ERROR',
+            error: 'Sign in with Google first to use ₦ Naira bank onramping.',
+          });
+        }
 
-        // Support paying ANOTHER @username on the platform directly using ₦ Naira cash from voice/chat!
-        const rawRecipient = String(args.recipient || '').trim();
+        const callerIdent = await resolveCallerOnrampIdentity(ctxUser);
+        const draft = await readMergedOnrampDraft(callerIdent.customerRef, {
+          destinationChain: args.destinationChain,
+          asset: args.asset,
+          recipient: args.recipient,
+          amountNgn: args.amountNgn && args.amountNgn > 0 ? Number(args.amountNgn) : undefined,
+          amountUsd: args.amountUsd && args.amountUsd > 0 ? Number(args.amountUsd) : undefined,
+          amountCrypto:
+            args.amountCrypto && args.amountCrypto > 0 ? Number(args.amountCrypto) : undefined,
+        });
+
+        const rawRecipient = String(draft.recipient || '').trim();
         const isSelfRecipient =
           !rawRecipient || /^(?:me|my|myself|self|my\s+vault|my\s+wallet)$/i.test(rawRecipient);
-        let targetWalletAddress = callerDest.walletAddress;
+
+        const rawAssetLower = String(draft.asset || '').trim().toLowerCase();
+        const explicitChainChoice =
+          draft.destinationChain ||
+          (rawAssetLower === 'xlm' ||
+          rawAssetLower === 'lumens' ||
+          rawAssetLower === 'stellar' ||
+          rawAssetLower === 'stellar_xlm' ||
+          rawAssetLower === 'stellar_usdc' ||
+          rawAssetLower === 'usdc_stellar'
+            ? 'stellar'
+            : rawAssetLower === 'sui' || rawAssetLower === 'sui_usdc' || rawAssetLower === 'usdc_sui'
+              ? 'sui'
+              : undefined);
+
+        const hasAnyAmount = Boolean(
+          (draft.amountCrypto && draft.amountCrypto > 0) ||
+            (draft.amountUsd && draft.amountUsd > 0) ||
+            (draft.amountNgn && draft.amountNgn > 0)
+        );
+        const needsVaultChoice =
+          isSelfRecipient &&
+          !explicitChainChoice &&
+          Boolean(callerIdent.suiAddress) &&
+          Boolean(callerIdent.stellarAddress);
+
+        if (!hasAnyAmount || needsVaultChoice) {
+          const missing: string[] = [];
+          if (!hasAnyAmount) {
+            missing.push('how much ₦ Naira (or USDC/XLM) you want to deposit');
+          }
+          if (needsVaultChoice) {
+            missing.push('whether you want it in your Sui Vault (USDC) or Stellar Vault (USDC/XLM)');
+          }
+          const msg =
+            missing.length === 2
+              ? 'How much ₦ Naira (or USDC/XLM) would you like to deposit, and should it go into your Sui Vault or Stellar Vault?'
+              : !hasAnyAmount
+                ? `How much ₦ Naira (or ${explicitChainChoice === 'stellar' ? 'USDC/XLM' : 'USDC'}) would you like to deposit${rawRecipient && !isSelfRecipient ? ` for ${rawRecipient}` : ''}?`
+                : 'Would you like that ₦ Naira deposit sent to your Sui Vault (USDC) or your Stellar Vault (USDC or XLM)?';
+          return asText({
+            ok: false,
+            needsOnrampDetails: true,
+            missingFields: missing,
+            capturedSoFar: {
+              ...(draft.amountNgn ? { amountNgn: draft.amountNgn } : {}),
+              ...(draft.amountUsd ? { amountUsd: draft.amountUsd } : {}),
+              ...(draft.amountCrypto ? { amountCrypto: draft.amountCrypto } : {}),
+              ...(explicitChainChoice ? { destinationChain: explicitChainChoice } : {}),
+              ...(draft.asset ? { asset: draft.asset } : {}),
+              ...(rawRecipient && !isSelfRecipient ? { recipient: rawRecipient } : {}),
+            },
+            message: msg,
+          });
+        }
+
+        const effectiveChain: 'sui' | 'stellar' =
+          explicitChainChoice || (!callerIdent.suiAddress && callerIdent.stellarAddress ? 'stellar' : 'sui');
+        const asset = resolveLinqAssetFromArgs({
+          destinationChain: effectiveChain,
+          asset: draft.asset,
+        });
+
+        let targetWalletAddress = '';
         let recipientHandle: string | null = null;
         let recipientDomain: string | null = null;
 
-        if (!isSelfRecipient) {
+        if (isSelfRecipient) {
+          if (asset === 'sui') {
+            if (!callerIdent.suiAddress) {
+              return asText({
+                ok: false,
+                errorCode: 'VALIDATION_ERROR',
+                error:
+                  'Your Sui Vault is not activated yet. Complete Passkey onboarding first before onramping to Sui.',
+              });
+            }
+            targetWalletAddress = callerIdent.suiAddress;
+          } else {
+            if (!callerIdent.stellarAddress) {
+              return asText({
+                ok: false,
+                errorCode: 'VALIDATION_ERROR',
+                error:
+                  'Your Stellar Vault is not linked yet. Activate Stellar in Settings or choose your Sui Vault for this Naira deposit.',
+              });
+            }
+            targetWalletAddress = callerIdent.stellarAddress;
+          }
+        } else {
+          // Support paying ANOTHER @username on the platform directly using ₦ Naira cash from voice/chat!
           const targetChain = asset === 'sui' ? 'sui' : 'stellar';
           const resolved = await resolveCrossChainRecipient({
             rawRecipient,
             chain: targetChain,
             network: 'mainnet',
-            user,
+            user: ctxUser,
           });
           if (resolved.status === 'resolved') {
             if (targetChain === 'stellar') {
               if (!resolved.ownerAddress || !isValidStellarAccountId(resolved.ownerAddress)) {
                 return asText({
                   ok: false,
+                  errorCode: 'VALIDATION_ERROR',
                   error: `${resolved.handle} does not have an active Classic Stellar (G…) address for Naira settlement yet. Try settling to their Sui USDC vault instead.`,
                 });
               }
@@ -764,6 +944,7 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
           } else {
             return asText({
               ok: false,
+              errorCode: 'VALIDATION_ERROR',
               error: resolved.message || `Could not find iWallet recipient "${rawRecipient}".`,
             });
           }
@@ -771,46 +952,55 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
 
         const quote = await linqOnrampServiceSingleton.getOnrampRate(asset);
 
-        let amountStableCoin = Number(args.amountCrypto || 0);
-        if ((!Number.isFinite(amountStableCoin) || amountStableCoin <= 0) && args.amountNgn) {
+        let amountStableCoin = Number(draft.amountCrypto || 0);
+        if ((!Number.isFinite(amountStableCoin) || amountStableCoin <= 0) && draft.amountUsd) {
+          amountStableCoin =
+            asset === 'xlm' && quote.xlmUsdPrice && quote.xlmUsdPrice > 0
+              ? Number((Number(draft.amountUsd) / quote.xlmUsdPrice).toFixed(4))
+              : Number(Number(draft.amountUsd).toFixed(6));
+        }
+        if ((!Number.isFinite(amountStableCoin) || amountStableCoin <= 0) && draft.amountNgn) {
           amountStableCoin = Number(
-            (Number(args.amountNgn) / quote.rateNgnPerAsset).toFixed(asset === 'xlm' ? 4 : 6)
+            (Number(draft.amountNgn) / quote.rateNgnPerAsset).toFixed(asset === 'xlm' ? 4 : 6)
           );
         }
         if (!Number.isFinite(amountStableCoin) || amountStableCoin <= 0) {
           return asText({
             ok: false,
-            error: 'Please specify how much ₦ Naira (or USDC/XLM) you want to deposit or send.',
+            needsOnrampDetails: true,
+            message: 'Please specify how much ₦ Naira (or USDC/XLM) you want to deposit or send.',
           });
         }
 
         if (typeof args.nin === 'string' && args.nin.trim()) {
           await linqOnrampServiceSingleton.ensureCustomerWithNin({
-            customerRef: callerDest.customerRef,
+            customerRef: callerIdent.customerRef,
             firstName: String(args.firstName || '').trim(),
             lastName: String(args.lastName || '').trim(),
-            email: String(args.email || callerDest.ownerGmail || '').trim().toLowerCase(),
+            email: String(args.email || callerIdent.ownerGmail || '').trim().toLowerCase(),
             phone: typeof args.phone === 'string' ? args.phone.trim() : undefined,
             nin: args.nin.trim(),
-            ownerGmail: callerDest.ownerGmail,
-            ownerAddress: callerDest.ownerAddress,
-            ownerIdentityId: callerDest.ownerIdentityId,
+            ownerGmail: callerIdent.ownerGmail,
+            ownerAddress: callerIdent.ownerAddress,
+            ownerIdentityId: callerIdent.ownerIdentityId,
             sourceFlow: 'ai_tool',
           });
         }
 
         const order = await linqOnrampServiceSingleton.createB2BOnrampOrder({
-          customerRef: callerDest.customerRef,
+          customerRef: callerIdent.customerRef,
           asset,
           amountStableCoin,
           walletAddress: targetWalletAddress,
           currency: 'NGN',
-          ownerGmail: callerDest.ownerGmail,
-          ownerAddress: callerDest.ownerAddress,
-          ownerIdentityId: callerDest.ownerIdentityId,
+          ownerGmail: callerIdent.ownerGmail,
+          ownerAddress: callerIdent.ownerAddress,
+          ownerIdentityId: callerIdent.ownerIdentityId,
           recipientHandle,
           sourceFlow: 'ai_tool',
         });
+
+        await clearPendingOnrampDraft(callerIdent.customerRef);
 
         const baseRate = order.platformFee?.baseRateNgn ?? order.rate;
         const iwalletFeeNgn = order.platformFee?.feeNgn ?? 0;
@@ -827,6 +1017,12 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
         const destTargetDesc = recipientHandle
           ? `${recipientHandle}'s ${asset === 'sui' ? 'Sui' : 'Stellar'} vault`
           : `your ${asset === 'sui' ? 'Sui' : 'Stellar'} vault`;
+        const ngnFmt = `₦${order.amountNgn.toLocaleString('en-NG', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+        const receiveSym = asset === 'xlm' ? 'XLM' : 'USDC';
+        const instructions = `Transfer exactly ${ngnFmt} to ${order.bankName} account ${order.accountNumber} (${order.accountName}). ${order.amountStableCoin} ${receiveSym} will settle automatically into ${destTargetDesc} — your copyable bank transfer details are on screen now.`;
 
         return asText({
           ok: true,
@@ -837,7 +1033,7 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
           accountName: order.accountName,
           amountNgn: order.amountNgn,
           amountCrypto: order.amountStableCoin,
-          receiveSymbol: asset === 'xlm' ? 'XLM' : 'USDC',
+          receiveSymbol: receiveSym,
           destinationChain: asset === 'sui' ? 'sui' : 'stellar',
           walletAddress: order.walletAddress,
           ...(recipientHandle ? { recipientHandle } : {}),
@@ -847,10 +1043,8 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
           platformFee: order.platformFee ?? null,
           expiresAt: order.expiresAt,
           status: order.status,
-          instructions: `Transfer exactly ₦${order.amountNgn.toLocaleString('en-NG', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-          })} to ${order.bankName} account ${order.accountNumber} (${order.accountName}). ${order.amountStableCoin} ${asset === 'xlm' ? 'XLM' : 'USDC'} will settle automatically into ${destTargetDesc}.`,
+          guidedReply: instructions,
+          instructions,
         });
       } catch (err) {
         if (err instanceof LinqValidationError && err.code === 'kyc_required') {
@@ -861,6 +1055,14 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
             openReceiveCash: true,
             message:
               'One-time Identity & KYC verification (via Linq / Smile ID, no OTP) is required before using ₦ Naira onramping. Go to Settings → Identity & KYC (/settings?tab=kyc) to complete your one-time Nigerian NIN verification.',
+          });
+        }
+        if (err instanceof LinqValidationError) {
+          return asText({
+            ok: false,
+            errorCode: err.code === 'linq_not_configured' ? 'INTERNAL_ERROR' : 'VALIDATION_ERROR',
+            code: err.code,
+            error: err.message,
           });
         }
         return asError('naira_onramp_create failed', err);
@@ -897,7 +1099,12 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
             customerRef,
             orderId: explicitId,
           });
-          return asText({ ok: true, mode: 'single', ...live });
+          const summary = live.completed
+            ? `Completed! Your ₦${live.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} bank transfer settled ${live.amount} into your vault.`
+            : live.failed
+              ? `That Naira deposit order ended with status "${live.status}". You can start a fresh bank transfer anytime.`
+              : `Your ₦${live.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} deposit to ${live.bankName || 'Linq'} (${live.accountNumber || explicitId}) currently has status "${live.status}".`;
+          return asText({ ok: true, mode: 'single', summary, ...live });
         }
         const orders = await linqOnrampServiceSingleton.listOrdersForCustomer(customerRef);
         const latestActive = orders.find((o) => !o.terminal);
@@ -907,11 +1114,24 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
             .getB2BOnrampStatus({ customerRef, orderId: latestActive.orderId })
             .catch(() => null);
         }
+        const latestAny = orders[0] || null;
+        const summary = latestLive
+          ? latestLive.completed
+            ? `Completed! Your ₦${latestLive.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} Naira deposit settled ${latestLive.amount} into your vault.`
+            : latestLive.failed
+              ? `Your latest Naira deposit ended with status "${latestLive.status}". You can start a fresh Naira deposit anytime.`
+              : `Your ₦${latestLive.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} deposit to ${latestLive.bankName || latestActive?.bankName || 'Linq'} (${latestLive.accountNumber || latestActive?.accountNumber || ''}) is currently "${latestLive.status}".`
+          : latestAny
+            ? latestAny.completed
+              ? `Your latest Naira deposit of ₦${latestAny.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} (${latestAny.amountStableCoin} ${latestAny.asset === 'xlm' ? 'XLM' : 'USDC'}) is completed.`
+              : `Your latest Naira deposit of ₦${latestAny.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} currently has status "${latestAny.status}".`
+            : 'No ₦ Naira deposit orders found yet. Tell me how much Naira you want to deposit and whether to send it to your Sui or Stellar vault.';
         return asText({
           ok: true,
           mode: 'list',
           totalOrders: orders.length,
           latestLiveStatus: latestLive,
+          summary,
           recentOrders: orders.slice(0, 10).map((o) => ({
             orderId: o.orderId,
             asset: o.asset,

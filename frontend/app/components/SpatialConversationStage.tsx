@@ -592,8 +592,20 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         (Array.isArray(r?.previewItems) && r.previewItems.length > 0) ||
         (Array.isArray(r?.previewImageUrls) && r.previewImageUrls.length > 0)
     );
+  const hasNairaBankCard =
+    !isUser &&
+    Array.isArray(msg.receipts) &&
+    msg.receipts.some(
+      (r: any) =>
+        (Array.isArray(r?.objects) &&
+          r.objects.some((o: any) => /linq\s+(?:offramp\s+)?order\s+id/i.test(String(o?.label || '')))) ||
+        (Array.isArray(r?.metrics) &&
+          r.metrics.some((m: any) =>
+            /virtual\s+account\s*\(nuban\)|nuban\s+account/i.test(String(m?.label || ''))
+          ))
+    );
   const hasWideWidget = Boolean(
-    turnCharts || turnArtStudio || turnA2uiSurfaces.length > 0 || hasNftGallery
+    turnCharts || turnArtStudio || turnA2uiSurfaces.length > 0 || hasNftGallery || hasNairaBankCard
   );
 
   const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {

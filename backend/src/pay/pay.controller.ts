@@ -19,6 +19,7 @@ import {
   type LinqOnrampAsset,
 } from '../naira/linq-onramp.service.js';
 import { LinqOfframpService } from '../naira/linq-offramp.service.js';
+import { billsServiceSingleton } from '../bills/bills.service.js';
 import { extractLinqClientAuditFromRequest } from '../naira/linq-compliance-db.js';
 import { getUserRecordByAddressOrEmail } from '../user_data.js';
 import {
@@ -238,15 +239,18 @@ export class PayController {
       );
       const customerRef = u.gmail || u.sub ? deriveLinqCustomerRef(u.gmail || u.sub) : '';
 
-      const [payNotices, nairaNotices, offrampNotices] = await Promise.all([
+      const [payNotices, nairaNotices, offrampNotices, billNotices] = await Promise.all([
         username ? this.pay.listRecentPaymentNotifications(username) : Promise.resolve([]),
         customerRef ? this.linq.listRecentNotificationsForCustomer(customerRef) : Promise.resolve([]),
         customerRef
           ? this.linqOfframp.listRecentNotificationsForCustomer(customerRef)
           : Promise.resolve([]),
+        billsServiceSingleton
+          ? billsServiceSingleton.listRecentNotificationsForUser(u).catch(() => [])
+          : Promise.resolve([]),
       ]);
 
-      const merged = [...payNotices, ...nairaNotices, ...offrampNotices].sort(
+      const merged = [...payNotices, ...nairaNotices, ...offrampNotices, ...billNotices].sort(
         (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
       );
       return { ok: true, notifications: merged.slice(0, 30) };

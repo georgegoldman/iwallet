@@ -360,7 +360,7 @@ function pickNairaOnrampCapability(
     );
   const isQuoteOnly =
     /\b(?:rate|quote|how\s+much|price|estimate)\b/i.test(request) &&
-    !/\b(?:deposit|fund|top\s*up|buy|create|generate|open|start|on[- ]?ramp)\b/i.test(request);
+    !/\b(?:deposit|fund|top\s*up|buy|create|generate|open|start|on[- ]?ramp|pay|send)\b/i.test(request);
   return isStatus ? 'naira_onramp_status' : isQuoteOnly ? 'naira_onramp_quote' : 'naira_onramp_create';
 }
 

@@ -461,7 +461,15 @@ function filterTxReceipts(raw: unknown): ExecutionReceipt[] {
           ((Array.isArray((r as ExecutionReceipt).transactions) &&
             (r as ExecutionReceipt).transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
             (Array.isArray((r as ExecutionReceipt).previewImageUrls) &&
-              (r as ExecutionReceipt).previewImageUrls!.length > 0))
+              (r as ExecutionReceipt).previewImageUrls!.length > 0) ||
+            (Array.isArray((r as ExecutionReceipt).objects) &&
+              (r as ExecutionReceipt).objects.some((obj) =>
+                /linq\s+(?:offramp\s+)?order\s+id/i.test(String(obj?.label || ''))
+              )) ||
+            (Array.isArray((r as ExecutionReceipt).metrics) &&
+              (r as ExecutionReceipt).metrics.some((m) =>
+                /virtual\s+account\s*\(nuban\)|nuban\s+account/i.test(String(m?.label || ''))
+              )))
       )
   );
 }

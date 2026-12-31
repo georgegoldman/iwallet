@@ -270,6 +270,30 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (specialist === 'policy') {
     return "I'm checking your vault policy settings now.";
   }
+  if (cap === 'naira_onramp_quote') {
+    return "I'm fetching the live Nigerian Naira exchange rate and progressive fee now.";
+  }
+  if (cap === 'naira_onramp_create') {
+    return "I'm generating your one-time Nigerian bank account for this Naira deposit now.";
+  }
+  if (cap === 'naira_onramp_status') {
+    return "I'm checking your Naira bank deposit settlement status now.";
+  }
+  if (cap === 'naira_offramp_quote') {
+    return "I'm checking the live Naira cash-out rate and progressive fee now.";
+  }
+  if (cap === 'naira_offramp_create') {
+    return "I'm locking your live Naira bank cash-out order via Linq now.";
+  }
+  if (cap === 'naira_offramp_status') {
+    return "I'm checking your Nigerian bank payout status now.";
+  }
+  if (specialist === 'onramp') {
+    return "I'm generating your one-time Nigerian bank account for this Naira deposit now.";
+  }
+  if (specialist === 'offramp') {
+    return "I'm locking your live Naira bank cash-out order via Linq now.";
+  }
   if (specialist === 'scheduler') {
     return "I'm setting up your scheduled payment right now.";
   }
@@ -586,6 +610,15 @@ export function inferInitialRequestNarration(
   if (/\b(?:history|transactions?|txs?|activity|receipts?)\b/i.test(clean)) {
     return "I'm scanning your recent Sui transactions on-chain now.";
   }
+  if (/\b(?:off[- ]?ramp|cash\s*out|nigerian\s+bank|opay|palmpay|kuda|moniepoint|gtbank|gtb|uba)\b/i.test(clean)) {
+    return "I'm locking your live Naira bank cash-out order via Linq now.";
+  }
+  if (
+    /\b(?:on[- ]?ramp|nuban|virtual\s+(?:bank\s+)?account|bank\s+transfer|linq)\b|\b(?:naira|ngn|₦)\b/i.test(clean) &&
+    !/\b(?:worth\s+in\s+naira|price\s+in\s+naira)\b/i.test(clean)
+  ) {
+    return "I'm generating your one-time Nigerian bank account for this Naira deposit now.";
+  }
   if (/\b(?:passkey\s+(?:direct\s+)?send|direct\s+send)\b/i.test(clean)) {
     return "I'm preparing your Passkey direct transfer now.";
   }
@@ -773,11 +806,15 @@ export function buildStateGatedBrief(input: BriefInput): BriefOutput {
     }
 
     case 'done': {
+      const hasBankTransferDetails =
+        /\b(?:nuban|account\s+\d{10}|bank|₦)\b/i.test(cleanRaw) && /\b\d{10}\b/.test(cleanRaw);
       return {
         spokenBrief: cleanRaw || 'Done. Check your screen for details.',
         instruction: input.hasInteractiveUi
           ? 'An interactive display is now visible directly on the user screen. Deliver spokenReply in 1 short warm first-person sentence guiding them to the screen card — never ask verbally for fields already shown on screen or read long lists.'
-          : 'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
+          : hasBankTransferDetails
+            ? 'Deliver spokenReply warmly and clearly, reading back the exact ₦ amount, bank name, 10-digit account number, account name, and destination vault verbatim, and let the user know the copyable bank transfer card is on screen.'
+            : 'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
       };
     }
 

@@ -622,6 +622,370 @@ function normalizeCoinTypeKey(coinType?: string | null): string {
   return clean;
 }
 
+function isNairaBankReceipt(r?: ExecutionReceipt | null): boolean {
+  if (!r || typeof r !== 'object') return false;
+  const hasLinqOrderObj =
+    Array.isArray(r.objects) &&
+    r.objects.some((obj) => /linq\s+(?:offramp\s+)?order\s+id/i.test(String(obj?.label || '')));
+  if (hasLinqOrderObj) return true;
+  return (
+    Array.isArray(r.metrics) &&
+    r.metrics.some((m) =>
+      /virtual\s+account\s*\(nuban\)|nuban\s+account/i.test(String(m?.label || ''))
+    )
+  );
+}
+
+function isDisplayableExecutionReceipt(r?: ExecutionReceipt | null): boolean {
+  if (!r || typeof r !== 'object') return false;
+  if (
+    Array.isArray(r.transactions) &&
+    r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(r.objects) &&
+    r.objects.some((obj) =>
+      Boolean(
+        obj?.suiscanUrl &&
+          (String(obj.suiscanUrl).includes('solana.com') ||
+            (Boolean(getStellarExplorerBaseUrlClient('testnet')) &&
+              String(obj.suiscanUrl).startsWith(getStellarExplorerBaseUrlClient('testnet'))) ||
+            (Boolean(getStellarExplorerBaseUrlClient('mainnet')) &&
+              String(obj.suiscanUrl).startsWith(getStellarExplorerBaseUrlClient('mainnet'))))
+      )
+    )
+  ) {
+    return true;
+  }
+  if (
+    (Array.isArray(r.previewItems) && r.previewItems.length > 0) ||
+    (Array.isArray(r.previewImageUrls) && r.previewImageUrls.length > 0)
+  ) {
+    return true;
+  }
+  return isNairaBankReceipt(r);
+}
+
+const NairaBankTransferCard = React.memo(function NairaBankTransferCard({
+  receipt,
+  isDark,
+}: {
+  receipt: ExecutionReceipt;
+  isDark: boolean;
+}) {
+  const [copiedKey, setCopiedKey] = useState<string>('');
+  const [checking, setChecking] = useState<boolean>(false);
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [liveCompleted, setLiveCompleted] = useState<boolean>(false);
+  const [liveFailed, setLiveFailed] = useState<boolean>(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const metricByLabel = (re: RegExp): string => {
+    const hit = (receipt.metrics || []).find((m) => re.test(String(m?.label || '')));
+    return hit ? String(hit.value || '').trim() : '';
+  };
+
+  const isOfframp =
+    (receipt.objects || []).some((o) => /linq\s+offramp\s+order\s+id/i.test(String(o?.label || ''))) ||
+    /cash\s*out/i.test(String(receipt.title || ''));
+  const orderObj = (receipt.objects || []).find((o) =>
+    /linq\s+(?:offramp\s+)?order\s+id/i.test(String(o?.label || ''))
+  );
+  const orderId = String(orderObj?.id || '').trim();
+
+  const amountNgn = metricByLabel(/transfer\s+exact\s+amount|bank\s+payout\s+amount/i);
+  const bankName = metricByLabel(/^bank\s+name$/i);
+  const accountNumber = metricByLabel(/virtual\s+account\s*\(nuban\)|^nuban\s+account$/i);
+  const accountName = metricByLabel(/^account\s+name$/i);
+  const delivers = metricByLabel(/^delivers$|^vault\s+funding$/i);
+  const recipient = metricByLabel(/^recipient$/i);
+  const expires = metricByLabel(/^expires$/i);
+  const rate = metricByLabel(/^(?:locked\s+)?rate$/i);
+
+  const handleCopy = (key: string, val: string) => {
+    if (!val) return;
+    try {
+      void navigator.clipboard.writeText(val);
+    } catch {
+      // ignore clipboard fallback
+    }
+    setCopiedKey(key);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedKey(''), 1600);
+  };
+
+  const handleCheckStatus = async () => {
+    if (!orderId || checking) return;
+    setChecking(true);
+    setStatusError(null);
+    try {
+      const endpoint = isOfframp
+        ? `${getBackendBaseUrl()}/api/naira/offramp/status?orderId=${encodeURIComponent(orderId)}`
+        : `${getBackendBaseUrl()}/api/naira/onramp/status?orderId=${encodeURIComponent(orderId)}`;
+      const res = await backendFetch(endpoint, { cache: 'no-store' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.error || 'Could not refresh status right now.');
+      }
+      setLiveStatus(String(json.status || 'awaiting payment'));
+      setLiveCompleted(Boolean(json.completed));
+      setLiveFailed(Boolean(json.failed));
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Status check failed.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const badgeText = liveCompleted
+    ? '✓ COMPLETED'
+    : liveFailed
+      ? `✕ ${(liveStatus || 'EXPIRED').toUpperCase()}`
+      : liveStatus
+        ? `● ${liveStatus.toUpperCase()}`
+        : isOfframp
+          ? '₦ NAIRA BANK CASH OUT'
+          : '₦ NAIRA BANK TRANSFER · AWAITING PAYMENT';
+
+  const cardBg = isDark ? '#14141a' : '#ffffff';
+  const cardBorder = isDark ? '#272733' : '#e5e7eb';
+  const tileBg = isDark ? '#0e0e13' : '#f8f9fb';
+  const tileBorder = isDark ? '#22222d' : '#e6e8ee';
+  const textPrimary = isDark ? '#f5f5f7' : '#111827';
+  const textMuted = isDark ? '#a1a1aa' : '#6b7280';
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        maxWidth: 520,
+        boxSizing: 'border-box',
+        background: cardBg,
+        border: `1px solid ${cardBorder}`,
+        borderRadius: 18,
+        padding: '14px 16px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 11,
+        boxShadow: isDark
+          ? '0 8px 24px rgba(0, 0, 0, 0.35)'
+          : '0 4px 16px rgba(15, 23, 42, 0.06)',
+        textAlign: 'left',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <span
+          style={{
+            fontSize: 10.5,
+            fontWeight: 700,
+            letterSpacing: '0.05em',
+            padding: '3.5px 9px',
+            borderRadius: 999,
+            background: liveCompleted
+              ? isDark ? 'rgba(16, 185, 129, 0.16)' : '#ecfdf5'
+              : liveFailed
+                ? isDark ? 'rgba(239, 68, 68, 0.16)' : '#fef2f2'
+                : isDark ? 'rgba(255, 138, 43, 0.16)' : '#fff7ed',
+            color: liveCompleted
+              ? isDark ? '#34d399' : '#047857'
+              : liveFailed
+                ? isDark ? '#f87171' : '#b91c1c'
+                : isDark ? '#fb923c' : '#c2410c',
+            border: `1px solid ${
+              liveCompleted
+                ? isDark ? 'rgba(52, 211, 153, 0.35)' : '#a7f3d0'
+                : liveFailed
+                  ? isDark ? 'rgba(248, 113, 113, 0.35)' : '#fecaca'
+                  : isDark ? 'rgba(251, 146, 60, 0.35)' : '#fed7aa'
+            }`,
+          }}
+        >
+          {badgeText}
+        </span>
+        {expires && !isOfframp && (
+          <span style={{ fontSize: 11, color: textMuted }}>Expires {expires}</span>
+        )}
+      </div>
+
+      {amountNgn && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: tileBg,
+            border: `1px solid ${tileBorder}`,
+            borderRadius: 12,
+            padding: '10px 12px',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 10.5, color: textMuted }}>
+              {isOfframp ? 'Bank Payout Amount' : 'Transfer Exact Amount'}
+            </div>
+            <div
+              style={{
+                fontSize: 20,
+                fontWeight: 750,
+                color: textPrimary,
+                letterSpacing: '-0.02em',
+                marginTop: 2,
+              }}
+            >
+              {amountNgn}
+            </div>
+          </div>
+          {!isOfframp && (
+            <button
+              type="button"
+              onClick={() => handleCopy('amt', amountNgn.replace(/[^0-9.]/g, ''))}
+              style={{
+                padding: '6px 11px',
+                borderRadius: 999,
+                border: `1px solid ${cardBorder}`,
+                background: cardBg,
+                color: textPrimary,
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              {copiedKey === 'amt' ? '✓ Copied' : 'Copy Amount'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {accountNumber && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: tileBg,
+            border: `1px solid ${tileBorder}`,
+            borderRadius: 12,
+            padding: '10px 12px',
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 10.5, color: textMuted }}>
+              {bankName || 'Virtual Account'} · NUBAN
+            </div>
+            <div
+              style={{
+                fontSize: 18,
+                fontWeight: 750,
+                color: textPrimary,
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                letterSpacing: '0.06em',
+                marginTop: 2,
+              }}
+            >
+              {accountNumber}
+            </div>
+            {accountName && (
+              <div style={{ fontSize: 11.5, color: textMuted, marginTop: 2 }}>{accountName}</div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => handleCopy('nuban', accountNumber)}
+            style={{
+              padding: '6px 12px',
+              borderRadius: 999,
+              border: 'none',
+              background: isDark ? '#f4f4f5' : '#111827',
+              color: isDark ? '#111827' : '#ffffff',
+              fontSize: 11.5,
+              fontWeight: 650,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            {copiedKey === 'nuban' ? '✓ Copied' : 'Copy NUBAN'}
+          </button>
+        </div>
+      )}
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+          gap: 8,
+        }}
+      >
+        {delivers && (
+          <div style={{ background: tileBg, border: `1px solid ${tileBorder}`, borderRadius: 10, padding: '7px 10px' }}>
+            <div style={{ fontSize: 10, color: textMuted }}>{isOfframp ? 'Vault Funding' : 'Delivers'}</div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: textPrimary, marginTop: 2 }}>{delivers}</div>
+          </div>
+        )}
+        {recipient && (
+          <div style={{ background: tileBg, border: `1px solid ${tileBorder}`, borderRadius: 10, padding: '7px 10px' }}>
+            <div style={{ fontSize: 10, color: textMuted }}>Recipient</div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: textPrimary, marginTop: 2 }}>{recipient}</div>
+          </div>
+        )}
+        {rate && (
+          <div style={{ background: tileBg, border: `1px solid ${tileBorder}`, borderRadius: 10, padding: '7px 10px' }}>
+            <div style={{ fontSize: 10, color: textMuted }}>Exchange Rate</div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: textPrimary, marginTop: 2 }}>{rate}</div>
+          </div>
+        )}
+      </div>
+
+      {statusError && (
+        <div style={{ fontSize: 11.5, color: isDark ? '#f87171' : '#b91c1c' }}>{statusError}</div>
+      )}
+
+      {orderId && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              fontSize: 10.5,
+              color: textMuted,
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            }}
+          >
+            Ref: {orderId.length > 18 ? `${orderId.slice(0, 10)}…${orderId.slice(-6)}` : orderId}
+          </span>
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void handleCheckStatus()}
+            style={{
+              padding: '5.5px 12px',
+              borderRadius: 999,
+              border: `1px solid ${cardBorder}`,
+              background: tileBg,
+              color: textPrimary,
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: checking ? 'default' : 'pointer',
+              opacity: checking ? 0.65 : 1,
+            }}
+          >
+            {checking ? 'Checking…' : 'Check Payment Status'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
 const ReceiptCard = React.memo(function ReceiptCard({
   receipt,
   turnCreatedAtMs,
@@ -683,7 +1047,7 @@ const ReceiptCard = React.memo(function ReceiptCard({
                 border: '1px solid rgba(255, 138, 43, 0.42)',
               }}
             >
-              ✓ {receipt.status} ON SUI TESTNET
+              ✓ {isNairaBankReceipt(receipt) ? receipt.status : `${receipt.status} ON SUI ${NEXT_PUBLIC_SUI_NETWORK.toUpperCase()}`}
             </span>
             <span
               title={formatTooltipFullDateTime(turnCreatedAtMs, receipt.timestamp)}
@@ -3704,15 +4068,7 @@ export default function TransactStudio({
         }
       }
       const txOnlyReceipts = Array.isArray(m.receipts)
-        ? m.receipts.filter(
-            (r) =>
-              (Array.isArray(r?.transactions) &&
-                r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
-              (Array.isArray(r?.objects) &&
-                r.objects.some((obj: any) =>
-                  Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
-                ))
-          )
+        ? m.receipts.filter((r) => isDisplayableExecutionReceipt(r))
         : undefined;
       const validCharts = Array.isArray(m.charts)
         ? m.charts.filter((c): c is ChatChartSpecClient => isValidChatChartSpec(c))
@@ -9666,6 +10022,23 @@ export default function TransactStudio({
       );
       if (alert.id.startsWith('obl-alert-') || alert.id.startsWith('bill-')) {
         void refreshBillsSummary();
+        const oblMsgId = `ws-alert-${alert.id}`;
+        const reminderLine = alert.summary || alert.body || alert.title;
+        if (reminderLine) {
+          updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
+            if (prev.some((m) => m.id === oblMsgId)) return prev;
+            return [
+              ...prev,
+              {
+                id: oblMsgId,
+                createdAtMs: Date.now(),
+                role: 'agent',
+                text: `⏰ ${alert.title ? `${alert.title} — ` : ''}${reminderLine}`,
+                timestamp: formatTurnClockTime(),
+              },
+            ];
+          });
+        }
       }
       if (
         alert.kind === 'system_notice' &&
@@ -10471,26 +10844,7 @@ export default function TransactStudio({
       } else {
         if (data.policyId) setSyncedPolicyId(data.policyId);
         const recs: ExecutionReceipt[] = Array.isArray(data.receipts)
-          ? data.receipts.filter(
-              (r: ExecutionReceipt) =>
-                (Array.isArray(r?.transactions) &&
-                  r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
-                (Array.isArray(r?.objects) &&
-                  r.objects.some((obj) =>
-                    Boolean(
-                      obj?.suiscanUrl &&
-                        (String(obj.suiscanUrl).includes('solana.com') ||
-                          (Boolean(getStellarExplorerBaseUrlClient('testnet')) &&
-                            String(obj.suiscanUrl).startsWith(
-                              getStellarExplorerBaseUrlClient('testnet')
-                            )) ||
-                          (Boolean(getStellarExplorerBaseUrlClient('mainnet')) &&
-                            String(obj.suiscanUrl).startsWith(
-                              getStellarExplorerBaseUrlClient('mainnet')
-                            )))
-                    )
-                  ))
-            )
+          ? data.receipts.filter((r: ExecutionReceipt) => isDisplayableExecutionReceipt(r))
           : [];
         const charts: ChatChartSpecClient[] = Array.isArray(data.charts)
           ? data.charts.filter((c: unknown): c is ChatChartSpecClient => isValidChatChartSpec(c))
@@ -10855,15 +11209,7 @@ export default function TransactStudio({
 
       if (data.policyId) setSyncedPolicyId(data.policyId);
       const recs: ExecutionReceipt[] = Array.isArray(data.receipts)
-        ? data.receipts.filter(
-            (r: ExecutionReceipt) =>
-              (Array.isArray(r?.transactions) &&
-                r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
-              (Array.isArray(r?.objects) &&
-                r.objects.some((obj) =>
-                  Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
-                ))
-          )
+        ? data.receipts.filter((r: ExecutionReceipt) => isDisplayableExecutionReceipt(r))
         : [];
       const nextSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
       const firstPendingZkId =
@@ -11415,15 +11761,7 @@ export default function TransactStudio({
 
       if (payload.policyId) setSyncedPolicyId(payload.policyId);
       const recs: ExecutionReceipt[] = Array.isArray(payload.receipts)
-        ? payload.receipts.filter(
-            (r: ExecutionReceipt) =>
-              (Array.isArray(r?.transactions) &&
-                r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
-              (Array.isArray(r?.objects) &&
-                r.objects.some((obj) =>
-                  Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
-                ))
-          )
+        ? payload.receipts.filter((r: ExecutionReceipt) => isDisplayableExecutionReceipt(r))
         : [];
       const charts: ChatChartSpecClient[] = Array.isArray(payload.charts)
         ? payload.charts.filter((c: unknown): c is ChatChartSpecClient => isValidChatChartSpec(c))
@@ -11667,6 +12005,16 @@ export default function TransactStudio({
 
       fetchMarketFeed();
       fetchAgentPortfolio();
+      if (
+        Array.isArray(payload.steps) &&
+        payload.steps.some(
+          (s: any) =>
+            s?.tool === 'create_scheduled_obligation' ||
+            s?.tool === 'manage_scheduled_obligation'
+        )
+      ) {
+        void refreshBillsSummary();
+      }
       if (
         Array.isArray(payload.steps) &&
         payload.steps.some(
@@ -12154,10 +12502,19 @@ export default function TransactStudio({
         }
       }
 
-      if (txLinks.length === 0 && galleryItems.length === 0) return null;
+      const nairaBankReceipts = recs.filter((rec) => isNairaBankReceipt(rec));
+
+      if (txLinks.length === 0 && galleryItems.length === 0 && nairaBankReceipts.length === 0) {
+        return null;
+      }
       const hasCurve = txLinks.some((t) => t.isCurve);
       const resolvedKey =
-        turnKey || txLinks[0]?.digest || txLinks[0]?.url || galleryItems[0]?.key || 'receipt';
+        turnKey ||
+        txLinks[0]?.digest ||
+        txLinks[0]?.url ||
+        galleryItems[0]?.key ||
+        nairaBankReceipts[0]?.objects?.[0]?.id ||
+        'receipt';
       const isExpanded = Boolean(expandedReceiptTurnKeys[resolvedKey]);
       const primaryDigest = txLinks[0]?.digest || '';
 
@@ -12172,6 +12529,17 @@ export default function TransactStudio({
             marginTop: 4,
           }}
         >
+          {nairaBankReceipts.length > 0 && (
+            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {nairaBankReceipts.map((rec, nIdx) => (
+                <NairaBankTransferCard
+                  key={`${resolvedKey}-naira-${nIdx}`}
+                  receipt={rec}
+                  isDark={studioTheme.isDark}
+                />
+              ))}
+            </div>
+          )}
           {galleryItems.length > 0 && (
             <div
               style={{
@@ -12293,102 +12661,104 @@ export default function TransactStudio({
               })}
             </div>
           )}
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              gap: 7,
-            }}
-          >
-            {txLinks.map((tx, idx) => (
-              <a
-                key={`${tx.url}-${idx}`}
-                href={tx.url}
-                target="_blank"
-                rel="noreferrer"
+          {(txLinks.length > 0 || galleryItems.length > 0) && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 7,
+              }}
+            >
+              {txLinks.map((tx, idx) => (
+                <a
+                  key={`${tx.url}-${idx}`}
+                  href={tx.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4.5px 11px',
+                    borderRadius: 999,
+                    background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
+                    border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#e5e7eb'}`,
+                    color: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                    fontSize: 11.5,
+                    fontWeight: 550,
+                    textDecoration: 'none',
+                    letterSpacing: '0.005em',
+                  }}
+                >
+                  <span style={{ color: studioTheme.isDark ? '#34d399' : '#059669', fontWeight: 700 }}>✓</span>
+                  <span>{txLinks.length > 1 ? tx.label : 'View on Suiscan'} ↗</span>
+                </a>
+              ))}
+              <button
+                type="button"
+                onClick={() => toggleReceiptDetailsForTurn(resolvedKey)}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 6,
-                  padding: '4.5px 11px',
+                  gap: 5,
+                  padding: '4.5px 10.5px',
                   borderRadius: 999,
-                  background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
-                  border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#e5e7eb'}`,
-                  color: studioTheme.isDark ? '#f4f4f5' : '#111827',
-                  fontSize: 11.5,
-                  fontWeight: 550,
-                  textDecoration: 'none',
-                  letterSpacing: '0.005em',
-                }}
-              >
-                <span style={{ color: studioTheme.isDark ? '#34d399' : '#059669', fontWeight: 700 }}>✓</span>
-                <span>{txLinks.length > 1 ? tx.label : 'View on Suiscan'} ↗</span>
-              </a>
-            ))}
-            <button
-              type="button"
-              onClick={() => toggleReceiptDetailsForTurn(resolvedKey)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                padding: '4.5px 10.5px',
-                borderRadius: 999,
-                background: isExpanded
-                  ? studioTheme.isDark
-                    ? '#23232c'
-                    : '#f3f4f6'
-                  : studioTheme.isDark
-                    ? '#14141a'
-                    : '#ffffff',
-                border: isExpanded
-                  ? `1px solid ${studioTheme.isDark ? '#3a3a46' : '#cfd3dc'}`
-                  : `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
-                color: isExpanded ? studioTheme.textPrimary : studioTheme.textSecondary,
-                fontSize: 11.5,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-              title={isExpanded ? 'Hide receipt details' : 'Inspect full on-chain receipt inline'}
-            >
-              <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
-            </button>
-            {isSearchFocused && primaryDigest && !isExpanded && (
-              <span
-                style={{
-                  padding: '3.5px 9px',
-                  borderRadius: 999,
-                  background: studioTheme.isDark ? '#1c1c24' : '#f3f4f6',
-                  border: `1px solid ${studioTheme.isDark ? '#32323e' : '#d1d5db'}`,
-                  color: studioTheme.textSecondary,
-                  fontSize: 10.5,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                }}
-                title={primaryDigest}
-              >
-                {shortDigest(primaryDigest)}
-              </span>
-            )}
-            {hasCurve && (
-              <button
-                type="button"
-                onClick={handleOpenMarketDrawer}
-                style={{
-                  background: studioTheme.isDark ? '#14141a' : '#ffffff',
-                  border: `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
-                  color: studioTheme.textPrimary,
-                  padding: '4.5px 11px',
-                  borderRadius: 999,
+                  background: isExpanded
+                    ? studioTheme.isDark
+                      ? '#23232c'
+                      : '#f3f4f6'
+                    : studioTheme.isDark
+                      ? '#14141a'
+                      : '#ffffff',
+                  border: isExpanded
+                    ? `1px solid ${studioTheme.isDark ? '#3a3a46' : '#cfd3dc'}`
+                    : `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
+                  color: isExpanded ? studioTheme.textPrimary : studioTheme.textSecondary,
                   fontSize: 11.5,
                   fontWeight: 500,
                   cursor: 'pointer',
                 }}
+                title={isExpanded ? 'Hide receipt details' : 'Inspect full on-chain receipt inline'}
               >
-                ◈ Curve
+                <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
               </button>
-            )}
-          </div>
+              {isSearchFocused && primaryDigest && !isExpanded && (
+                <span
+                  style={{
+                    padding: '3.5px 9px',
+                    borderRadius: 999,
+                    background: studioTheme.isDark ? '#1c1c24' : '#f3f4f6',
+                    border: `1px solid ${studioTheme.isDark ? '#32323e' : '#d1d5db'}`,
+                    color: studioTheme.textSecondary,
+                    fontSize: 10.5,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  }}
+                  title={primaryDigest}
+                >
+                  {shortDigest(primaryDigest)}
+                </span>
+              )}
+              {hasCurve && (
+                <button
+                  type="button"
+                  onClick={handleOpenMarketDrawer}
+                  style={{
+                    background: studioTheme.isDark ? '#14141a' : '#ffffff',
+                    border: `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
+                    color: studioTheme.textPrimary,
+                    padding: '4.5px 11px',
+                    borderRadius: 999,
+                    fontSize: 11.5,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ◈ Curve
+                </button>
+              )}
+            </div>
+          )}
           {isExpanded && (
             <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
               {recs.map((rec, rIdx) => (

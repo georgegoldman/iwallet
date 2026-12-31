@@ -464,8 +464,13 @@ export class LinqOfframpService {
     return key;
   }
 
+  /**
+   * Always merges fresh persisted offramp orders from storage so orders created inside
+   * isolated MCP tool subprocesses (`naira_offramp_create`) are immediately visible to the
+   * main NestJS API (`naira_offramp_status`, `/api/naira/offramp/*`, and background pollers).
+   */
   private async ensureHydrated(): Promise<void> {
-    if (this.hydrated || this.disablePersistence) {
+    if (this.disablePersistence) {
       this.hydrated = true;
       return;
     }
@@ -478,19 +483,56 @@ export class LinqOfframpService {
         const nowMs = Date.now();
         let upgradedAny = false;
         for (const item of parsed) {
-          if (item?.id) {
-            const reclass = classifyOfframpStatus(item.status || '');
-            if (reclass.completed && !item.completed) {
-              item.completed = true;
-              item.terminal = true;
-              item.failed = false;
-              upgradedAny = true;
-            }
+          if (!item?.id) continue;
+          const reclass = classifyOfframpStatus(item.status || '');
+          if (reclass.completed && !item.completed) {
+            item.completed = true;
+            item.terminal = true;
+            item.failed = false;
+            upgradedAny = true;
+          }
+          const existing = this.ordersById.get(item.id);
+          if (!existing) {
             this.ordersById.set(item.id, item);
-            const ageMs = nowMs - Date.parse(item.createdAt || '');
-            if (!item.terminal && Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 2 * 60 * 60_000) {
-              this.scheduleBackgroundOrderPoll(item.id);
-            }
+          } else {
+            const itemUpdated = item.updatedAt || '';
+            const existingUpdated = existing.updatedAt || '';
+            const winner =
+              itemUpdated > existingUpdated || (item.terminal && !existing.terminal)
+                ? {
+                    ...existing,
+                    ...item,
+                    depositTxHash: item.depositTxHash || existing.depositTxHash || null,
+                    settledNotificationSent: Boolean(
+                      item.settledNotificationSent || existing.settledNotificationSent
+                    ),
+                    failureNotificationSent: Boolean(
+                      item.failureNotificationSent || existing.failureNotificationSent
+                    ),
+                    treasuryNotificationSent: Boolean(
+                      item.treasuryNotificationSent || existing.treasuryNotificationSent
+                    ),
+                  }
+                : {
+                    ...item,
+                    ...existing,
+                    depositTxHash: existing.depositTxHash || item.depositTxHash || null,
+                    settledNotificationSent: Boolean(
+                      existing.settledNotificationSent || item.settledNotificationSent
+                    ),
+                    failureNotificationSent: Boolean(
+                      existing.failureNotificationSent || item.failureNotificationSent
+                    ),
+                    treasuryNotificationSent: Boolean(
+                      existing.treasuryNotificationSent || item.treasuryNotificationSent
+                    ),
+                  };
+            this.ordersById.set(item.id, winner);
+          }
+          const current = this.ordersById.get(item.id)!;
+          const ageMs = nowMs - Date.parse(current.createdAt || '');
+          if (!current.terminal && Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 2 * 60 * 60_000) {
+            this.scheduleBackgroundOrderPoll(current.id);
           }
         }
         if (upgradedAny) {

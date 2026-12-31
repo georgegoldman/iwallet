@@ -4376,6 +4376,12 @@ export class AgentService {
       const specialist = options?.specialist;
       if (specialist?.agentId === 'scheduler') {
         domains.add('scheduled_payments');
+      } else if (specialist?.agentId === 'onramp') {
+        domains.clear();
+        domains.add('naira_onramp');
+      } else if (specialist?.agentId === 'offramp') {
+        domains.clear();
+        domains.add('naira_offramp');
       }
       const baseContextPacket = await this.buildTurnContextPrompt({
         ctx,

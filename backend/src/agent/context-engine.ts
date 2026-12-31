@@ -136,7 +136,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   near_intents:
     /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote|deposit|fund(?:ing)?|pay(?:ment)?)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|avalanche|ton|toncoin|tron|trx|xrp|doge|dogecoin|aptos|apt|ltc|litecoin|bch|zec|zcash|dash|starknet|strk|gnosis|scroll|bera|berachain|monad|mon|movement|move|aleo)|(?:send|pay|deposit|fund|top\s*up|load|transfer)\s+(?:.+\s+)?(?:from|on|in|using|via|with)\s+(?:(?:my|some)\s+)?(?:\d+(?:\.\d+)?\s+)?(?:base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|solana|sol|near|op|optimism|pol|polygon|avax|avalanche|ton|toncoin|tron|trx|xrp|doge|dogecoin|aptos|apt|ltc|litecoin|bch|zec|zcash|dash|starknet|strk|gnosis|scroll|bera|berachain|monad|mon|movement|move|aleo)|(?:send|pay|deposit|fund|top\s*up|load|transfer)\s+(?:(?:some|my)\s+)?(?:\d+(?:\.\d+)?\s+)?(?:btc|bitcoin|eth|ethereum|bnb|ada|cardano|sol|solana|xrp|doge|dogecoin|ltc|litecoin|bch|zec|zcash|ton|trx|apt|strk|bera|mon|aleo)\b)\b)/i,
   naira_onramp:
-    /\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|(?:deposit|fund|top\s*up|add|load|buy|purchase|pay|send)\s+(?:@\w+\s+)?(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui)\s+)?(?:to\s+@\w+\s+)?(?:with|via|from|in|using)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+transfer|ngn|naira|naira\s+cash|₦)|(?:deposit|fund|top\s*up|add|load)\s+(?:₦\s*[\d,]+|[\d,]+\s*(?:ngn|naira))|(?:pay|send)\s+(?:@\w+\s+)?(?:₦\s*[\d,]+|[\d,]+\s*(?:k\s*)?(?:ngn|naira)(?:\s+cash)?)(?:\s+to\s+@\w+)?|(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment))\b/i,
+    /(?:\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|linq\s+(?:on[- ]?ramp|deposit|bank|account|rate))|(?:deposit|fund|top\s*up|add|load|buy|purchase|pay|send|put|receive)\b[^.?!]{0,60}\b(?:with|via|from|in|using)\s+(?:my\s+)?(?:(?:₦\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:k\s*)?)\s*)?(?:nigerian\s+bank|bank\s+transfer|ngn\b|naira(?:\s+cash)?\b|₦)|(?:deposit|fund|top\s*up|add|load|put)\s+(?:(?:my\s+)?(?:wallet|vault|account|sui(?:\s+(?:wallet|vault))?|stellar(?:\s+(?:wallet|vault))?)\s+(?:with\s+)?)?(?:₦\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:k\s*)?(?:ngn|naira)\b)|(?:pay|send)\s+(?:@\w+\s+)?(?:₦\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:k\s*)?(?:ngn|naira)(?:\s+cash)?\b)(?:\s+to\s+@\w+)?|\b(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status|rate|exchange\s+rate|to\s+(?:sui|stellar|usdc|xlm|crypto|wallet|vault))\b|\bcheck\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment)\b)/i,
   naira_offramp:
     /\b(?:off[- ]?ramp(?:ing)?|cash\s*out|nigerian\s+bank\s+(?:account|payout)|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank|(?:withdraw|cash\s*out)\s+(?:₦\s*[\d,]+|\$\s*[\d.,]+|[\d.,]+\s*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui))|(?:withdraw|sell|convert|cash\s*out|send)\s+(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui|all(?:\s+my\s+\w+)?)\s+)?(?:to|into)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+account|bank|ngn|naira|₦|gtb|gtbank|uba|opay|palmpay|kuda|moniepoint|access\s*bank|zenith|first\s*bank|fcmb|wema|fidelity|stanbic)|(?:naira|ngn)\s+(?:off[- ]?ramp|cash\s*out|withdraw(?:al)?|payout)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:off[- ]?ramp|cash\s*out|payout|withdrawal))\b/i,
 };
@@ -709,7 +709,8 @@ export function classifyTurnDomains(
 
   // (e) Dedicated Onramp Agent (`naira_onramp`) vs Offramp Agent (`naira_offramp`) isolation:
   // Keeps inbound NUBAN bank deposits cleanly separated from outbound crypto-to-bank cash-outs,
-  // including terse follow-ups ("name of the bank opay", "opay") and live status checks ("what's the update?").
+  // including terse follow-ups ("name of the bank opay", "opay", "10 USDC to Sui", "5,000 naira to Sui")
+  // and live status checks ("what's the update?").
   const isTxStatusFollowup =
     /\b(?:update|status|sta\s*tus|confirmed|landed|arrived|still\s+in\s+progress|gone\s+through)\b/i.test(
       text
@@ -732,24 +733,72 @@ export function classifyTurnDomains(
       recentTailText
     );
 
+  // Detect when the immediately preceding assistant turn asked an onramp clarification
+  // (e.g. "How much Naira would you like to deposit, and should it go into your Sui or Stellar vault?")
+  // so answers like "10 USDC to Sui" or "5000 naira into my Sui vault" stay cleanly on `naira_onramp`
+  // instead of being misrouted to `deepbook_trade` or dropped when > 64 chars.
+  const prevHistory = Array.isArray(recentHistory) ? recentHistory.slice(-10) : [];
+  const lastHistTurn =
+    prevHistory.length > 0 &&
+    prevHistory[prevHistory.length - 1]?.role === 'user' &&
+    String(prevHistory[prevHistory.length - 1]?.content || '').trim().toLowerCase() ===
+      text.toLowerCase()
+      ? prevHistory[prevHistory.length - 2]
+      : prevHistory[prevHistory.length - 1];
+  const lastAssistantText =
+    lastHistTurn?.role === 'assistant' ? String(lastHistTurn.content || '').trim() : '';
+  const isPendingOnrampClarification =
+    Boolean(lastAssistantText) &&
+    (lastAssistantText.includes('?') ||
+      /\b(?:how\s+much|which\s+vault|would\s+you\s+like|prefer|please\s+specify)\b/i.test(
+        lastAssistantText
+      )) &&
+    /\b(?:on[- ]?ramp|naira|ngn|₦|nuban|bank\s+(?:transfer|deposit)|virtual\s+(?:bank\s+)?account)\b/i.test(
+      lastAssistantText
+    ) &&
+    !/\b(?:off[- ]?ramp|cash\s*out|bank\s+payout|withdraw(?:al)?\s+to\s+bank|transfer\s+exactly\s+₦)\b/i.test(
+      lastAssistantText
+    );
+  const looksLikeOnrampAnswer =
+    isPendingOnrampClarification &&
+    !/^\s*(?:no|nope|nah|cancel|stop|never\s*mind|forget\s+it|scratch\s+that)\b/i.test(text) &&
+    !/\b(?:swap(?:ping)?|limit\s+order|order\s*book|deepbook|cetus|perps?|polymarket|predict|forecast|chart|balance|balances|history)\b/i.test(
+      text
+    ) &&
+    (/\d/.test(text) ||
+      /\b(?:sui|stellar|xlm|lumens?|usdc|naira|ngn|dollars?|usd|vault|wallet|thousand|hundred)\b/i.test(
+        text
+      ) ||
+      /@[a-z0-9_-]{2,}/i.test(text));
+
+  const explicitOfframpNow = DOMAIN_PATTERNS.naira_offramp.test(text);
+  const explicitOnrampNow = DOMAIN_PATTERNS.naira_onramp.test(text);
+
   const nonNairaPivot =
     DOMAIN_PATTERNS.nft.test(text) ||
-    DOMAIN_PATTERNS.deepbook_trade.test(text) ||
+    (!looksLikeOnrampAnswer && DOMAIN_PATTERNS.deepbook_trade.test(text)) ||
     DOMAIN_PATTERNS.launchpad_curve.test(text) ||
     DOMAIN_PATTERNS.yield_autopilot.test(text);
 
-  if (
-    DOMAIN_PATTERNS.naira_offramp.test(text) ||
-    recentMentionsOfframp ||
-    (domains.has('naira_offramp') && isFollowupOrConfirm && !nonNairaPivot)
-  ) {
+  if (explicitOfframpNow && !explicitOnrampNow) {
     domains.clear();
     domains.add('naira_offramp');
-  } else if (
-    DOMAIN_PATTERNS.naira_onramp.test(text) ||
-    recentMentionsOnramp ||
-    (domains.has('naira_onramp') && isFollowupOrConfirm && !nonNairaPivot)
-  ) {
+  } else if (explicitOnrampNow && !explicitOfframpNow) {
+    domains.clear();
+    domains.add('naira_onramp');
+  } else if (explicitOfframpNow) {
+    domains.clear();
+    domains.add('naira_offramp');
+  } else if (looksLikeOnrampAnswer || recentMentionsOnramp) {
+    domains.clear();
+    domains.add('naira_onramp');
+  } else if (recentMentionsOfframp) {
+    domains.clear();
+    domains.add('naira_offramp');
+  } else if (domains.has('naira_offramp') && isFollowupOrConfirm && !nonNairaPivot) {
+    domains.clear();
+    domains.add('naira_offramp');
+  } else if (domains.has('naira_onramp') && isFollowupOrConfirm && !nonNairaPivot) {
     domains.clear();
     domains.add('naira_onramp');
   }
@@ -1515,7 +1564,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('naira_onramp')
       ? [
-          '- Naira Onramp Specialist (Linq): Use naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering ₦ Naira cash directly into the user own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR directly into another @username vault (pass recipient="@username", e.g. "pay @test 25,000 naira"), naira_onramp_quote for rate/fee estimates, and naira_onramp_status for live deposit status. NEVER guess an amount or destination vault if the user has not stated how much or whether they prefer Sui or Stellar — ask concisely first. Always read back exact ₦ amount, bank name, NUBAN account number, recipient/destination vault, and expiry clearly. Only ask for NIN if the tool returns kycRequired=true.',
+          '- Naira Onramp Specialist (Linq): Call naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering ₦ Naira cash directly into the user own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR directly into another @username vault (pass recipient="@username", e.g. "pay @test 25,000 naira"). Supports amountNgn, amountUsd, or amountCrypto, and remembers partial multi-turn details automatically. Use naira_onramp_quote for rate/fee estimates and naira_onramp_status for live deposit status. NEVER guess an amount if omitted — ask concisely first (or call naira_onramp_create to save any vault/recipient already spoken and prompt cleanly for the missing detail). Always read back exact ₦ amount, bank name, 10-digit NUBAN account number, recipient/destination vault, and expiry verbatim. Only ask for NIN if the tool returns kycRequired=true.',
         ]
       : []),
     ...(input.domains.has('naira_offramp')
@@ -3320,6 +3369,35 @@ export function tryDeterministicToolReply(
   }
   if (!parsed || typeof parsed !== 'object' || parsed.error) return null;
 
+  if (
+    step.tool === 'naira_onramp_create' ||
+    step.tool === 'naira_onramp_quote' ||
+    step.tool === 'naira_offramp_create'
+  ) {
+    if (typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+      return parsed.guidedReply.trim();
+    }
+    if (parsed.ok === true && typeof parsed.instructions === 'string' && parsed.instructions.trim()) {
+      return parsed.instructions.trim();
+    }
+    if (
+      parsed.ok === false &&
+      (parsed.kycRequired === true ||
+        parsed.needsOnrampDetails === true ||
+        parsed.needsBankDetails === true) &&
+      typeof parsed.message === 'string' &&
+      parsed.message.trim()
+    ) {
+      return parsed.message.trim();
+    }
+  }
+  if (
+    (step.tool === 'naira_offramp_status' || step.tool === 'naira_onramp_status') &&
+    typeof parsed.summary === 'string' &&
+    parsed.summary.trim()
+  ) {
+    return parsed.summary.trim();
+  }
   if (step.tool === 'stellar_prepare_zk_transfer' && typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
     return parsed.guidedReply.trim();
   }
