@@ -25,7 +25,6 @@ export const REGISTERED_AGENT_IDS = [
   'nft',
   'memory',
   'policy',
-  'solana',
   'stellar',
   'onramp',
   'offramp',
@@ -41,7 +40,6 @@ export const MCP_SERVER_DOMAINS = [
   'yield-lp',
   'prediction',
   'wallet-kiosk-launch',
-  'solana-coingecko',
   'stellar-soroban',
 ] as const;
 
@@ -107,7 +105,6 @@ export function resolveMcpServerDomain(
   }
   if (tool.agent === 'yield') return 'yield-lp';
   if (tool.agent === 'prediction') return 'prediction';
-  if (tool.agent === 'solana') return 'solana-coingecko';
   if (tool.agent === 'stellar') return 'stellar-soroban';
   return 'wallet-kiosk-launch';
 }

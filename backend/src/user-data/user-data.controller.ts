@@ -48,13 +48,8 @@ import {
 } from '../live-voice/voice-persona.js';
 import {
   SUI_NETWORK,
-  getAllSolanaEnvironmentConfigs,
   getAllStellarEnvironmentConfigs,
   getAllSuiEnvironmentConfigs,
-  getSolanaCluster,
-  getSolanaEnvironmentConfig,
-  getSolanaExplorerClusterQuery,
-  getSolanaRpcUrl,
   getStellarEnvironmentConfig,
   getStellarExplorerBaseUrl,
   getStellarNetwork,
@@ -62,7 +57,6 @@ import {
   getSuiEnvironmentConfig,
   getSuiExplorerBaseUrl,
   getSuiRpcUrl,
-  type SolanaClusterId,
   type StellarNetworkId,
   type SuiNetworkId,
 } from '../utils/constants.js';
@@ -274,11 +268,9 @@ export class UserDataController implements OnModuleInit {
       user.agentId
     );
     const suiEnvs = getAllSuiEnvironmentConfigs();
-    const solanaEnvs = getAllSolanaEnvironmentConfigs();
     const stellarEnvs = getAllStellarEnvironmentConfigs();
     const chainNetworks = {
       sui: suiEnvs[rawNetworks.sui]?.configured ? rawNetworks.sui : SUI_NETWORK,
-      solana: solanaEnvs[rawNetworks.solana]?.configured ? rawNetworks.solana : getSolanaCluster(),
       stellar: stellarEnvs[rawNetworks.stellar]?.configured
         ? rawNetworks.stellar
         : getStellarNetwork(),
@@ -288,12 +280,10 @@ export class UserDataController implements OnModuleInit {
       chainNetworks,
       serverDefaults: {
         sui: SUI_NETWORK,
-        solana: getSolanaCluster(),
         stellar: getStellarNetwork(),
       },
       deployments: {
         sui: suiEnvs,
-        solana: solanaEnvs,
         stellar: stellarEnvs,
       },
       endpoints: {
@@ -301,20 +291,6 @@ export class UserDataController implements OnModuleInit {
           devnet: { rpcUrl: getSuiRpcUrl('devnet'), explorerUrl: getSuiExplorerBaseUrl('devnet') },
           testnet: { rpcUrl: getSuiRpcUrl('testnet'), explorerUrl: getSuiExplorerBaseUrl('testnet') },
           mainnet: { rpcUrl: getSuiRpcUrl('mainnet'), explorerUrl: getSuiExplorerBaseUrl('mainnet') },
-        },
-        solana: {
-          devnet: {
-            rpcUrl: getSolanaRpcUrl('devnet'),
-            explorerUrl: `https://explorer.solana.com${getSolanaExplorerClusterQuery('devnet')}`,
-          },
-          testnet: {
-            rpcUrl: getSolanaRpcUrl('testnet'),
-            explorerUrl: `https://explorer.solana.com${getSolanaExplorerClusterQuery('testnet')}`,
-          },
-          'mainnet-beta': {
-            rpcUrl: getSolanaRpcUrl('mainnet-beta'),
-            explorerUrl: 'https://explorer.solana.com',
-          },
         },
         stellar: {
           testnet: {
@@ -335,7 +311,7 @@ export class UserDataController implements OnModuleInit {
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
   @Header('Pragma', 'no-cache')
   async saveChainNetworks(
-    @Body() body: { sui?: SuiNetworkId; solana?: SolanaClusterId; stellar?: StellarNetworkId }
+    @Body() body: { sui?: SuiNetworkId; stellar?: StellarNetworkId }
   ) {
     try {
       const user = requireUser();
@@ -348,22 +324,6 @@ export class UserDataController implements OnModuleInit {
             ok: false,
             unavailable: true,
             error: `Sui ${label} is not available yet. Stay tuned — we'll notify you as soon as Sui ${label} launches.`,
-          };
-        }
-      }
-      if (body?.solana) {
-        const targetSol = getSolanaEnvironmentConfig(body.solana);
-        if (!targetSol.configured) {
-          const label =
-            body.solana === 'mainnet-beta'
-              ? 'Mainnet'
-              : body.solana === 'testnet'
-                ? 'Testnet'
-                : 'Devnet';
-          return {
-            ok: false,
-            unavailable: true,
-            error: `Solana ${label} is not available yet. Stay tuned — we'll notify you as soon as Solana ${label} launches.`,
           };
         }
       }
@@ -385,14 +345,12 @@ export class UserDataController implements OnModuleInit {
         user.agentId
       );
       const activeSuiEnv = getSuiEnvironmentConfig(chainNetworks.sui);
-      const activeSolanaEnv = getSolanaEnvironmentConfig(chainNetworks.solana);
       const activeStellarEnv = getStellarEnvironmentConfig(chainNetworks.stellar);
       return {
         ok: true,
         chainNetworks,
         deployments: {
           sui: getAllSuiEnvironmentConfigs(),
-          solana: getAllSolanaEnvironmentConfigs(),
           stellar: getAllStellarEnvironmentConfigs(),
         },
         activeEndpoints: {
@@ -403,15 +361,6 @@ export class UserDataController implements OnModuleInit {
             packageId: activeSuiEnv.iwalletPackageId,
             configured: activeSuiEnv.configured,
             missingEnvKeys: activeSuiEnv.missingEnvKeys,
-          },
-          solana: {
-            cluster: chainNetworks.solana,
-            rpcUrl: activeSolanaEnv.rpcUrl,
-            explorerUrl: activeSolanaEnv.explorerBaseUrl,
-            vaultProgramId: activeSolanaEnv.vaultProgramId,
-            ptbRouterProgramId: activeSolanaEnv.ptbRouterProgramId,
-            configured: activeSolanaEnv.configured,
-            missingEnvKeys: activeSolanaEnv.missingEnvKeys,
           },
           stellar: {
             network: chainNetworks.stellar,

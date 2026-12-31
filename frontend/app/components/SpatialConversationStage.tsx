@@ -234,12 +234,12 @@ function HighlightedPlainSegment({
             key={i}
             style={{
               background: isFocusedTurn
-                ? 'rgba(251, 52, 1, 0.44)'
-                : 'rgba(251, 52, 1, 0.24)',
+                ? 'var(--hig-tint-border)'
+                : 'var(--hig-tint-soft)',
               color: '#fff1ec',
               borderRadius: 5,
               padding: '0 3px',
-              boxShadow: isFocusedTurn ? '0 0 12px rgba(251, 52, 1, 0.45)' : 'none',
+              boxShadow: isFocusedTurn ? '0 0 12px var(--hig-tint-border)' : 'none',
             }}
           >
             {seg.text}
@@ -276,9 +276,9 @@ function HighlightedProse({
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
             style={{
-              color: '#fb3401',
+              color: 'var(--hig-tint)',
               textDecoration: 'underline',
-              textDecorationColor: 'rgba(251, 52, 1, 0.48)',
+              textDecorationColor: 'var(--hig-tint-border)',
               textUnderlineOffset: '2px',
               fontWeight: 600,
             }}
@@ -392,8 +392,8 @@ function ProgressiveSpelledText({
             marginLeft: 4,
             verticalAlign: 'text-bottom',
             borderRadius: 2,
-            background: 'linear-gradient(180deg, #ffddd1 0%, #fb3401 100%)',
-            boxShadow: '0 0 12px rgba(251, 52, 1, 0.72)',
+            background: 'var(--hig-tint)',
+            boxShadow: '0 0 12px var(--hig-tint-border)',
             animation: 'spatialCaretBlink 0.85s ease-in-out infinite',
           }}
         />
@@ -648,17 +648,17 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         borderRadius: isActiveSearchTurn || isSearchMatchTurn ? 18 : undefined,
         background: isActiveSearchTurn
           ? theme.isDark
-            ? 'rgba(251, 52, 1, 0.18)'
-            : 'rgba(251, 52, 1, 0.11)'
+            ? 'var(--hig-tint-soft)'
+            : 'var(--hig-tint-soft)'
           : isSearchMatchTurn
             ? theme.isDark
-              ? 'rgba(251, 52, 1, 0.09)'
-              : 'rgba(251, 52, 1, 0.05)'
+              ? 'var(--hig-tint-soft)'
+              : 'var(--hig-tint-soft)'
             : undefined,
         border: isActiveSearchTurn
           ? `1px solid ${theme.accent}`
           : isSearchMatchTurn
-            ? `1px solid rgba(251, 52, 1, 0.28)`
+            ? `1px solid var(--hig-tint-soft)`
             : undefined,
         transition: 'background 0.18s ease, border-color 0.18s ease',
         animation: isPulsingTurn
@@ -1515,13 +1515,13 @@ const SpatialConversationStage = React.memo(
         }
         @keyframes spatialSearchFocusPulse {
           0% {
-            box-shadow: 0 0 0 0 rgba(251, 52, 1, 0.48), 0 0 24px rgba(251, 52, 1, 0.22);
+            box-shadow: 0 0 0 0 var(--hig-tint-border), 0 0 24px var(--hig-tint-soft);
           }
           55% {
-            box-shadow: 0 0 0 6px rgba(251, 52, 1, 0.14), 0 0 28px rgba(251, 52, 1, 0.16);
+            box-shadow: 0 0 0 6px var(--hig-tint-soft), 0 0 28px var(--hig-tint-soft);
           }
           100% {
-            box-shadow: 0 0 0 0 rgba(251, 52, 1, 0), 0 0 14px rgba(251, 52, 1, 0.06);
+            box-shadow: 0 0 0 0 var(--hig-tint-soft), 0 0 14px var(--hig-tint-soft);
           }
         }
         .spatial-scroll-stream::-webkit-scrollbar {
@@ -1604,8 +1604,8 @@ const SpatialConversationStage = React.memo(
         </div>
       )}
 
-      {/* Floating Sticky Date Pill (appears while scrolling in any Y direction, fades away once scroll settles) */}
-      {isStageActive && stickyDivider && (
+      {/* Floating Sticky Date Pill (desktop only — on mobile inline day dividers stay clean and never overlap cards) */}
+      {isStageActive && !isMobile && stickyDivider && (
         <div
           aria-live="polite"
           aria-hidden={!isScrollOverlayVisible}
@@ -1667,7 +1667,7 @@ const SpatialConversationStage = React.memo(
           display: 'flex',
           flexDirection: 'column',
           padding: isMobile
-            ? `76px 10px ${hasActiveBottomPill ? 148 : 108}px`
+            ? `20px 10px ${hasActiveBottomPill ? 176 : 144}px`
             : `78px 20px ${hasActiveBottomPill ? 152 : 112}px`,
           boxSizing: 'border-box',
           scrollPaddingTop: isMobile ? 76 : 82,
@@ -2030,8 +2030,8 @@ const SpatialConversationStage = React.memo(
                       width: 7,
                       height: 7,
                       borderRadius: 2,
-                      background: '#fb3401',
-                      boxShadow: '0 0 8px rgba(251, 52, 1, 0.7)',
+                      background: 'var(--hig-tint)',
+                      boxShadow: '0 0 8px var(--hig-tint-border)',
                       animation: 'spatialPulseDot 1.05s ease-in-out infinite',
                       flexShrink: 0,
                     }}
@@ -2090,9 +2090,9 @@ const SpatialConversationStage = React.memo(
                       style={{
                         padding: '2px 8px',
                         borderRadius: 999,
-                        border: '1px solid rgba(251, 52, 1, 0.36)',
-                        background: theme.isDark ? 'rgba(251, 52, 1, 0.16)' : '#ffefe9',
-                        color: theme.isDark ? '#ff9b7d' : '#d42b00',
+                        border: '1px solid var(--hig-tint-border)',
+                        background: theme.isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
+                        color: theme.isDark ? '#ff9b7d' : 'var(--hig-tint)',
                         fontSize: 10.5,
                         fontWeight: 700,
                         cursor: 'pointer',
@@ -2147,7 +2147,7 @@ const SpatialConversationStage = React.memo(
                               height: 6,
                               marginTop: 5,
                               borderRadius: 1.5,
-                              background: '#fb3401',
+                              background: 'var(--hig-tint)',
                               flexShrink: 0,
                             }}
                           />
@@ -2264,7 +2264,7 @@ const SpatialConversationStage = React.memo(
                       fontSize: 10,
                       fontFamily: 'monospace',
                       letterSpacing: '0.08em',
-                      color: '#ff8d69',
+                      color: 'var(--hig-tint)',
                       textTransform: 'uppercase',
                       opacity: isTimestampVisible ? 1 : 0,
                       maxHeight: isTimestampVisible ? 22 : 0,

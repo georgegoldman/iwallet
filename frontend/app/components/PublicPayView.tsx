@@ -4,7 +4,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import IWalletLogo from './IWalletLogo';
-import { TokenLogo, type SupportedTokenLogoId } from './TokenLogo';
+import type { SupportedTokenLogoId } from './TokenLogo';
+import {
+  ChainIcon,
+  CryptoAssetEmblem,
+  CryptoAssetPickerSheet,
+  DestinationVaultPickerSheet,
+  FALLBACK_CRYPTO_OPTIONS,
+  useSupportedCryptoCatalog,
+  type SupportedCryptoOption,
+} from './CryptoAssetPickerSheet';
 import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl, getStoredGoogleSession } from '../lib/googleAuth';
 import {
@@ -29,7 +38,6 @@ import {
 type PaySettlementChain =
   | 'sui'
   | 'stellar'
-  | 'solana'
   | 'polygon'
   | 'base'
   | 'bnb'
@@ -77,13 +85,6 @@ interface PublicPayProfile {
       ownerAddress: string | null;
       vaultAddress: string | null;
       network: string;
-      supportedAssets: PayAssetSymbol[];
-    };
-    solana: {
-      available: boolean;
-      address: string | null;
-      cluster: string;
-      deploymentMode?: 'zero_deploy_mainnet';
       supportedAssets: PayAssetSymbol[];
     };
     polygon?: PublicPayEvmRailInfo;
@@ -170,7 +171,6 @@ interface PaymentInvoiceRecord {
   recipientAddress: string;
   recipientSuiAddress: string | null;
   recipientStellarAddress: string | null;
-  recipientSolanaAddress?: string | null;
   recipientEvmAddress?: string | null;
   recipientCardanoAddress?: string | null;
   selectedRail: PayRailKind;
@@ -224,33 +224,10 @@ const DEFAULT_PAY_RATES: PublicPayRates = {
   },
 };
 
-const CRYPTO_ORIGINS: ReadonlyArray<{
-  id: string;
-  asset: string;
-  chain: string;
-  label: string;
-  shortChain: string;
-  logoId?: SupportedTokenLogoId;
-}> = [
-  { id: 'sui:USDC', asset: 'USDC', chain: 'sui', label: 'USDC (Sui)', shortChain: 'Sui', logoId: 'USDC_SUI' },
-  { id: 'sui:SUI', asset: 'SUI', chain: 'sui', label: 'SUI (Sui)', shortChain: 'Sui', logoId: 'SUI' },
-  { id: 'sui:USDT', asset: 'USDT', chain: 'sui', label: 'USDT (Sui)', shortChain: 'Sui', logoId: 'USDT' },
-  { id: 'stellar:USDC', asset: 'USDC', chain: 'stellar', label: 'USDC (Stellar)', shortChain: 'Stellar', logoId: 'USDC_STELLAR' },
-  { id: 'stellar:XLM', asset: 'XLM', chain: 'stellar', label: 'XLM (Stellar)', shortChain: 'Stellar', logoId: 'XLM' },
-  { id: 'bsc:BNB', asset: 'BNB', chain: 'bsc', label: 'BNB (BNB Chain)', shortChain: 'BNB Chain', logoId: 'BNB' },
-  { id: 'sol:SOL', asset: 'SOL', chain: 'sol', label: 'SOL (Solana)', shortChain: 'Solana', logoId: 'SOLANA' },
-  { id: 'cardano:ADA', asset: 'ADA', chain: 'cardano', label: 'ADA (Cardano)', shortChain: 'Cardano', logoId: 'CARDANO' },
-  { id: 'eth:ETH', asset: 'ETH', chain: 'eth', label: 'ETH (Ethereum)', shortChain: 'Ethereum' },
-  { id: 'eth:USDC', asset: 'USDC', chain: 'eth', label: 'USDC (Ethereum)', shortChain: 'Ethereum' },
-  { id: 'btc:BTC', asset: 'BTC', chain: 'btc', label: 'BTC (Bitcoin)', shortChain: 'Bitcoin' },
-  { id: 'base:USDC', asset: 'USDC', chain: 'base', label: 'USDC (Base)', shortChain: 'Base', logoId: 'BASE' },
-  { id: 'pol:USDC', asset: 'USDC', chain: 'pol', label: 'USDC (Polygon)', shortChain: 'Polygon', logoId: 'POLYGON' },
-  { id: 'arb:USDC', asset: 'USDC', chain: 'arb', label: 'USDC (Arbitrum)', shortChain: 'Arbitrum', logoId: 'ARBITRUM' },
-  { id: 'bsc:USDC', asset: 'USDC', chain: 'bsc', label: 'USDC (BNB Chain)', shortChain: 'BNB Chain', logoId: 'BNB' },
-  { id: 'sol:USDC', asset: 'USDC', chain: 'sol', label: 'USDC (Solana)', shortChain: 'Solana', logoId: 'SOLANA' },
-];
-
-function getPresetsForCurrency(symbol: string): Array<{ value: string; label: string }> {
+function getPresetsForCurrency(
+  symbol: string,
+  priceUsd?: number | null
+): Array<{ value: string; label: string }> {
   const s = symbol.toUpperCase();
   if (s === 'NGN') {
     return [
@@ -262,7 +239,7 @@ function getPresetsForCurrency(symbol: string): Array<{ value: string; label: st
       { value: '250000', label: '₦250,000' },
     ];
   }
-  if (s === 'BTC') {
+  if (s === 'BTC' || s === 'WBTC' || s === 'CBBTC') {
     return [
       { value: '0.0005', label: '0.0005' },
       { value: '0.001', label: '0.001' },
@@ -270,7 +247,7 @@ function getPresetsForCurrency(symbol: string): Array<{ value: string; label: st
       { value: '0.01', label: '0.01' },
     ];
   }
-  if (s === 'ETH' || s === 'BNB' || s === 'SOL') {
+  if (s === 'ETH' || s === 'WETH' || s === 'BNB' || s === 'SOL') {
     return [
       { value: '0.05', label: '0.05' },
       { value: '0.1', label: '0.1' },
@@ -288,6 +265,27 @@ function getPresetsForCurrency(symbol: string): Array<{ value: string; label: st
       { value: '100', label: '100' },
     ];
   }
+  if (typeof priceUsd === 'number' && Number.isFinite(priceUsd) && priceUsd > 0 && s !== 'USDC' && s !== 'USDT' && s !== 'DAI') {
+    const usdTargets = [10, 25, 50, 100, 250];
+    const fmt = (raw: number) => {
+      if (raw >= 1000) return String(Math.round(raw / 50) * 50);
+      if (raw >= 100) return String(Math.round(raw / 10) * 10);
+      if (raw >= 10) return String(Math.round(raw));
+      if (raw >= 1) return Number(raw.toFixed(2)).toString();
+      if (raw >= 0.01) return Number(raw.toFixed(3)).toString();
+      return Number(raw.toPrecision(2)).toString();
+    };
+    const seen = new Set<string>();
+    const out: Array<{ value: string; label: string }> = [];
+    for (const usd of usdTargets) {
+      const val = fmt(usd / priceUsd);
+      if (Number(val) > 0 && !seen.has(val)) {
+        seen.add(val);
+        out.push({ value: val, label: val });
+      }
+    }
+    if (out.length > 0) return out;
+  }
   return [
     { value: '10', label: '10' },
     { value: '25', label: '25' },
@@ -304,8 +302,6 @@ function formatChainName(chain: PaySettlementChain): string {
       return 'Sui';
     case 'stellar':
       return 'Stellar';
-    case 'solana':
-      return 'Solana';
     case 'polygon':
       return 'Polygon';
     case 'base':
@@ -321,8 +317,6 @@ function formatChainName(chain: PaySettlementChain): string {
 
 function toNearIntentsChainCodeClient(chain: PaySettlementChain): string {
   switch (chain) {
-    case 'solana':
-      return 'sol';
     case 'polygon':
       return 'pol';
     case 'bnb':
@@ -370,7 +364,6 @@ function formatRailDisplay(rail: PaymentInvoiceRecord['paidRail']): string {
   if (rail === 'naira') return '₦ Naira Bank Transfer (Linq)';
   if (rail === 'sui') return 'Sui On-Chain';
   if (rail === 'stellar') return 'Stellar On-Chain';
-  if (rail === 'solana') return 'Solana Mainnet';
   if (rail === 'polygon') return 'Polygon Mainnet';
   if (rail === 'base') return 'Base Mainnet';
   if (rail === 'bnb') return 'BNB Chain Mainnet';
@@ -439,11 +432,16 @@ export default function PublicPayView({
   const [savedLinqCustomerRef, setSavedLinqCustomerRef] = useState<string>('');
   const [switchingRail, setSwitchingRail] = useState(false);
   const [railSwitchError, setRailSwitchError] = useState<string | null>(null);
+  // Live all-chain token catalog (39+ NEAR Intents networks + direct Sui/Stellar vaults)
+  const { tokens: cryptoCatalog, chainCount: supportedChainCount } = useSupportedCryptoCatalog();
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [vaultPickerOpen, setVaultPickerOpen] = useState(false);
+
   const [crossOriginId, setCrossOriginId] = useState(() => {
     const preAsset = String(prefillAsset || '').trim().toUpperCase();
     const preChain = String(prefillChain || '').trim().toLowerCase();
-    const matched = CRYPTO_ORIGINS.find(
-      (c) => (!preAsset || c.asset === preAsset) && (!preChain || c.chain === preChain)
+    const matched = FALLBACK_CRYPTO_OPTIONS.find(
+      (c) => (!preAsset || c.symbol.toUpperCase() === preAsset) && (!preChain || c.chain === preChain)
     );
     return matched?.id || 'sui:USDC';
   });
@@ -457,28 +455,29 @@ export default function PublicPayView({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isOwnerSession, setIsOwnerSession] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [mobilePickerOpen, setMobilePickerOpen] = useState<'pay_mode' | 'invoice_tab' | null>(null);
 
   const copyTimerRef = useRef<number | null>(null);
-  const mobilePickerRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!mobilePickerOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (mobilePickerRef.current && !mobilePickerRef.current.contains(e.target as Node)) {
-        setMobilePickerOpen(null);
+  const resolveCryptoOrigin = useCallback(
+    (id: string): SupportedCryptoOption =>
+      cryptoCatalog.find((c) => c.id === id) ||
+      cryptoCatalog[0] ||
+      FALLBACK_CRYPTO_OPTIONS[0]!,
+    [cryptoCatalog]
+  );
+
+  const getOptionUsdPrice = useCallback(
+    (opt: SupportedCryptoOption): number => {
+      if (typeof opt.priceUsd === 'number' && Number.isFinite(opt.priceUsd) && opt.priceUsd > 0) {
+        return opt.priceUsd;
       }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobilePickerOpen(null);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [mobilePickerOpen]);
+      const sym = opt.symbol.toUpperCase();
+      if (sym === 'USDC' || sym === 'USDT' || sym === 'DAI' || sym === 'USD') return 1;
+      const fromRates = Number(rates.usdPrices[sym]);
+      return Number.isFinite(fromRates) && fromRates > 0 ? fromRates : 1;
+    },
+    [rates.usdPrices]
+  );
 
   const copyText = useCallback((key: string, value: string) => {
     if (!value) return;
@@ -597,21 +596,19 @@ export default function PublicPayView({
     };
   }, [username, profileReloadNonce, prefillAsset, prefillChain, prefillAmount]);
 
-  // Keep /pay/@username clean strictly around Sui & Stellar vaults (other chains settle via NEAR Intents)
+  // Always receive funds in USD stablecoins strictly on Sui & Stellar vaults
   const settlementOptions = useMemo<SettlementOption[]>(() => {
     if (!profile) return [];
     const opts: SettlementOption[] = [];
     if (profile.rails.sui.available) {
       opts.push(
         { key: 'sui:USDC', asset: 'USDC', chain: 'sui', label: 'USDC', chainLabel: 'Sui', logoId: 'USDC_SUI' },
-        { key: 'sui:SUI', asset: 'SUI', chain: 'sui', label: 'SUI', chainLabel: 'Sui', logoId: 'SUI' },
         { key: 'sui:USDT', asset: 'USDT', chain: 'sui', label: 'USDT', chainLabel: 'Sui', logoId: 'USDT' }
       );
     }
     if (profile.rails.stellar.available) {
       opts.push(
-        { key: 'stellar:USDC', asset: 'USDC', chain: 'stellar', label: 'USDC', chainLabel: 'Stellar', logoId: 'USDC_STELLAR' },
-        { key: 'stellar:XLM', asset: 'XLM', chain: 'stellar', label: 'XLM', chainLabel: 'Stellar', logoId: 'XLM' }
+        { key: 'stellar:USDC', asset: 'USDC', chain: 'stellar', label: 'USDC', chainLabel: 'Stellar', logoId: 'USDC_STELLAR' }
       );
     }
     return opts;
@@ -735,17 +732,16 @@ export default function PublicPayView({
     }
 
     // Pick recipient settlement rail:
-    // - In ₦ Naira mode, Linq settles to Sui USDC, Stellar USDC, or Stellar XLM
+    // - Always settle funds in USD stablecoins (USDC on Sui or Stellar for Fiat/Linq)
     const nairaCompatibleSettlement =
       settlementOptions.find(
         (o) =>
           o.key === selectedSettlementKey &&
           ((o.chain === 'sui' && o.asset === 'USDC') ||
-            (o.chain === 'stellar' && (o.asset === 'USDC' || o.asset === 'XLM')))
+            (o.chain === 'stellar' && o.asset === 'USDC'))
       ) ||
       settlementOptions.find((o) => o.chain === 'sui' && o.asset === 'USDC') ||
       settlementOptions.find((o) => o.chain === 'stellar' && o.asset === 'USDC') ||
-      settlementOptions.find((o) => o.chain === 'stellar' && o.asset === 'XLM') ||
       settlementOptions[0];
 
     const chosen =
@@ -757,12 +753,19 @@ export default function PublicPayView({
       return;
     }
 
-    const chosenCryptoOrigin =
-      CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
+    const chosenCryptoOrigin = resolveCryptoOrigin(crossOriginId);
+    // Sui DEX (LOFI, DEEP, WAL, etc.) & Stellar SDEX (AQUA, SHX) ecosystem tokens settle into
+    // recipient USDC atomically inside iWallet Studio (0 gas, zero manual swap).
+    if (payMode === 'crypto' && chosenCryptoOrigin.viaDexFallback) {
+      const studioPath = `/?pay=${encodeURIComponent(profile.username)}&amount=${encodeURIComponent(String(num))}&asset=${encodeURIComponent(chosenCryptoOrigin.symbol)}`;
+      const sess = getStoredGoogleSession();
+      router.push(sess ? studioPath : `/login?next=${encodeURIComponent(studioPath)}`);
+      return;
+    }
     const isDirectCryptoMatch =
       payMode === 'crypto' &&
       chosenCryptoOrigin.chain === toNearIntentsChainCodeClient(chosen.chain) &&
-      chosenCryptoOrigin.asset === chosen.asset;
+      chosenCryptoOrigin.symbol.toUpperCase() === chosen.asset;
     const isCrossChainCrypto = payMode === 'crypto' && !isDirectCryptoMatch;
 
     const effectiveCrossRefund = crossRefundAddress.trim();
@@ -780,7 +783,7 @@ export default function PublicPayView({
       payMode === 'fiat'
         ? 'NGN'
         : isCrossChainCrypto
-          ? chosenCryptoOrigin.asset
+          ? chosenCryptoOrigin.symbol.toUpperCase()
           : chosen.asset;
 
     setCreating(true);
@@ -796,6 +799,14 @@ export default function PublicPayView({
           recipientUsername: profile.username,
           amount: num,
           inputCurrency,
+          ...(isCrossChainCrypto
+            ? {
+                inputChain: chosenCryptoOrigin.chain,
+                ...(chosenCryptoOrigin.assetId
+                  ? { inputAssetId: chosenCryptoOrigin.assetId }
+                  : {}),
+              }
+            : {}),
           asset: chosen.asset,
           settlementChain: chosen.chain,
           selectedRail:
@@ -819,11 +830,9 @@ export default function PublicPayView({
       // Immediately attach the sender's selected funding rail so there's zero extra click!
       let needsKycQuery = false;
       if (payMode === 'fiat') {
-        const preferredLinqAsset: 'sui' | 'stellar' | 'xlm' =
+        const preferredLinqAsset: 'sui' | 'stellar' =
           created.settlementChain === 'stellar'
-            ? created.asset === 'XLM'
-              ? 'xlm'
-              : 'stellar'
+            ? 'stellar'
             : created.recipientSuiAddress
               ? 'sui'
               : 'stellar';
@@ -864,7 +873,7 @@ export default function PublicPayView({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              originAsset: chosenCryptoOrigin.asset,
+              originAsset: chosenCryptoOrigin.assetId || chosenCryptoOrigin.symbol,
               originChain: chosenCryptoOrigin.chain,
               ...(effectiveCrossRefund ? { refundAddress: effectiveCrossRefund } : {}),
             }),
@@ -1042,7 +1051,7 @@ export default function PublicPayView({
 
   const handleGenerateCrossChain = async () => {
     if (!invoice) return;
-    const chosen = CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
+    const chosen = resolveCryptoOrigin(crossOriginId);
     const effectiveRefund = crossRefundAddress.trim();
     if (effectiveRefund) {
       if (!isValidCrossChainRefundAddress(chosen.chain, effectiveRefund)) {
@@ -1063,7 +1072,7 @@ export default function PublicPayView({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            originAsset: chosen.asset,
+            originAsset: chosen.assetId || chosen.symbol,
             originChain: chosen.chain,
             ...(effectiveRefund ? { refundAddress: effectiveRefund } : {}),
           }),
@@ -1130,9 +1139,6 @@ export default function PublicPayView({
       });
       return `web+stellar:pay?${qs.toString()}`;
     }
-    if (invoice.settlementChain === 'solana' && invoice.asset === 'SOL') {
-      return `solana:${invoice.recipientAddress}?amount=${invoice.amount}`;
-    }
     if (invoice.settlementChain === 'cardano' && invoice.asset === 'ADA') {
       return `web+cardano:${invoice.recipientAddress}?amount=${invoice.amount}`;
     }
@@ -1140,12 +1146,20 @@ export default function PublicPayView({
   }, [invoice]);
 
   const availableCrossChainOrigins = useMemo(() => {
-    if (!invoice) return CRYPTO_ORIGINS;
+    if (!invoice) return cryptoCatalog.filter((c) => !c.viaDexFallback);
     const destNiChain = toNearIntentsChainCodeClient(invoice.settlementChain);
-    return CRYPTO_ORIGINS.filter(
-      (c) => !(c.chain === destNiChain && c.asset === invoice.asset)
+    return cryptoCatalog.filter(
+      (c) => !c.viaDexFallback && !(c.chain === destNiChain && c.symbol.toUpperCase() === invoice.asset)
     );
-  }, [invoice]);
+  }, [invoice, cryptoCatalog]);
+
+  const directVaultOptionIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const opt of settlementOptions) {
+      set.add(`${toNearIntentsChainCodeClient(opt.chain)}:${opt.asset.toUpperCase()}`);
+    }
+    return set;
+  }, [settlementOptions]);
 
   useEffect(() => {
     if (
@@ -1159,8 +1173,7 @@ export default function PublicPayView({
   }, [invoice, cryptoInvoiceMode, availableCrossChainOrigins, crossOriginId]);
 
   useEffect(() => {
-    const chosen =
-      CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
+    const chosen = resolveCryptoOrigin(crossOriginId);
     setCrossRefundAddress((prev) => {
       if (prev.trim() && isValidCrossChainRefundAddress(chosen.chain, prev)) {
         return prev;
@@ -1171,7 +1184,6 @@ export default function PublicPayView({
         const ownerCandidates: Partial<Record<string, string | null | undefined>> = {
           sui: profile.rails.sui?.address,
           stellar: profile.rails.stellar?.ownerAddress,
-          sol: profile.rails.solana?.address,
           cardano: profile.rails.cardano?.address,
           bsc: profile.rails.bnb?.address,
           base: profile.rails.base?.address,
@@ -1220,8 +1232,9 @@ export default function PublicPayView({
           --iwp-text: var(--hig-label, #f5f5f7);
           --iwp-muted: var(--hig-label-secondary, #a1a1a6);
           --iwp-subtle: var(--hig-label-tertiary, #8e8e93);
-          --iwp-accent: var(--hig-tint, #fb3401);
-          --iwp-accent-soft: var(--hig-tint-soft, rgba(251, 52, 1, 0.16));
+          --iwp-accent: var(--hig-tint, #18181b);
+          --iwp-accent-fg: var(--hig-tint-fg, #ffffff);
+          --iwp-accent-soft: var(--hig-tint-soft, rgba(24, 24, 27, 0.08));
           --iwp-ngn: var(--hig-green, #30d158);
           --iwp-ngn-soft: var(--hig-green-soft, rgba(48, 209, 88, 0.15));
           --iwp-ngn-border: var(--hig-green-border, rgba(48, 209, 88, 0.36));
@@ -1247,7 +1260,8 @@ export default function PublicPayView({
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 12px;
+          flex-wrap: nowrap;
+          gap: 10px;
           flex-shrink: 0;
         }
         .iwp-brand {
@@ -1260,12 +1274,16 @@ export default function PublicPayView({
           font-size: 15.5px;
           font-weight: 600;
           letter-spacing: -0.02em;
+          white-space: nowrap;
+          flex-shrink: 0;
         }
         .iwp-share-btn {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          min-height: 32px;
+          min-height: 34px;
+          max-width: 62%;
+          min-width: 0;
           padding: 0 13px;
           border-radius: var(--hig-radius-pill, 9999px);
           border: 1px solid var(--iwp-border);
@@ -1274,9 +1292,20 @@ export default function PublicPayView({
           font-family: var(--iw-font-sans);
           font-size: 12.5px;
           font-weight: 550;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
           box-shadow: var(--hig-shadow-sm);
           cursor: pointer;
           transition: transform 0.14s var(--hig-ease), border-color 0.16s ease, color 0.16s ease;
+        }
+        .iwp-share-mobile {
+          display: none;
+        }
+        .iwp-share-desktop {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         .iwp-share-btn:hover {
           border-color: var(--iwp-accent);
@@ -1307,19 +1336,30 @@ export default function PublicPayView({
           padding: clamp(13px, 2dvh, 20px) clamp(16px, 2.4vw, 24px);
         }
         .iwp-recipient-card {
-          padding: clamp(9px, 1.4dvh, 14px) clamp(16px, 2.2vw, 20px);
+          padding: clamp(10px, 1.4dvh, 14px) clamp(15px, 2.2vw, 20px);
         }
 
         .iwp-recipient-row {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          flex-wrap: wrap;
-          gap: 10px;
+          gap: 12px;
+          min-width: 0;
+        }
+        .iwp-recipient-id {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          min-width: 0;
+          flex: 1;
+        }
+        .iwp-recipient-meta {
+          min-width: 0;
+          flex: 1;
         }
         .iwp-avatar {
-          width: clamp(34px, 4.6dvh, 42px);
-          height: clamp(34px, 4.6dvh, 42px);
+          width: clamp(36px, 4.6dvh, 42px);
+          height: clamp(36px, 4.6dvh, 42px);
           border-radius: 9999px;
           background: var(--iwp-accent-soft);
           border: 1px solid var(--hig-tint-border);
@@ -1336,15 +1376,26 @@ export default function PublicPayView({
           font-weight: 650;
           letter-spacing: -0.025em;
           margin: 0;
-          line-height: 1.15;
+          line-height: 1.18;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         .iwp-domain {
           font-size: 12.5px;
           color: var(--iwp-muted);
-          display: inline-flex;
+          display: flex;
           align-items: center;
           gap: 6px;
           margin-top: 2px;
+          min-width: 0;
+          flex-wrap: nowrap;
+        }
+        .iwp-domain-name {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         .iwp-verified-dot {
           width: 7.5px;
@@ -1352,12 +1403,22 @@ export default function PublicPayView({
           border-radius: 9999px;
           background: var(--iwp-ngn);
           display: inline-block;
+          flex-shrink: 0;
+        }
+        .iwp-verified-sep,
+        .iwp-verified-label {
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+        .iwp-verified-short {
+          display: none;
         }
 
         .iwp-pill-row {
           display: flex;
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
           gap: 6px;
+          flex-shrink: 0;
         }
         .iwp-pill {
           display: inline-flex;
@@ -1369,10 +1430,175 @@ export default function PublicPayView({
           font-size: 12px;
           font-weight: 550;
           color: var(--iwp-muted);
+          white-space: nowrap;
         }
         .iwp-pill[data-tone="ngn"] {
           background: var(--iwp-ngn-soft);
           color: var(--iwp-ngn);
+        }
+
+        /* Apple HIG Inset-Grouped Transfer & Currency Selector Rows */
+        .iwp-selector-group {
+          display: flex;
+          flex-direction: column;
+          border-radius: 15px;
+          background: var(--iwp-surface-2);
+          border: 1px solid var(--iwp-border);
+          overflow: hidden;
+        }
+        .iwp-selector-row {
+          width: 100%;
+          height: 60px;
+          min-height: 60px;
+          padding: 10px 14px;
+          border: none;
+          border-bottom: 1px solid var(--iwp-border);
+          background: transparent;
+          color: var(--iwp-text);
+          font-family: inherit;
+          text-align: left;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          cursor: pointer;
+          transition: background 140ms ease;
+          -webkit-tap-highlight-color: transparent;
+        }
+        .iwp-selector-row:last-child {
+          border-bottom: none;
+        }
+        .iwp-selector-row:hover {
+          background: var(--iwp-fill-soft);
+        }
+        .iwp-selector-row:active {
+          background: var(--iwp-fill);
+        }
+        .iwp-selector-row-static {
+          cursor: default;
+        }
+        .iwp-selector-row-static:hover,
+        .iwp-selector-row-static:active {
+          background: transparent;
+        }
+        .iwp-ngn-emblem {
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          background: var(--hig-green-btn, #248a3d);
+          color: #ffffff;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 16px;
+          font-weight: 700;
+          line-height: 1;
+          flex-shrink: 0;
+          box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
+        }
+        @keyframes iwpModeCrossfade {
+          from {
+            opacity: 0.38;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+        .iwp-mode-fade {
+          animation: iwpModeCrossfade 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .iwp-mode-fade {
+            animation: none;
+          }
+        }
+        .iwp-selector-left {
+          display: flex;
+          align-items: center;
+          gap: 11px;
+          min-width: 0;
+          flex: 1;
+        }
+        .iwp-selector-text {
+          min-width: 0;
+          flex: 1;
+        }
+        .iwp-selector-kicker {
+          font-size: 11.5px;
+          font-weight: 540;
+          color: var(--iwp-muted);
+          line-height: 1.2;
+        }
+        .iwp-selector-main {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          margin-top: 2px;
+          min-width: 0;
+        }
+        .iwp-selector-sym {
+          font-size: 15px;
+          font-weight: 660;
+          letter-spacing: -0.018em;
+          color: var(--iwp-text);
+          white-space: nowrap;
+        }
+        .iwp-selector-chain {
+          font-size: 13px;
+          font-weight: 500;
+          color: var(--iwp-muted);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .iwp-selector-right {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          flex-shrink: 0;
+        }
+        .iwp-selector-badge {
+          font-size: 11px;
+          font-weight: 620;
+          padding: 3px 8px;
+          border-radius: 9999px;
+          background: var(--iwp-fill-soft);
+          color: var(--iwp-muted);
+          white-space: nowrap;
+        }
+        .iwp-selector-badge[data-tone="direct"] {
+          background: var(--iwp-ngn-soft);
+          color: var(--iwp-ngn);
+        }
+        .iwp-preset-rail {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          margin-top: 9px;
+          overflow-x: auto;
+          overflow-y: hidden;
+          flex-wrap: nowrap;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+          padding-bottom: 1px;
+        }
+        .iwp-preset-rail::-webkit-scrollbar {
+          display: none;
+        }
+        .iwp-preset-rail .iwp-preset-btn {
+          flex-shrink: 0;
+          white-space: nowrap;
+        }
+        .iwp-amount-suffix {
+          font-family: var(--iw-font-mono);
+          font-size: 12.5px;
+          font-weight: 650;
+          color: var(--iwp-muted);
+          white-space: nowrap;
+          flex-shrink: 0;
+          max-width: 48%;
+          overflow: hidden;
+          text-overflow: ellipsis;
         }
 
         .iwp-label {
@@ -1389,14 +1615,15 @@ export default function PublicPayView({
           gap: 10px;
           border: 1px solid var(--iwp-border);
           border-radius: 14px;
-          padding: clamp(5px, 1dvh, 8px) 16px;
-          min-height: clamp(46px, 6.4dvh, 56px);
+          padding: 0 16px;
+          height: clamp(50px, 6.4dvh, 56px);
+          min-height: clamp(50px, 6.4dvh, 56px);
           background: var(--iwp-surface-2);
           transition: border-color 0.16s ease, box-shadow 0.16s ease;
         }
         .iwp-amount-wrap:focus-within {
           border-color: var(--iwp-accent);
-          box-shadow: 0 0 0 3.5px rgba(251, 52, 1, 0.22);
+          box-shadow: 0 0 0 3.5px var(--hig-tint-ring, rgba(24, 24, 27, 0.14));
         }
         .iwp-amount-input {
           flex: 1;
@@ -1502,17 +1729,22 @@ export default function PublicPayView({
           border-radius: var(--hig-radius-pill, 9999px);
           border: none;
           background: var(--iwp-accent);
-          color: #ffffff;
+          color: var(--iwp-accent-fg);
           font-size: 14.5px;
           font-weight: 600;
           letter-spacing: -0.012em;
-          box-shadow: 0 4px 16px rgba(251, 52, 1, 0.24);
+          box-shadow: var(--hig-tint-shadow, 0 4px 16px rgba(15, 23, 42, 0.16));
           cursor: pointer;
           text-decoration: none;
-          transition: transform 0.14s var(--hig-ease), filter 0.16s ease, opacity 0.16s ease;
+          transition: transform 0.14s var(--hig-ease), background 240ms cubic-bezier(0.32, 0.72, 0, 1), color 200ms ease, box-shadow 240ms cubic-bezier(0.32, 0.72, 0, 1), filter 0.16s ease, opacity 0.16s ease;
         }
         .iwp-btn-primary:hover:not(:disabled) {
           filter: brightness(1.06);
+        }
+        .iwp-btn-primary[data-tone="fiat"] {
+          background: var(--hig-green-btn, #248a3d);
+          color: #ffffff;
+          box-shadow: 0 4px 16px rgba(36, 138, 61, 0.24);
         }
         .iwp-btn-primary:active:not(:disabled) {
           transform: scale(0.98);
@@ -1977,11 +2209,32 @@ export default function PublicPayView({
         }
 
         @media (max-width: 600px) {
-          .iwp-tabs {
+          .iwp-header {
+            padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 6px;
+          }
+          .iwp-shell {
+            padding: 6px 16px 14px;
+            justify-content: flex-start;
+            gap: 10px;
+          }
+          .iwp-share-desktop {
             display: none;
           }
-          .iwp-mobile-picker {
-            display: block;
+          .iwp-share-mobile {
+            display: inline;
+          }
+          .iwp-verified-long {
+            display: none;
+          }
+          .iwp-verified-short {
+            display: inline;
+          }
+          .iwp-pill-row {
+            display: none;
+          }
+          .iwp-tab {
+            min-height: 38px;
+            font-size: 13.5px;
           }
           .iwp-input {
             min-height: 44px;
@@ -2011,6 +2264,17 @@ export default function PublicPayView({
           }
           .iwp-card {
             padding: 16px;
+            border-radius: 20px;
+          }
+          .iwp-recipient-card {
+            padding: 12px 14px;
+          }
+          .iwp-selector-row {
+            min-height: 60px;
+            padding: 10px 13px;
+          }
+          .iwp-selector-badge {
+            display: none;
           }
         }
         @media (prefers-reduced-motion: reduce) {
@@ -2046,12 +2310,21 @@ export default function PublicPayView({
           type="button"
           className="iwp-share-btn"
           onClick={() => copyText('share', shareUrl)}
+          title={invoice ? 'Copy Invoice Link' : `Copy /pay/@${username}`}
         >
-          {copiedKey === 'share'
-            ? 'Copied Link ✓'
-            : invoice
-              ? 'Copy Invoice Link'
-              : `Copy /pay/@${username}`}
+          {copiedKey === 'share' ? (
+            <span>Copied ✓</span>
+          ) : invoice ? (
+            <>
+              <span className="iwp-share-desktop">Copy Invoice Link</span>
+              <span className="iwp-share-mobile">Copy Link</span>
+            </>
+          ) : (
+            <>
+              <span className="iwp-share-desktop">Copy /pay/@{username}</span>
+              <span className="iwp-share-mobile">Copy Link</span>
+            </>
+          )}
         </button>
       </header>
 
@@ -2101,17 +2374,20 @@ export default function PublicPayView({
             {/* Verified Recipient Header */}
             <section className="iwp-card iwp-recipient-card">
               <div className="iwp-recipient-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div className="iwp-recipient-id">
                   <div className="iwp-avatar" aria-hidden="true">
                     {profile.username.slice(0, 2).toUpperCase()}
                   </div>
-                  <div>
+                  <div className="iwp-recipient-meta">
                     <h1 className="iwp-handle">{profile.handle}</h1>
                     <div className="iwp-domain">
-                      <span className="iwp-verified-dot" />
-                      <span>{profile.domain}</span>
-                      <span>·</span>
-                      <span>Verified On-Chain</span>
+                      <span className="iwp-verified-dot" aria-hidden="true" />
+                      <span className="iwp-domain-name">{profile.domain}</span>
+                      <span className="iwp-verified-sep" aria-hidden="true">·</span>
+                      <span className="iwp-verified-label">
+                        <span className="iwp-verified-long">Verified On-Chain</span>
+                        <span className="iwp-verified-short">Verified</span>
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -2133,12 +2409,11 @@ export default function PublicPayView({
 
             {/* STATE A: Sender-First Payment Form (2 clean tabs: Fiat | Crypto) */}
             {!invoice ? (() => {
-              const selectedOrigin =
-                CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
+              const selectedOrigin = resolveCryptoOrigin(crossOriginId);
               const nairaSettleOpts = settlementOptions.filter(
                 (o) =>
                   (o.chain === 'sui' && o.asset === 'USDC') ||
-                  (o.chain === 'stellar' && (o.asset === 'USDC' || o.asset === 'XLM'))
+                  (o.chain === 'stellar' && o.asset === 'USDC')
               );
               const effectiveSettleOpt =
                 payMode === 'fiat'
@@ -2151,10 +2426,10 @@ export default function PublicPayView({
                 payMode === 'crypto' &&
                 Boolean(effectiveSettleOpt) &&
                 selectedOrigin.chain === toNearIntentsChainCodeClient(effectiveSettleOpt!.chain) &&
-                selectedOrigin.asset === effectiveSettleOpt!.asset;
+                selectedOrigin.symbol.toUpperCase() === effectiveSettleOpt!.asset;
 
               const activeInputSymbol =
-                payMode === 'fiat' ? 'NGN' : selectedOrigin.asset;
+                payMode === 'fiat' ? 'NGN' : selectedOrigin.symbol;
 
               const parsedAmt = Number(amountInput);
               const settleAsset = effectiveSettleOpt?.asset || 'USDC';
@@ -2162,6 +2437,8 @@ export default function PublicPayView({
                 settleAsset === 'USDC' || settleAsset === 'USDT'
                   ? 1
                   : Number(rates.usdPrices[settleAsset] || 1);
+
+              const originUsdPrice = getOptionUsdPrice(selectedOrigin);
 
               let estimatedUsd: number | null = null;
               let estimatedSettleAmount: number | null = null;
@@ -2173,13 +2450,15 @@ export default function PublicPayView({
                   estimatedSettleAmount = parsedAmt;
                   estimatedUsd = parsedAmt * settleUsdPrice;
                 } else {
-                  const originPx = Number(rates.usdPrices[selectedOrigin.asset] || 1);
-                  estimatedUsd = parsedAmt * originPx;
+                  estimatedUsd = parsedAmt * originUsdPrice;
                   estimatedSettleAmount = estimatedUsd / settleUsdPrice;
                 }
               }
 
-              const activePresets = getPresetsForCurrency(activeInputSymbol);
+              const activePresets = getPresetsForCurrency(
+                activeInputSymbol,
+                payMode === 'crypto' ? originUsdPrice : null
+              );
               const previewPlatformFee =
                 estimatedUsd !== null && estimatedUsd > 0
                   ? computeProgressivePlatformFee({
@@ -2195,9 +2474,20 @@ export default function PublicPayView({
                 if (nextMode === 'fiat') {
                   setAmountInput('25000');
                 } else {
-                  const nextPresets = getPresetsForCurrency(selectedOrigin.asset);
+                  const nextPresets = getPresetsForCurrency(
+                    selectedOrigin.symbol,
+                    originUsdPrice
+                  );
                   setAmountInput(nextPresets[1]?.value || '25');
                 }
+              };
+
+              const handlePickCryptoOrigin = (opt: SupportedCryptoOption) => {
+                setCrossOriginId(opt.id);
+                setInvoiceError(null);
+                const px = getOptionUsdPrice(opt);
+                const nextPresets = getPresetsForCurrency(opt.symbol, px);
+                setAmountInput(nextPresets[1]?.value || nextPresets[0]?.value || '25');
               };
 
               return (
@@ -2205,151 +2495,54 @@ export default function PublicPayView({
                 className="iwp-card iwp-create-card"
                 onSubmit={handleCreateInvoice}
               >
-                {/* Desktop: Apple HIG Sliding Pill Switch · Mobile: iOS Pop-up Picker Row */}
+                {/* Apple HIG Sliding Pill Segmented Control (Fiat | Crypto) */}
                 <div>
                   <span className="iwp-label">Pay with</span>
                   {(() => {
                     const modeOptions: Array<{
                       id: 'fiat' | 'crypto';
                       label: string;
-                      sub: string;
                       tone?: 'ngn';
                     }> = [
                       ...(profile.rails.naira.available
-                        ? [
-                            {
-                              id: 'fiat' as const,
-                              label: 'Fiat',
-                              sub: 'Pay in ₦ Naira from any Nigerian bank',
-                              tone: 'ngn' as const,
-                            },
-                          ]
+                        ? [{ id: 'fiat' as const, label: 'Fiat', tone: 'ngn' as const }]
                         : []),
-                      {
-                        id: 'crypto',
-                        label: 'Crypto',
-                        sub: 'Sui, Stellar, ETH, BTC, BNB, SOL, ADA & USDC',
-                      },
+                      { id: 'crypto', label: 'Crypto' },
                     ];
                     const modeIdx = Math.max(
                       0,
                       modeOptions.findIndex((m) => m.id === payMode)
                     );
-                    const activeModeOpt = modeOptions[modeIdx] || modeOptions[0]!;
-                    const isModeMenuOpen = mobilePickerOpen === 'pay_mode';
 
                     return (
-                      <>
-                        {/* Desktop Sliding Pill Switch */}
-                        <div
-                          className="iwp-tabs"
-                          role="tablist"
-                          aria-label="Choose how you want to pay"
-                          style={
-                            {
-                              marginBottom: 0,
-                              '--tab-count': modeOptions.length,
-                              '--tab-index': modeIdx,
-                            } as React.CSSProperties
-                          }
-                        >
-                          <span className="iwp-tabs-thumb" aria-hidden="true" />
-                          {modeOptions.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="tab"
-                              aria-selected={payMode === opt.id}
-                              className="iwp-tab"
-                              data-tone={opt.tone}
-                              data-active={payMode === opt.id ? 'true' : 'false'}
-                              onClick={() => handleSelectPayMode(opt.id)}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        {/* Mobile iOS Pop-up Menu Picker */}
-                        <div
-                          className="iwp-mobile-picker"
-                          style={{ marginBottom: 0 }}
-                          ref={isModeMenuOpen ? mobilePickerRef : undefined}
-                        >
+                      <div
+                        className="iwp-tabs"
+                        role="tablist"
+                        aria-label="Choose how you want to pay"
+                        style={
+                          {
+                            marginBottom: 0,
+                            '--tab-count': modeOptions.length,
+                            '--tab-index': modeIdx,
+                          } as React.CSSProperties
+                        }
+                      >
+                        <span className="iwp-tabs-thumb" aria-hidden="true" />
+                        {modeOptions.map((opt) => (
                           <button
+                            key={opt.id}
                             type="button"
-                            className="iwp-picker-trigger"
-                            aria-haspopup="listbox"
-                            aria-expanded={isModeMenuOpen}
-                            onClick={() =>
-                              setMobilePickerOpen((cur) => (cur === 'pay_mode' ? null : 'pay_mode'))
-                            }
+                            role="tab"
+                            aria-selected={payMode === opt.id}
+                            className="iwp-tab"
+                            data-tone={opt.tone}
+                            data-active={payMode === opt.id ? 'true' : 'false'}
+                            onClick={() => handleSelectPayMode(opt.id)}
                           >
-                            <span className="iwp-picker-key">Method</span>
-                            <span className="iwp-picker-val" data-tone={activeModeOpt.tone}>
-                              <span>{activeModeOpt.label}</span>
-                              <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2.3"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                aria-hidden="true"
-                                style={{ opacity: 0.72 }}
-                              >
-                                <path d="m7 15 5 5 5-5" />
-                                <path d="m7 9 5-5 5 5" />
-                              </svg>
-                            </span>
+                            {opt.label}
                           </button>
-
-                          {isModeMenuOpen && (
-                            <div className="iwp-picker-menu" role="listbox" aria-label="Choose how you want to pay">
-                              {modeOptions.map((opt) => {
-                                const selected = payMode === opt.id;
-                                return (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    role="option"
-                                    aria-selected={selected}
-                                    className="iwp-picker-item"
-                                    data-tone={opt.tone}
-                                    data-active={selected ? 'true' : 'false'}
-                                    onClick={() => {
-                                      handleSelectPayMode(opt.id);
-                                      setMobilePickerOpen(null);
-                                    }}
-                                  >
-                                    <div>
-                                      <div className="iwp-picker-item-title">{opt.label}</div>
-                                      <div className="iwp-picker-item-sub">{opt.sub}</div>
-                                    </div>
-                                    {selected && (
-                                      <svg
-                                        width="16"
-                                        height="16"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke={opt.tone === 'ngn' ? 'var(--iwp-ngn)' : 'var(--iwp-accent)'}
-                                        strokeWidth="2.6"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        aria-hidden="true"
-                                      >
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </>
+                        ))}
+                      </div>
                     );
                   })()}
                 </div>
@@ -2359,13 +2552,15 @@ export default function PublicPayView({
                   <span className="iwp-label">
                     {payMode === 'fiat'
                       ? 'Amount in Naira (₦)'
-                      : `Amount in ${selectedOrigin.asset} (${selectedOrigin.shortChain})`}
+                      : `Amount in ${selectedOrigin.symbol} (${selectedOrigin.chainLabel})`}
                   </span>
                   <div className="iwp-amount-wrap">
                     {payMode === 'fiat' && (
                       <span
+                        className="iwp-mode-fade"
                         style={{
-                          fontSize: 26,
+                          fontSize: 'clamp(22px, 3.2dvh, 26px)',
+                          lineHeight: 1,
                           fontWeight: 650,
                           color: 'var(--iwp-ngn)',
                           letterSpacing: '-0.02em',
@@ -2385,71 +2580,78 @@ export default function PublicPayView({
                       placeholder={payMode === 'fiat' ? '25000' : '0.00'}
                       aria-label="Payment amount"
                     />
-                    <span
-                      style={{
-                        fontFamily: 'var(--iw-font-mono)',
-                        fontSize: 13,
-                        fontWeight: 650,
-                        color: 'var(--iwp-muted)',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
+                    <span className="iwp-amount-suffix">
                       {payMode === 'fiat'
                         ? 'NGN'
-                        : `${selectedOrigin.asset} · ${selectedOrigin.shortChain}`}
+                        : `${selectedOrigin.symbol} · ${selectedOrigin.chainLabel}`}
                     </span>
                   </div>
 
-                  {/* Live conversion preview */}
-                  {estimatedSettleAmount !== null && estimatedSettleAmount > 0 && (
-                    <div
-                      style={{
-                        marginTop: 8,
-                        fontSize: 12.5,
-                        color: 'var(--iwp-muted)',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        flexWrap: 'wrap',
-                        gap: 6,
-                      }}
-                    >
-                      <span>
-                        {profile.handle} receives {isDirectCryptoMatch ? '' : '≈ '}
-                        <strong style={{ color: 'var(--iwp-text)' }}>
-                          {estimatedSettleAmount < 1
-                            ? estimatedSettleAmount.toFixed(4)
-                            : estimatedSettleAmount.toLocaleString('en-US', {
-                                maximumFractionDigits: 2,
-                              })}{' '}
-                          {settleAsset}
-                        </strong>{' '}
-                        ({effectiveSettleOpt?.chainLabel || 'Sui'})
-                        {payMode === 'crypto' && (
-                          <span style={{ color: 'var(--iwp-subtle)' }}>
-                            {isDirectCryptoMatch ? ' · Direct' : ' · Auto-swap'}
+                  {/* Live conversion preview (fixed min-height prevents layout jump when toggling modes or typing) */}
+                  <div
+                    style={{
+                      marginTop: 8,
+                      minHeight: 20,
+                      fontSize: 12.5,
+                      lineHeight: 1.4,
+                      color: 'var(--iwp-muted)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                    }}
+                  >
+                    {estimatedSettleAmount !== null && estimatedSettleAmount > 0 ? (
+                      <>
+                        <span>
+                          {profile.handle} receives {isDirectCryptoMatch ? '' : '≈ '}
+                          <strong style={{ color: 'var(--iwp-text)' }}>
+                            {estimatedSettleAmount < 1
+                              ? estimatedSettleAmount.toFixed(4)
+                              : estimatedSettleAmount.toLocaleString('en-US', {
+                                  maximumFractionDigits: 2,
+                                })}{' '}
+                            {settleAsset}
+                          </strong>{' '}
+                          ({effectiveSettleOpt?.chainLabel || 'Sui'})
+                          {payMode === 'crypto' && (
+                            <span style={{ color: 'var(--iwp-subtle)' }}>
+                              {isDirectCryptoMatch
+                                ? ' · Direct'
+                                : selectedOrigin.viaDexFallback
+                                  ? selectedOrigin.chain === 'stellar'
+                                    ? ' · Stellar SDEX'
+                                    : ' · Sui DEX'
+                                  : ' · Auto-swap'}
+                            </span>
+                          )}
+                        </span>
+                        {payMode === 'fiat' && (
+                          <span style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 12 }}>
+                            ₦{rates.ngnPerUsd.toLocaleString('en-NG')}/USD
+                            {previewPlatformFee?.enabled && previewPlatformFee.feeNgn > 0
+                              ? ` · Fee (${formatFeeRatePct(previewPlatformFee.ratePct)} ${previewPlatformFee.tierId}) ₦${previewPlatformFee.feeNgn.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                              : ''}
                           </span>
                         )}
+                        {payMode === 'crypto' && estimatedUsd !== null && (
+                          <span style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 12 }}>
+                            ≈ ${estimatedUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                            {previewPlatformFee?.enabled && previewPlatformFee.feeUsd > 0
+                              ? ` · Fee ${formatFeeRatePct(previewPlatformFee.ratePct)} (${previewPlatformFee.tierId})`
+                              : ''}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span style={{ color: 'var(--iwp-subtle)' }}>
+                        Enter an amount to preview live settlement
                       </span>
-                      {payMode === 'fiat' && (
-                        <span style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 12 }}>
-                          ₦{rates.ngnPerUsd.toLocaleString('en-NG')}/USD
-                          {previewPlatformFee?.enabled && previewPlatformFee.feeNgn > 0
-                            ? ` · Fee (${formatFeeRatePct(previewPlatformFee.ratePct)} ${previewPlatformFee.tierId}) ₦${previewPlatformFee.feeNgn.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                            : ''}
-                        </span>
-                      )}
-                      {payMode === 'crypto' && estimatedUsd !== null && (
-                        <span style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 12 }}>
-                          ≈ ${estimatedUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                          {previewPlatformFee?.enabled && previewPlatformFee.feeUsd > 0
-                            ? ` · Fee ${formatFeeRatePct(previewPlatformFee.ratePct)} (${previewPlatformFee.tierId})`
-                            : ''}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                    )}
+                  </div>
 
-                  <div className="iwp-chip-grid" style={{ marginTop: 10 }}>
+                  <div className="iwp-preset-rail">
                     {activePresets.map((preset) => (
                       <button
                         key={preset.value}
@@ -2463,48 +2665,229 @@ export default function PublicPayView({
                   </div>
                 </div>
 
-                {/* Mode-Specific Currency & Destination Vault Picker */}
-                {payMode === 'crypto' ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    <div>
-                      <span className="iwp-label">Currency You Send From</span>
-                      <div className="iwp-chip-grid">
-                        {CRYPTO_ORIGINS.map((opt) => (
+                {/* Unified 2-Row Apple HIG Inset-Grouped Transfer Card (Exact Reconciled Height across Fiat & Crypto — Zero Layout Jump) */}
+                {(() => {
+                  const hasSuiNaira = profile.rails.sui.available && Boolean(profile.rails.sui.address);
+                  const hasStellarNaira =
+                    profile.rails.stellar.available && Boolean(profile.rails.stellar.ownerAddress);
+                  const fiatSettlementOptions = settlementOptions.filter((o) => o.asset === 'USDC');
+                  const selectedNairaChain: 'sui' | 'stellar' =
+                    effectiveSettleOpt?.chain === 'stellar' && hasStellarNaira
+                      ? 'stellar'
+                      : hasSuiNaira
+                        ? 'sui'
+                        : 'stellar';
+                  const activeVaultOptions =
+                    payMode === 'fiat' ? fiatSettlementOptions : settlementOptions;
+                  const activeVaultOpt =
+                    payMode === 'fiat'
+                      ? fiatSettlementOptions.find((o) => o.chain === selectedNairaChain) ||
+                        fiatSettlementOptions[0] ||
+                        effectiveSettleOpt
+                      : effectiveSettleOpt;
+                  const showCustomRefundChip =
+                    payMode === 'crypto' && !isDirectCryptoMatch && !selectedOrigin.viaDexFallback;
+
+                  return (
+                    <>
+                      <div className="iwp-selector-group">
+                        {payMode === 'crypto' ? (
                           <button
-                            key={opt.id}
                             type="button"
-                            className="iwp-asset-btn"
-                            data-active={crossOriginId === opt.id ? 'true' : 'false'}
-                            onClick={() => {
-                              setCrossOriginId(opt.id);
-                              const nextPresets = getPresetsForCurrency(opt.asset);
-                              setAmountInput(nextPresets[1]?.value || '25');
+                            className="iwp-selector-row"
+                            onClick={() => setAssetPickerOpen(true)}
+                            aria-haspopup="dialog"
+                          >
+                            <div key="send-crypto" className="iwp-selector-left iwp-mode-fade">
+                              <CryptoAssetEmblem
+                                symbol={selectedOrigin.symbol}
+                                chain={selectedOrigin.chain}
+                                iconUrl={selectedOrigin.iconUrl}
+                                size={34}
+                              />
+                              <div className="iwp-selector-text">
+                                <div className="iwp-selector-kicker">You send</div>
+                                <div className="iwp-selector-main">
+                                  <span className="iwp-selector-sym">{selectedOrigin.symbol}</span>
+                                  <span className="iwp-selector-chain">
+                                    · {selectedOrigin.chainLabel}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            <div key="send-crypto-r" className="iwp-selector-right iwp-mode-fade">
+                              <span
+                                className="iwp-selector-badge"
+                                data-tone={isDirectCryptoMatch ? 'direct' : undefined}
+                              >
+                                {isDirectCryptoMatch
+                                  ? 'Direct'
+                                  : selectedOrigin.viaDexFallback
+                                    ? selectedOrigin.chain === 'stellar'
+                                      ? 'Stellar SDEX'
+                                      : 'Sui DEX'
+                                    : `${supportedChainCount} networks`}
+                              </span>
+                              <svg
+                                width="15"
+                                height="15"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="var(--iwp-subtle)"
+                                strokeWidth="2.3"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="m7 15 5 5 5-5" />
+                                <path d="m7 9 5-5 5 5" />
+                              </svg>
+                            </div>
+                          </button>
+                        ) : (
+                          <div className="iwp-selector-row iwp-selector-row-static">
+                            <div key="send-fiat" className="iwp-selector-left iwp-mode-fade">
+                              <span className="iwp-ngn-emblem" aria-hidden="true">
+                                ₦
+                              </span>
+                              <div className="iwp-selector-text">
+                                <div className="iwp-selector-kicker">You send</div>
+                                <div className="iwp-selector-main">
+                                  <span className="iwp-selector-sym">NGN</span>
+                                  <span className="iwp-selector-chain">· Nigerian Bank Transfer</span>
+                                </div>
+                              </div>
+                            </div>
+                            <div key="send-fiat-r" className="iwp-selector-right iwp-mode-fade">
+                              <span className="iwp-selector-badge" data-tone="direct">
+                                Instant
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {activeVaultOpt && activeVaultOptions.length > 0 && (
+                          <button
+                            type="button"
+                            className="iwp-selector-row"
+                            onClick={() => setVaultPickerOpen(true)}
+                            aria-haspopup="dialog"
+                          >
+                            <div key={`recv-${payMode}`} className="iwp-selector-left iwp-mode-fade">
+                              <CryptoAssetEmblem
+                                symbol={activeVaultOpt.asset}
+                                chain={activeVaultOpt.chain}
+                                size={34}
+                              />
+                              <div className="iwp-selector-text">
+                                <div className="iwp-selector-kicker">
+                                  {profile.handle} receives
+                                </div>
+                                <div className="iwp-selector-main">
+                                  <span className="iwp-selector-sym">
+                                    {activeVaultOpt.label}
+                                  </span>
+                                  <span className="iwp-selector-chain">
+                                    · {activeVaultOpt.chainLabel} Vault
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="iwp-selector-right">
+                              <span className="iwp-selector-badge">Vault</span>
+                              <svg
+                                width="15"
+                                height="15"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="var(--iwp-subtle)"
+                                strokeWidth="2.3"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="m7 15 5 5 5-5" />
+                                <path d="m7 9 5-5 5 5" />
+                              </svg>
+                            </div>
+                          </button>
+                        )}
+                      </div>
+
+                      <CryptoAssetPickerSheet
+                        open={assetPickerOpen}
+                        onClose={() => setAssetPickerOpen(false)}
+                        options={cryptoCatalog}
+                        selectedId={selectedOrigin.id}
+                        onSelect={handlePickCryptoOrigin}
+                        directOptionIds={directVaultOptionIds}
+                        fallbackUsdPrices={rates.usdPrices}
+                        title="Select Currency"
+                      />
+
+                      <DestinationVaultPickerSheet
+                        open={vaultPickerOpen}
+                        onClose={() => setVaultPickerOpen(false)}
+                        recipientHandle={profile.handle}
+                        options={activeVaultOptions}
+                        selectedKey={activeVaultOpt?.key || ''}
+                        onSelect={(nextKey) => setSelectedSettlementKey(nextKey)}
+                      />
+
+                      {/* Progressive Disclosure Row: Note/Invoice Details + Optional Cross-Chain Refund on One Row (0px jump) */}
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="iwp-preset-btn"
+                            aria-expanded={showDetails}
+                            onClick={() => setShowDetails((v) => !v)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
                             }}
                           >
-                            {opt.logoId && <TokenLogo token={opt.logoId} size={16} />}
-                            <span>{opt.asset}</span>
-                            <span style={{ fontSize: 10.5, color: 'var(--iwp-subtle)' }}>
-                              {opt.shortChain}
+                            <span>
+                              {showDetails
+                                ? 'Hide note & invoice details'
+                                : 'Add note or invoice details'}
                             </span>
+                            <svg
+                              width="12"
+                              height="12"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                              style={{
+                                transform: showDetails ? 'rotate(180deg)' : 'rotate(0deg)',
+                                transition: 'transform 180ms cubic-bezier(0.32, 0.72, 0, 1)',
+                              }}
+                            >
+                              <path d="m6 9 6 6 6-6" />
+                            </svg>
                           </button>
-                        ))}
-                      </div>
-                    </div>
 
-                    {!isDirectCryptoMatch && (
-                      <div>
-                        <button
-                          type="button"
-                          className="iwp-preset-btn"
-                          onClick={() => setShowCrossRefundInput((v) => !v)}
-                          style={{ fontSize: 12 }}
-                        >
-                          {showCrossRefundInput
-                            ? 'Hide optional refund address'
-                            : `+ Custom ${getCrossChainDisplayLabel(selectedOrigin.chain)} refund address (optional)`}
-                        </button>
-                        {showCrossRefundInput && (
-                          <div style={{ marginTop: 8 }}>
+                          {showCustomRefundChip && (
+                            <button
+                              type="button"
+                              className="iwp-preset-btn"
+                              aria-expanded={showCrossRefundInput}
+                              onClick={() => setShowCrossRefundInput((v) => !v)}
+                            >
+                              {showCrossRefundInput
+                                ? 'Hide refund address'
+                                : `+ ${getCrossChainDisplayLabel(selectedOrigin.chain)} refund address`}
+                            </button>
+                          )}
+                        </div>
+
+                        {showCustomRefundChip && showCrossRefundInput && (
+                          <div style={{ marginTop: 10 }}>
                             <label className="iwp-label" htmlFor="iwp-xc-refund-create">
                               {getCrossChainDisplayLabel(selectedOrigin.chain)} Refund Address{' '}
                               <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
@@ -2530,241 +2913,150 @@ export default function PublicPayView({
                             </div>
                           </div>
                         )}
-                      </div>
-                    )}
+                  {showDetails && (() => {
+                    const expiryOptions = [
+                      { minutes: 60, label: '1 hour', hint: 'Instant checkout' },
+                      { minutes: 1440, label: '24 hours', hint: 'Client invoice' },
+                      { minutes: 10080, label: '7 days', hint: 'Project invoice' },
+                    ] as const;
+                    const activeExpiryIdx = Math.max(
+                      0,
+                      expiryOptions.findIndex((o) => o.minutes === expiryMinutes)
+                    );
+                    const activeExpiryOpt = expiryOptions[activeExpiryIdx] || expiryOptions[0];
 
-                    {settlementOptions.length > 0 && (
-                      <div>
-                        <span className="iwp-label">Destination Vault ({profile.handle} receives)</span>
-                        <div className="iwp-chip-grid">
-                          {settlementOptions.map((opt) => (
-                            <button
-                              key={opt.key}
-                              type="button"
-                              className="iwp-asset-btn"
-                              data-active={effectiveSettleOpt?.key === opt.key ? 'true' : 'false'}
-                              onClick={() => setSelectedSettlementKey(opt.key)}
-                            >
-                              <TokenLogo token={opt.logoId} size={16} />
-                              <span>{opt.label}</span>
-                              <span style={{ fontSize: 10.5, color: 'var(--iwp-subtle)' }}>
-                                {opt.chainLabel}
-                              </span>
-                            </button>
-                          ))}
+                    return (
+                      <div className="iwp-kyc-group" style={{ marginTop: 10 }}>
+                        <div className="iwp-kyc-row-2">
+                          <div className="iwp-kyc-cell">
+                            <label className="iwp-kyc-label" htmlFor="iwp-title">
+                              Invoice Title
+                            </label>
+                            <input
+                              id="iwp-title"
+                              type="text"
+                              value={titleInput}
+                              onChange={(e) => setTitleInput(e.target.value)}
+                              className="iwp-kyc-input"
+                              placeholder={`Payment to ${profile.handle}`}
+                              maxLength={120}
+                            />
+                          </div>
+                          <div className="iwp-kyc-cell">
+                            <label className="iwp-kyc-label" htmlFor="iwp-payer">
+                              Your Name / Client
+                            </label>
+                            <input
+                              id="iwp-payer"
+                              type="text"
+                              value={payerNameInput}
+                              onChange={(e) => setPayerNameInput(e.target.value)}
+                              className="iwp-kyc-input"
+                              placeholder="e.g. Tunde / Acme Studio"
+                              maxLength={80}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (() => {
-                  const hasSuiNaira = profile.rails.sui.available && Boolean(profile.rails.sui.address);
-                  const hasStellarNaira =
-                    profile.rails.stellar.available && Boolean(profile.rails.stellar.ownerAddress);
-                  const selectedNairaChain: 'sui' | 'stellar' =
-                    effectiveSettleOpt?.chain === 'stellar' && hasStellarNaira
-                      ? 'stellar'
-                      : hasSuiNaira
-                        ? 'sui'
-                        : 'stellar';
-                  const destAddr =
-                    selectedNairaChain === 'stellar'
-                      ? profile.rails.stellar.ownerAddress
-                      : profile.rails.sui.address;
-                  return (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div>
+
                         <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 8,
-                            marginBottom: 6,
-                          }}
+                          className="iwp-kyc-cell"
+                          style={{ borderBottom: '1px solid var(--iwp-border)' }}
                         >
-                          <span className="iwp-label" style={{ marginBottom: 0 }}>
-                            Destination Vault ({profile.handle})
-                          </span>
-                          {destAddr && (
-                            <code
-                              style={{
-                                fontFamily: 'var(--iw-font-mono)',
-                                fontSize: 12,
-                                color: 'var(--iwp-muted)',
-                              }}
-                            >
-                              {shortAddr(destAddr)}
-                            </code>
-                          )}
-                        </div>
-                        <div
-                          role="radiogroup"
-                          aria-label="Choose destination vault for Naira onramp"
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns:
-                              hasSuiNaira && hasStellarNaira
-                                ? 'repeat(2, minmax(0, 1fr))'
-                                : 'minmax(0, 1fr)',
-                            gap: 8,
-                          }}
-                        >
-                          {hasSuiNaira && (
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={selectedNairaChain === 'sui'}
-                              className="iwp-asset-btn"
-                              data-active={selectedNairaChain === 'sui' ? 'true' : 'false'}
-                              style={{ justifyContent: 'center', width: '100%', minHeight: 40 }}
-                              onClick={() => setSelectedSettlementKey('sui:USDC')}
-                            >
-                              <TokenLogo token="SUI" size={16} />
-                              <span>Sui Vault</span>
-                              <span style={{ fontSize: 12, color: 'var(--iwp-subtle)' }}>
-                                USDC
-                              </span>
-                            </button>
-                          )}
-                          {hasStellarNaira && (
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={selectedNairaChain === 'stellar'}
-                              className="iwp-asset-btn"
-                              data-active={selectedNairaChain === 'stellar' ? 'true' : 'false'}
-                              style={{ justifyContent: 'center', width: '100%', minHeight: 40 }}
-                              onClick={() => {
-                                if (effectiveSettleOpt?.chain !== 'stellar') {
-                                  setSelectedSettlementKey('stellar:USDC');
-                                }
-                              }}
-                            >
-                              <TokenLogo token="XLM" size={16} />
-                              <span>Stellar Vault</span>
-                              <span style={{ fontSize: 12, color: 'var(--iwp-subtle)' }}>
-                                USDC / XLM
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {selectedNairaChain === 'stellar' && hasStellarNaira && (
-                        <div className="iwp-chip-grid">
-                          {nairaSettleOpts
-                            .filter((o) => o.chain === 'stellar')
-                            .map((opt) => (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                className="iwp-asset-btn"
-                                style={{ minHeight: 34, padding: '4px 12px' }}
-                                data-active={effectiveSettleOpt?.key === opt.key ? 'true' : 'false'}
-                                onClick={() => setSelectedSettlementKey(opt.key)}
-                              >
-                                <TokenLogo token={opt.logoId} size={15} />
-                                <span>{opt.label}</span>
-                                <span style={{ fontSize: 12, color: 'var(--iwp-subtle)' }}>
-                                  Stellar
-                                </span>
-                              </button>
-                            ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* Progressive Disclosure for Optional Invoice Metadata (Apple HIG) */}
-                <div>
-                  <button
-                    type="button"
-                    className="iwp-preset-btn"
-                    onClick={() => setShowDetails((v) => !v)}
-                  >
-                    {showDetails ? 'Hide note & invoice details' : '+ Add note or invoice details'}
-                  </button>
-                  {showDetails && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
-                      <div className="iwp-grid-2">
-                        <div>
-                          <label className="iwp-label" htmlFor="iwp-title">
-                            Invoice Title (Optional)
-                          </label>
-                          <input
-                            id="iwp-title"
-                            type="text"
-                            value={titleInput}
-                            onChange={(e) => setTitleInput(e.target.value)}
-                            className="iwp-input"
-                            placeholder={`Payment to ${profile.handle}`}
-                            maxLength={120}
-                          />
-                        </div>
-                        <div>
-                          <label className="iwp-label" htmlFor="iwp-payer">
-                            Your Name / Client (Optional)
-                          </label>
-                          <input
-                            id="iwp-payer"
-                            type="text"
-                            value={payerNameInput}
-                            onChange={(e) => setPayerNameInput(e.target.value)}
-                            className="iwp-input"
-                            placeholder="e.g. Tunde / Acme Studio"
-                            maxLength={80}
-                          />
-                        </div>
-                      </div>
-                      <div className="iwp-grid-2">
-                        <div>
-                          <label className="iwp-label" htmlFor="iwp-memo">
-                            Note / Reference (Optional)
+                          <label className="iwp-kyc-label" htmlFor="iwp-memo">
+                            Note / Reference
                           </label>
                           <input
                             id="iwp-memo"
                             type="text"
                             value={memoInput}
                             onChange={(e) => setMemoInput(e.target.value)}
-                            className="iwp-input"
+                            className="iwp-kyc-input"
                             placeholder="Design milestone, rent, order #42"
                             maxLength={240}
                           />
                         </div>
-                        <div>
-                          <label className="iwp-label" htmlFor="iwp-expiry">
-                            Auto-Close Window
-                          </label>
-                          <select
-                            id="iwp-expiry"
-                            value={expiryMinutes}
-                            onChange={(e) => setExpiryMinutes(Number(e.target.value))}
-                            className="iwp-input"
+
+                        <div
+                          style={{
+                            padding: '10px 14px 12px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                            }}
                           >
-                            <option value={60}>1 hour (instant checkout)</option>
-                            <option value={1440}>24 hours (client invoice)</option>
-                            <option value={10080}>7 days (project invoice)</option>
-                          </select>
+                            <span className="iwp-kyc-label">Auto-Close Window</span>
+                            <span
+                              style={{
+                                fontSize: 12,
+                                color: 'var(--iwp-subtle)',
+                                fontWeight: 500,
+                              }}
+                            >
+                              {activeExpiryOpt.hint}
+                            </span>
+                          </div>
+                          <div
+                            className="iwp-tabs"
+                            role="radiogroup"
+                            aria-label="Auto-Close Window"
+                            style={
+                              {
+                                marginBottom: 0,
+                                '--tab-count': expiryOptions.length,
+                                '--tab-index': activeExpiryIdx,
+                              } as React.CSSProperties
+                            }
+                          >
+                            <span className="iwp-tabs-thumb" aria-hidden="true" />
+                            {expiryOptions.map((opt) => {
+                              const selected = expiryMinutes === opt.minutes;
+                              return (
+                                <button
+                                  key={opt.minutes}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={selected}
+                                  className="iwp-tab"
+                                  data-active={selected ? 'true' : 'false'}
+                                  onClick={() => setExpiryMinutes(opt.minutes)}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  )}
-                </div>
+                    );
+                  })()}
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {invoiceError && <div className="iwp-error">{invoiceError}</div>}
 
                 <button
                   type="submit"
                   className="iwp-btn-primary"
-                  style={payMode === 'fiat' ? { background: 'var(--iwp-ngn)', boxShadow: 'none' } : undefined}
+                  data-tone={payMode === 'fiat' ? 'fiat' : undefined}
                   disabled={creating}
                 >
                   {creating
                     ? 'Preparing Checkout…'
                     : payMode === 'fiat'
                       ? `Pay ₦${Number(amountInput || 0).toLocaleString('en-NG')} via Bank Transfer →`
-                      : `Pay ${amountInput || '0'} ${selectedOrigin.asset} (${selectedOrigin.shortChain}) →`}
+                      : selectedOrigin.viaDexFallback
+                        ? `Pay ${amountInput || '0'} ${selectedOrigin.symbol} via iWallet Studio →`
+                        : `Pay ${amountInput || '0'} ${selectedOrigin.symbol} (${selectedOrigin.chainLabel}) →`}
                 </button>
 
                 <div
@@ -2779,7 +3071,7 @@ export default function PublicPayView({
                   }}
                 >
                   <span style={{ fontSize: 12, color: 'var(--iwp-muted)' }}>
-                    Pay in ₦ Naira, BNB, SOL, ETH, BTC, SUI, XLM, USDC, or USDT.
+                    Pay in ₦ Naira or {supportedChainCount}+ crypto networks (Sui, Stellar, Solana, ETH, BTC &amp; more).
                   </span>
                   <button
                     type="button"
@@ -3190,150 +3482,52 @@ export default function PublicPayView({
                   </div>
                 </div>
 
-                {/* Desktop: Apple HIG Sliding Pill Switch (2 clean tabs: Fiat | Crypto) · Mobile: iOS Pop-up Picker Row */}
+                {/* Apple HIG Sliding Pill Segmented Control (2 clean tabs: Fiat | Crypto) */}
                 <div>
                   {(() => {
                     const tabOptions: Array<{
                       id: 'fiat' | 'crypto';
                       label: string;
-                      sub: string;
                       tone?: 'ngn';
                     }> = [
                       ...(profile.rails.naira.available || Boolean(invoice.nairaOrder)
-                        ? [
-                            {
-                              id: 'fiat' as const,
-                              label: 'Fiat',
-                              sub: 'Pay in ₦ Naira from any Nigerian bank via NUBAN',
-                              tone: 'ngn' as const,
-                            },
-                          ]
+                        ? [{ id: 'fiat' as const, label: 'Fiat', tone: 'ngn' as const }]
                         : []),
-                      {
-                        id: 'crypto',
-                        label: 'Crypto',
-                        sub: 'Direct Sui / Stellar or any crypto (ETH, BTC, BNB, SOL, ADA)',
-                      },
+                      { id: 'crypto', label: 'Crypto' },
                     ];
                     const activeTabIdx = Math.max(
                       0,
                       tabOptions.findIndex((t) => t.id === activeTab)
                     );
-                    const activeTabOpt = tabOptions[activeTabIdx] || tabOptions[0]!;
-                    const isTabMenuOpen = mobilePickerOpen === 'invoice_tab';
 
                     return (
-                      <>
-                        {/* Desktop Sliding Pill Switch */}
-                        <div
-                          className="iwp-tabs"
-                          role="tablist"
-                          aria-label="Payment method"
-                          style={
-                            {
-                              '--tab-count': tabOptions.length,
-                              '--tab-index': activeTabIdx,
-                            } as React.CSSProperties
-                          }
-                        >
-                          <span className="iwp-tabs-thumb" aria-hidden="true" />
-                          {tabOptions.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="tab"
-                              className="iwp-tab"
-                              data-tone={opt.tone}
-                              aria-selected={activeTab === opt.id}
-                              data-active={activeTab === opt.id ? 'true' : 'false'}
-                              onClick={() => setActiveTab(opt.id)}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        {/* Mobile iOS Pop-up Menu Picker */}
-                        <div
-                          className="iwp-mobile-picker"
-                          ref={isTabMenuOpen ? mobilePickerRef : undefined}
-                        >
+                      <div
+                        className="iwp-tabs"
+                        role="tablist"
+                        aria-label="Payment method"
+                        style={
+                          {
+                            '--tab-count': tabOptions.length,
+                            '--tab-index': activeTabIdx,
+                          } as React.CSSProperties
+                        }
+                      >
+                        <span className="iwp-tabs-thumb" aria-hidden="true" />
+                        {tabOptions.map((opt) => (
                           <button
+                            key={opt.id}
                             type="button"
-                            className="iwp-picker-trigger"
-                            aria-haspopup="listbox"
-                            aria-expanded={isTabMenuOpen}
-                            onClick={() =>
-                              setMobilePickerOpen((cur) =>
-                                cur === 'invoice_tab' ? null : 'invoice_tab'
-                              )
-                            }
+                            role="tab"
+                            className="iwp-tab"
+                            data-tone={opt.tone}
+                            aria-selected={activeTab === opt.id}
+                            data-active={activeTab === opt.id ? 'true' : 'false'}
+                            onClick={() => setActiveTab(opt.id)}
                           >
-                            <span className="iwp-picker-key">Payment Method</span>
-                            <span className="iwp-picker-val" data-tone={activeTabOpt.tone}>
-                              <span>{activeTabOpt.label}</span>
-                              <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2.3"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                aria-hidden="true"
-                                style={{ opacity: 0.72 }}
-                              >
-                                <path d="m7 15 5 5 5-5" />
-                                <path d="m7 9 5-5 5 5" />
-                              </svg>
-                            </span>
+                            {opt.label}
                           </button>
-
-                          {isTabMenuOpen && (
-                            <div className="iwp-picker-menu" role="listbox" aria-label="Payment method">
-                              {tabOptions.map((opt) => {
-                                const selected = activeTab === opt.id;
-                                return (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    role="option"
-                                    aria-selected={selected}
-                                    className="iwp-picker-item"
-                                    data-tone={opt.tone}
-                                    data-active={selected ? 'true' : 'false'}
-                                    onClick={() => {
-                                      setActiveTab(opt.id);
-                                      setMobilePickerOpen(null);
-                                    }}
-                                  >
-                                    <div>
-                                      <div className="iwp-picker-item-title">{opt.label}</div>
-                                      <div className="iwp-picker-item-sub">{opt.sub}</div>
-                                    </div>
-                                    {selected && (
-                                      <svg
-                                        width="16"
-                                        height="16"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke={opt.tone === 'ngn' ? 'var(--iwp-ngn)' : 'var(--iwp-accent)'}
-                                        strokeWidth="2.6"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        aria-hidden="true"
-                                      >
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </>
+                        ))}
+                      </div>
                     );
                   })()}
 
@@ -3350,7 +3544,7 @@ export default function PublicPayView({
                         chain: 'sui',
                         label: 'Sui',
                         logoId: 'SUI',
-                        assets: ['USDC', 'SUI', 'USDT'],
+                        assets: ['USDC', 'USDT'],
                       });
                     }
                     if (invoice.recipientStellarAddress || profile.rails.stellar.available) {
@@ -3358,7 +3552,7 @@ export default function PublicPayView({
                         chain: 'stellar',
                         label: 'Stellar',
                         logoId: 'XLM',
-                        assets: ['USDC', 'XLM'],
+                        assets: ['USDC'],
                       });
                     }
                     const activeChainMeta = directChains.find(
@@ -3382,7 +3576,7 @@ export default function PublicPayView({
                                 data-active={invoice.settlementChain === opt.chain ? 'true' : 'false'}
                                 onClick={() => void handleSwitchDirectRail(opt.chain)}
                               >
-                                <TokenLogo token={opt.logoId} size={16} />
+                                <ChainIcon chain={opt.chain} size={18} />
                                 <span>{opt.label}</span>
                               </button>
                             ))}
@@ -3536,20 +3730,12 @@ export default function PublicPayView({
                       });
                     }
                     if (invoice.recipientStellarAddress || profile.rails.stellar.available) {
-                      availableLinqOptions.push(
-                        {
-                          id: 'stellar',
-                          label: 'USDC',
-                          chainLabel: 'Stellar',
-                          logoId: 'USDC_STELLAR',
-                        },
-                        {
-                          id: 'xlm',
-                          label: 'XLM',
-                          chainLabel: 'Stellar',
-                          logoId: 'XLM',
-                        }
-                      );
+                      availableLinqOptions.push({
+                        id: 'stellar',
+                        label: 'USDC',
+                        chainLabel: 'Stellar',
+                        logoId: 'USDC_STELLAR',
+                      });
                     }
                     const effectiveNairaOpt =
                       availableLinqOptions.find((o) => o.id === nairaSettleAsset) ||
@@ -3886,7 +4072,7 @@ export default function PublicPayView({
                                           void handleSwitchDirectRail('sui', 'USDC');
                                         }}
                                       >
-                                        <TokenLogo token="SUI" size={16} />
+                                        <ChainIcon chain="sui" size={18} />
                                         <span>Sui Vault</span>
                                         <span style={{ fontSize: 12, color: 'var(--iwp-subtle)' }}>
                                           USDC
@@ -3902,53 +4088,19 @@ export default function PublicPayView({
                                         data-active={activeNairaChain === 'stellar' ? 'true' : 'false'}
                                         style={{ justifyContent: 'center', width: '100%', minHeight: 40 }}
                                         onClick={() => {
-                                          const nextOpt =
-                                            nairaSettleAsset === 'xlm' ? 'xlm' : 'stellar';
-                                          setNairaSettleAsset(nextOpt);
-                                          void handleSwitchDirectRail(
-                                            'stellar',
-                                            nextOpt === 'xlm' ? 'XLM' : 'USDC'
-                                          );
+                                          setNairaSettleAsset('stellar');
+                                          void handleSwitchDirectRail('stellar', 'USDC');
                                         }}
                                       >
-                                        <TokenLogo token="XLM" size={16} />
+                                        <ChainIcon chain="stellar" size={18} />
                                         <span>Stellar Vault</span>
                                         <span style={{ fontSize: 12, color: 'var(--iwp-subtle)' }}>
-                                          USDC / XLM
+                                          USDC
                                         </span>
                                       </button>
                                     )}
                                   </div>
                                 </div>
-
-                                {activeNairaChain === 'stellar' && hasStellarOpt && (
-                                  <div className="iwp-chip-grid">
-                                    {availableLinqOptions
-                                      .filter((o) => o.id !== 'sui')
-                                      .map((opt) => (
-                                        <button
-                                          key={opt.id}
-                                          type="button"
-                                          className="iwp-asset-btn"
-                                          style={{ minHeight: 34, padding: '4px 12px' }}
-                                          data-active={effectiveNairaOpt?.id === opt.id ? 'true' : 'false'}
-                                          onClick={() => {
-                                            setNairaSettleAsset(opt.id);
-                                            void handleSwitchDirectRail(
-                                              'stellar',
-                                              opt.id === 'xlm' ? 'XLM' : 'USDC'
-                                            );
-                                          }}
-                                        >
-                                          <TokenLogo token={opt.logoId} size={15} />
-                                          <span>{opt.label}</span>
-                                          <span style={{ fontSize: 12, color: 'var(--iwp-subtle)' }}>
-                                            Stellar
-                                          </span>
-                                        </button>
-                                      ))}
-                                  </div>
-                                )}
                               </div>
                             );
                           })()}
@@ -4071,7 +4223,7 @@ export default function PublicPayView({
                           <button
                             type="button"
                             className="iwp-btn-primary"
-                            style={{ background: 'var(--iwp-ngn)' }}
+                            data-tone="fiat"
                             disabled={nairaLoading}
                             onClick={() => void handleGenerateNaira()}
                           >
@@ -4178,78 +4330,120 @@ export default function PublicPayView({
                       ) : (
                         <>
                           <p style={{ margin: 0, fontSize: 13.5, color: 'var(--iwp-muted)', lineHeight: 1.6 }}>
-                            Hold SOL, ETH, BTC, BNB, ADA, or USDC on Base/Arbitrum/Polygon? Pick
-                            your token below—NEAR Intents converts and delivers exact{' '}
+                            Pay from any of {supportedChainCount}+ supported chains (SOL, ETH, BTC, BNB, TON, Base, Arbitrum &amp; more)—NEAR Intents converts and delivers exact{' '}
                             <strong>
                               {invoice.amount} {invoice.asset}
                             </strong>{' '}
                             to {invoice.recipientHandle} automatically.
                           </p>
-                          <div>
-                            <label className="iwp-label" htmlFor="iwp-xc-select">
-                              Pay From Token &amp; Chain
-                            </label>
-                            <select
-                              id="iwp-xc-select"
-                              className="iwp-input"
-                              value={crossOriginId}
-                              onChange={(e) => {
-                                setCrossOriginId(e.target.value);
-                                setCrossError(null);
-                              }}
-                            >
-                              {availableCrossChainOrigins.map((opt) => (
-                                <option key={opt.id} value={opt.id}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
                           {(() => {
                             const activeOrigin =
                               availableCrossChainOrigins.find((o) => o.id === crossOriginId) ||
                               availableCrossChainOrigins[0] ||
-                              CRYPTO_ORIGINS[0]!;
+                              FALLBACK_CRYPTO_OPTIONS[0]!;
                             return (
-                              <div>
-                                <button
-                                  type="button"
-                                  className="iwp-preset-btn"
-                                  onClick={() => setShowCrossRefundInput((v) => !v)}
-                                  style={{ fontSize: 12 }}
-                                >
-                                  {showCrossRefundInput
-                                    ? 'Hide optional refund address'
-                                    : `+ Custom ${getCrossChainDisplayLabel(activeOrigin.chain)} refund address (optional)`}
-                                </button>
-                                {showCrossRefundInput && (
-                                  <div style={{ marginTop: 8 }}>
-                                    <label className="iwp-label" htmlFor="iwp-xc-refund-invoice">
-                                      {getCrossChainDisplayLabel(activeOrigin.chain)} Refund Address{' '}
-                                      <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
-                                        (optional)
-                                      </span>
-                                    </label>
-                                    <input
-                                      id="iwp-xc-refund-invoice"
-                                      type="text"
-                                      className="iwp-input"
-                                      style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
-                                      value={crossRefundAddress}
-                                      onChange={(e) => {
-                                        setCrossRefundAddress(e.target.value);
-                                        setCrossError(null);
-                                      }}
-                                      placeholder={getCrossChainRefundPlaceholder(activeOrigin.chain)}
-                                      spellCheck={false}
-                                      autoComplete="off"
-                                    />
-                                    <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 5 }}>
-                                      Leave blank to let NEAR Intents handle everything automatically with zero wallet extensions.
+                              <>
+                                <div className="iwp-selector-group">
+                                  <button
+                                    type="button"
+                                    className="iwp-selector-row"
+                                    onClick={() => setAssetPickerOpen(true)}
+                                    aria-haspopup="dialog"
+                                  >
+                                    <div className="iwp-selector-left">
+                                      <CryptoAssetEmblem
+                                        symbol={activeOrigin.symbol}
+                                        chain={activeOrigin.chain}
+                                        iconUrl={activeOrigin.iconUrl}
+                                        size={34}
+                                      />
+                                      <div className="iwp-selector-text">
+                                        <div className="iwp-selector-kicker">Pay from</div>
+                                        <div className="iwp-selector-main">
+                                          <span className="iwp-selector-sym">
+                                            {activeOrigin.symbol}
+                                          </span>
+                                          <span className="iwp-selector-chain">
+                                            · {activeOrigin.chainLabel}
+                                          </span>
+                                        </div>
+                                      </div>
                                     </div>
-                                  </div>
-                                )}
-                              </div>
+                                    <div className="iwp-selector-right">
+                                      <span className="iwp-selector-badge">
+                                        {supportedChainCount} networks
+                                      </span>
+                                      <svg
+                                        width="15"
+                                        height="15"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="var(--iwp-subtle)"
+                                        strokeWidth="2.3"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                      >
+                                        <path d="m7 15 5 5 5-5" />
+                                        <path d="m7 9 5-5 5 5" />
+                                      </svg>
+                                    </div>
+                                  </button>
+                                </div>
+
+                                <div>
+                                  <button
+                                    type="button"
+                                    className="iwp-preset-btn"
+                                    onClick={() => setShowCrossRefundInput((v) => !v)}
+                                    style={{ fontSize: 12 }}
+                                  >
+                                    {showCrossRefundInput
+                                      ? 'Hide optional refund address'
+                                      : `+ Custom ${getCrossChainDisplayLabel(activeOrigin.chain)} refund address (optional)`}
+                                  </button>
+                                  {showCrossRefundInput && (
+                                    <div style={{ marginTop: 8 }}>
+                                      <label className="iwp-label" htmlFor="iwp-xc-refund-invoice">
+                                        {getCrossChainDisplayLabel(activeOrigin.chain)} Refund Address{' '}
+                                        <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
+                                          (optional)
+                                        </span>
+                                      </label>
+                                      <input
+                                        id="iwp-xc-refund-invoice"
+                                        type="text"
+                                        className="iwp-input"
+                                        style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
+                                        value={crossRefundAddress}
+                                        onChange={(e) => {
+                                          setCrossRefundAddress(e.target.value);
+                                          setCrossError(null);
+                                        }}
+                                        placeholder={getCrossChainRefundPlaceholder(activeOrigin.chain)}
+                                        spellCheck={false}
+                                        autoComplete="off"
+                                      />
+                                      <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 5 }}>
+                                        Leave blank to let NEAR Intents handle everything automatically with zero wallet extensions.
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+
+                                <CryptoAssetPickerSheet
+                                  open={assetPickerOpen}
+                                  onClose={() => setAssetPickerOpen(false)}
+                                  options={availableCrossChainOrigins}
+                                  selectedId={activeOrigin.id}
+                                  onSelect={(opt) => {
+                                    setCrossOriginId(opt.id);
+                                    setCrossError(null);
+                                  }}
+                                  fallbackUsdPrices={rates.usdPrices}
+                                  title="Select Currency"
+                                />
+                              </>
                             );
                           })()}
                           {crossError && <div className="iwp-error">{crossError}</div>}

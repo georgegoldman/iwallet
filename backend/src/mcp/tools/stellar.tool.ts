@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { currentExecutionContext, getAuthPrincipalKey } from '../../auth/user-context.js';
-import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../../coingecko/coingecko-analyst.service.js';
 import { stellarAlertBriefServiceSingleton } from '../../stellar/stellar-alert-brief.service.js';
 import {
   STELLAR_STROOPS_PER_XLM,

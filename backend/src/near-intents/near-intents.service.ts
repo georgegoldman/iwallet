@@ -23,7 +23,6 @@ import {
   getNearIntentsApiBaseUrl,
   getNearIntentsApiKey,
   getNearIntentsAppFees,
-  getSolanaCluster,
   getStellarEnvironmentConfig,
   getStellarHorizonUrl,
   getStellarMaxFeeBumpStroops,
@@ -49,7 +48,6 @@ import {
   resolveBoundStellarOwnerForUser,
 } from '../stellar/stellar-vault.service.js';
 import { withSorobanRpcFailover } from '../stellar/soroban-rpc-pool.js';
-import { resolveBoundSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import { spotProtocolRouterSingleton } from '../router/spot-router.service.js';
 
 export interface NearIntentsToken {
@@ -61,6 +59,8 @@ export interface NearIntentsToken {
   priceUpdatedAt?: string | null;
   contractAddress?: string | null;
   coingeckoId?: string | null;
+  /** Official standard token icon URL (e.g. CoinGecko CDN) when available. */
+  iconUrl?: string | null;
   /** True when token is routed via native chain DEX (same-chain or composed with NEAR Intents). */
   viaDexFallback?: boolean;
 }
@@ -212,26 +212,6 @@ export interface NearIntentsPostBridgeSuiSend {
   finalRecipientHandle?: string | null;
   finalRecipientDomain?: string | null;
   finalRecipientDisplay: string;
-}
-
-export interface NearIntentsPostBridgeSolanaSend {
-  cluster: 'mainnet-beta';
-  ownerAddress: string;
-  vaultPda: string;
-  treasuryPda: string;
-  isNative: boolean;
-  mintAddress?: string | null;
-  tokenProgramId?: string | null;
-  symbol: 'SOL' | 'USDC';
-  decimals: number;
-  bridgedAmountUi: number;
-  transferAmountUi: number;
-  transferAmountBaseUnits: string;
-  finalRecipientAddress: string;
-  finalRecipientHandle?: string | null;
-  finalRecipientDomain?: string | null;
-  finalRecipientDisplay: string;
-  explorerVaultUrl?: string | null;
 }
 
 export type UnifiedSwapRouteKind =
@@ -553,14 +533,25 @@ const DEFAULT_CHAIN_BY_SYMBOL: Record<string, string> = {
   BNB: 'bsc',
 };
 
-/** Popular Sui Mainnet DEX assets seamlessly exposed alongside NEAR Intents tokens (composed via Sui DEX only when needed). */
+/** Popular Sui Mainnet DEX & meme assets seamlessly exposed alongside NEAR Intents tokens (composed via Sui DEX only when needed). */
 export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
+  {
+    assetId: 'sui-dex:LOFI',
+    decimals: 9,
+    blockchain: 'sui',
+    symbol: 'LOFI',
+    price: null,
+    coingeckoId: 'lofi-2',
+    contractAddress: '0xf22da9a24ad027cccb5f2d496cbe91de953d363513db08a3a734d361c7c17503::LOFI::LOFI',
+    viaDexFallback: true,
+  },
   {
     assetId: 'sui-dex:DEEP',
     decimals: 6,
     blockchain: 'sui',
     symbol: 'DEEP',
     price: null,
+    coingeckoId: 'deep',
     contractAddress: '0xdeeb7a4662eec9f2f3def03fb937a663dddaa2e215b8078a284d026b7946c270::deep::DEEP',
     viaDexFallback: true,
   },
@@ -570,6 +561,7 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'WAL',
     price: null,
+    coingeckoId: 'walrus-2',
     contractAddress: '0x356a26eb9e012a68958082340d4c4116e7f55615cf27affcff209cf0ae544f59::wal::WAL',
     viaDexFallback: true,
   },
@@ -579,6 +571,7 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'CETUS',
     price: null,
+    coingeckoId: 'cetus-protocol',
     contractAddress: '0x06864a6f921804860930db6ddbe2e16acdf8504495ea7481637a1c8b9a8fe54b::cetus::CETUS',
     viaDexFallback: true,
   },
@@ -588,7 +581,48 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'BLUE',
     price: null,
+    coingeckoId: 'bluefin',
     contractAddress: '0xe1b45a0e641b9955a20aa0ad1c1f4ad86aad8afb07296d4085e349a50e90bdca::blue::BLUE',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'sui-dex:BLUB',
+    decimals: 2,
+    blockchain: 'sui',
+    symbol: 'BLUB',
+    price: null,
+    coingeckoId: 'blub',
+    contractAddress: '0xfa7ac3951fdca92c5200d468d31a365eb03b2be9936fde615e69f0c1274ad3a0::BLUB::BLUB',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'sui-dex:HIPPO',
+    decimals: 9,
+    blockchain: 'sui',
+    symbol: 'HIPPO',
+    price: null,
+    coingeckoId: 'sudeng',
+    contractAddress: '0x8993129d72e733985f7f1a00396cbd055bad6f817fee36576ce483c8bbb8b87b::sudeng::SUDENG',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'sui-dex:FUD',
+    decimals: 5,
+    blockchain: 'sui',
+    symbol: 'FUD',
+    price: null,
+    coingeckoId: 'fud-the-pug',
+    contractAddress: '0x76cb819b01abed502bee8a702b4c2d547532c12f25001c9dea795a5e631c26f1::fud::FUD',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'sui-dex:NS',
+    decimals: 6,
+    blockchain: 'sui',
+    symbol: 'NS',
+    price: null,
+    coingeckoId: 'sui-name-service',
+    contractAddress: '0x5145494a5f5100e645e4b0aa950fa6b68f614e8c59e17bc5ded3495123a79178::ns::NS',
     viaDexFallback: true,
   },
   {
@@ -597,6 +631,7 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'NAVX',
     price: null,
+    coingeckoId: 'navi-protocol',
     contractAddress: '0xa99b8952d4f7d947ea77fe0ecdcc9e5fc0bcab2841d6e2a5aa00c3044e5544b5::navx::NAVX',
     viaDexFallback: true,
   },
@@ -606,7 +641,28 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'SCA',
     price: null,
+    coingeckoId: 'scallop-2',
     contractAddress: '0x7016aae72cfc67f2fadf55769c0a7dd54291a583b63051a5ed71081cce836ac6::sca::SCA',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'sui-dex:BUCK',
+    decimals: 9,
+    blockchain: 'sui',
+    symbol: 'BUCK',
+    price: null,
+    coingeckoId: 'bucket-protocol-buck-stablecoin',
+    contractAddress: '0xce7ff77a83ea0cb6fd39bd8748e2ec89a3f41e8efdc3f4eb123e0ca37b184db2::buck::BUCK',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'sui-dex:TURBOS',
+    decimals: 9,
+    blockchain: 'sui',
+    symbol: 'TURBOS',
+    price: null,
+    coingeckoId: 'turbos-finance',
+    contractAddress: '0x5d1f47ea69bb0de31c313d7acf89b8903899912f::turbos::TURBOS',
     viaDexFallback: true,
   },
   {
@@ -615,6 +671,7 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'afSUI',
     price: null,
+    coingeckoId: 'aftermath-staked-sui',
     contractAddress: '0xf325ce1300e8dac124071d3152c5c5ee6174914f8bc2161e88329cf579246efc::afsui::AFSUI',
     viaDexFallback: true,
   },
@@ -624,7 +681,32 @@ export const SUI_DEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
     blockchain: 'sui',
     symbol: 'haSUI',
     price: null,
+    coingeckoId: 'haedal-staked-sui',
     contractAddress: '0xbde4ba4c2e274a60ce15c1cfff9e5c42e41654ac8b6d906a57efa4bd3c29f47d::hasui::HASUI',
+    viaDexFallback: true,
+  },
+];
+
+/** Top trending Stellar Mainnet SDEX ecosystem assets (on-chain Horizon verified issuers). */
+export const STELLAR_SDEX_NATIVE_TOKENS: ReadonlyArray<NearIntentsToken> = [
+  {
+    assetId: 'stellar-sdex:AQUA',
+    decimals: 7,
+    blockchain: 'stellar',
+    symbol: 'AQUA',
+    price: null,
+    coingeckoId: 'aquarius',
+    contractAddress: 'AQUA:GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA',
+    viaDexFallback: true,
+  },
+  {
+    assetId: 'stellar-sdex:SHX',
+    decimals: 7,
+    blockchain: 'stellar',
+    symbol: 'SHX',
+    price: null,
+    coingeckoId: 'stronghold-token',
+    contractAddress: 'SHX:GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72N7I7KJ6JH',
     viaDexFallback: true,
   },
 ];
@@ -866,6 +948,13 @@ export class NearIntentsService {
   private readonly suiSpotQuoteFn: SuiSpotQuoteFn;
   private readonly checkOriginBalanceOnChainFn?: OriginBalanceLookupFn;
   private cachedTokens: { expiresAt: number; items: NearIntentsToken[] } | null = null;
+  private cachedCoinGeckoMeta: {
+    expiresAt: number;
+    byId: Map<string, { iconUrl: string | null; priceUsd: number | null }>;
+  } | null = null;
+  private inflightCoinGeckoMeta: Promise<
+    Map<string, { iconUrl: string | null; priceUsd: number | null }>
+  > | null = null;
   private readonly activeSwapsByDeposit = new Map<string, NearIntentsSwapRecord>();
 
   constructor(
@@ -1022,6 +1111,92 @@ export class NearIntentsService {
     return headers;
   }
 
+  private async getCoinGeckoMarketMetaMap(
+    ids: string[]
+  ): Promise<Map<string, { iconUrl: string | null; priceUsd: number | null }>> {
+    if (this.hasCustomFetchOverride) return new Map();
+    const now = Date.now();
+    const allIds = Array.from(
+      new Set(
+        [
+          ...ids,
+          ...SUI_DEX_NATIVE_TOKENS.map((t) => t.coingeckoId || ''),
+          ...STELLAR_SDEX_NATIVE_TOKENS.map((t) => t.coingeckoId || ''),
+        ]
+          .map((id) => String(id || '').trim().toLowerCase())
+          .filter((id) => id.length > 0 && /^[a-z0-9-]+$/.test(id))
+      )
+    ).slice(0, 250);
+
+    if (this.cachedCoinGeckoMeta && this.cachedCoinGeckoMeta.expiresAt > now) {
+      return this.cachedCoinGeckoMeta.byId;
+    }
+    if (this.inflightCoinGeckoMeta) {
+      return this.inflightCoinGeckoMeta;
+    }
+    if (allIds.length === 0) return new Map();
+
+    this.inflightCoinGeckoMeta = (async () => {
+      const byId = new Map<string, { iconUrl: string | null; priceUsd: number | null }>(
+        this.cachedCoinGeckoMeta?.byId ?? []
+      );
+      try {
+        const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+          allIds.join(',')
+        )}&per_page=250&page=1&sparkline=false`;
+        const res = await this.fetchImpl(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(4_500),
+        });
+        if (res.ok) {
+          const rows = (await res.json()) as Array<{
+            id?: string;
+            image?: string;
+            current_price?: number;
+          }>;
+          if (Array.isArray(rows)) {
+            for (const row of rows) {
+              const id = String(row?.id || '').trim().toLowerCase();
+              const img = String(row?.image || '').trim();
+              const px =
+                typeof row?.current_price === 'number' &&
+                Number.isFinite(row.current_price) &&
+                row.current_price > 0
+                  ? row.current_price
+                  : null;
+              if (id) {
+                byId.set(id, {
+                  iconUrl: /^https:\/\//i.test(img) ? img : null,
+                  priceUsd: px,
+                });
+              }
+            }
+          }
+          this.cachedCoinGeckoMeta = {
+            expiresAt: Date.now() + 30 * 60 * 1000,
+            byId,
+          };
+        } else {
+          this.cachedCoinGeckoMeta = {
+            expiresAt: Date.now() + 10 * 60 * 1000,
+            byId,
+          };
+        }
+      } catch {
+        this.cachedCoinGeckoMeta = {
+          expiresAt: Date.now() + 10 * 60 * 1000,
+          byId,
+        };
+      } finally {
+        this.inflightCoinGeckoMeta = null;
+      }
+      return byId;
+    })();
+
+    return this.inflightCoinGeckoMeta;
+  }
+
   async getTokens(opts?: {
     chain?: string;
     query?: string;
@@ -1043,7 +1218,7 @@ export class NearIntentsService {
           throw new Error(`NEAR Intents /v0/tokens failed (${res.status})`);
         }
         const raw = (await res.json()) as any[];
-        list = (Array.isArray(raw) ? raw : [])
+        const parsed: NearIntentsToken[] = (Array.isArray(raw) ? raw : [])
           .filter((t) => t && typeof t.assetId === 'string' && typeof t.symbol === 'string')
           .map((t) => ({
             assetId: String(t.assetId),
@@ -1055,6 +1230,17 @@ export class NearIntentsService {
             contractAddress: t.contractAddress ? String(t.contractAddress) : null,
             coingeckoId: t.coingeckoId ? String(t.coingeckoId) : null,
           }));
+        const metaMap = await this.getCoinGeckoMarketMetaMap(
+          parsed.map((t) => t.coingeckoId || '').filter(Boolean)
+        );
+        list = parsed.map((t) => {
+          const meta = t.coingeckoId ? metaMap.get(t.coingeckoId.toLowerCase()) : undefined;
+          return {
+            ...t,
+            ...(meta?.iconUrl ? { iconUrl: meta.iconUrl } : {}),
+            ...(t.price === null && meta?.priceUsd ? { price: meta.priceUsd } : {}),
+          };
+        });
         this.cachedTokens = { expiresAt: now + TOKENS_CACHE_TTL_MS, items: list };
       } catch (err) {
         if (this.cachedTokens) {
@@ -1252,7 +1438,6 @@ export class NearIntentsService {
     user?: AuthUser | null;
     suiVaultId?: string | null;
     stellarOwnerAddress?: string | null;
-    solanaOwnerAddress?: string | null;
     evmAddress?: string | null;
   }): Promise<{ address: string | null; vaultAddress?: string | null; vaultOwnerAddress?: string | null }> {
     const chain = normalizeNearIntentsChain(params.chain);
@@ -1327,33 +1512,6 @@ export class NearIntentsService {
       return { address: owner, vaultAddress, vaultOwnerAddress: vaultOwnerForDerive };
     }
 
-    if (chain === 'sol') {
-      let owner =
-        params.solanaOwnerAddress && isValidSolanaBase58Address(params.solanaOwnerAddress)
-          ? params.solanaOwnerAddress.trim()
-          : resolveBoundSolanaOwnerForUser(keys);
-      if (!owner && keys.length > 0) {
-        const d1 = await lookupCrossChainBindingForUser({
-          chain: 'solana',
-          network: 'mainnet-beta',
-          keys,
-        }).catch(() => null);
-        if (d1?.owner_address && isValidSolanaBase58Address(d1.owner_address)) {
-          owner = d1.owner_address;
-        } else {
-          const fallbackD1 = await lookupCrossChainBindingForUser({
-            chain: 'solana',
-            network: getSolanaCluster(),
-            keys,
-          }).catch(() => null);
-          if (fallbackD1?.owner_address && isValidSolanaBase58Address(fallbackD1.owner_address)) {
-            owner = fallbackD1.owner_address;
-          }
-        }
-      }
-      return { address: owner || null };
-    }
-
     if (
       chain === 'pol' ||
       chain === 'base' ||
@@ -1399,7 +1557,6 @@ export class NearIntentsService {
     user?: AuthUser | null;
     suiVaultId?: string | null;
     stellarOwnerAddress?: string | null;
-    solanaOwnerAddress?: string | null;
   }): Promise<NearIntentsQuoteResult> {
     const dry = params.dry !== false;
     const swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT' =
@@ -1435,7 +1592,6 @@ export class NearIntentsService {
     const nearIntentsToCrossChain: Record<string, { chain: CrossChainId; network: string }> = {
       sui: { chain: 'sui', network: 'mainnet' },
       stellar: { chain: 'stellar', network: 'mainnet' },
-      sol: { chain: 'solana', network: 'mainnet-beta' },
       pol: { chain: 'polygon', network: 'mainnet' },
       base: { chain: 'base', network: 'mainnet' },
       bsc: { chain: 'bnb', network: 'mainnet' },
@@ -1485,7 +1641,6 @@ export class NearIntentsService {
         user: params.user,
         suiVaultId: params.suiVaultId,
         stellarOwnerAddress: params.stellarOwnerAddress,
-        solanaOwnerAddress: params.solanaOwnerAddress,
       });
       if (!own.address) {
         throw new Error(
@@ -1520,7 +1675,6 @@ export class NearIntentsService {
         user: params.user,
         suiVaultId: params.suiVaultId,
         stellarOwnerAddress: params.stellarOwnerAddress,
-        solanaOwnerAddress: params.solanaOwnerAddress,
       });
       refundTo = ownOrigin.address || '';
       originStellarVaultId = ownOrigin.vaultAddress || null;
@@ -3530,429 +3684,8 @@ export class NearIntentsService {
   }
 
   /**
-   * Plans an automatic Sui (USDC / SUI) — or optional Stellar (XLM / USDC) fallback — -> Solana
-   * Mainnet (SOL / USDC) NEAR Intents transfer.
-   * - When the user's Solana AI Vault already holds a partial balance (`0 < existingSolanaVaultBalance < transferAmountUi`),
-   *   complements ONLY the shortfall into `solanaTreasuryPda` and attaches `postBridgeSolanaSend` so
-   *   Phase 2 sends the full `transferAmountUi` via 0-gas Solana BN254 Groth16 ZK proof!
-   * - When the user's Solana AI Vault holds 0 of this asset, bridges directly 1-hop to the recipient!
-   */
-  async planSolanaAutoBridgeFromSui(input: {
-    user?: AuthUser | null;
-    principalKey: string;
-    suiVaultId: string;
-    suiUsdcBalance: number;
-    suiNativeBalance: number;
-    symbol: 'SOL' | 'USDC';
-    transferAmountUi: number;
-    existingSolanaVaultBalance?: number;
-    solanaVaultOwnerAddress?: string | null;
-    solanaVaultPda?: string | null;
-    solanaTreasuryPda?: string | null;
-    solanaMintAddress?: string | null;
-    solanaTokenProgramId?: string | null;
-    solanaDecimals?: number;
-    solanaExplorerVaultUrl?: string | null;
-    stellarFallback?: {
-      stellarDeviceG: string;
-      stellarVaultOwnerAddress: string;
-      stellarVaultContractId?: string | null;
-      stellarVaultExists: boolean;
-      stellarVaultXlmBalance: number;
-      stellarVaultUsdcBalance: number;
-    } | null;
-    finalRecipientAddress: string;
-    finalRecipientHandle?: string | null;
-    finalRecipientDomain?: string | null;
-    finalRecipientDisplay: string;
-    slippageBps?: number;
-  }): Promise<
-    | {
-        kind: 'near_intents_auto_bridge';
-        quote: NearIntentsQuoteResult;
-        postBridgeSolanaSend?: NearIntentsPostBridgeSolanaSend | null;
-        pendingNearIntentsSwap: Record<string, any>;
-        guidedReply: string;
-      }
-    | { kind: 'unavailable'; reason: string }
-  > {
-    if (!isValidSolanaBase58Address(input.finalRecipientAddress)) {
-      return {
-        kind: 'unavailable',
-        reason: 'A valid base58 Solana recipient address is required to bridge directly to Solana.',
-      };
-    }
-
-    const hasValidSuiVault = /^0x[0-9a-fA-F]{16,64}$/.test(String(input.suiVaultId || '').trim());
-    if (!hasValidSuiVault && !input.stellarFallback) {
-      return {
-        kind: 'unavailable',
-        reason: 'A valid Sui Mainnet vault address is required to fund the cross-chain Solana transfer.',
-      };
-    }
-
-    const existingSolBal = Math.max(0, Number(input.existingSolanaVaultBalance || 0));
-    const canComplementSolanaVault = Boolean(
-      existingSolBal > 1e-6 &&
-        existingSolBal + 1e-7 < input.transferAmountUi &&
-        input.solanaVaultOwnerAddress &&
-        input.solanaVaultPda &&
-        input.solanaTreasuryPda &&
-        isValidSolanaBase58Address(input.solanaTreasuryPda)
-    );
-    const desiredBridgeOutUi = canComplementSolanaVault
-      ? Math.max(0.0001, Number((input.transferAmountUi - existingSolBal).toFixed(6)))
-      : Number(input.transferAmountUi.toFixed(6));
-    const destDecimals = input.solanaDecimals ?? (input.symbol === 'SOL' ? 9 : 6);
-    const initialBridgeRecipient = canComplementSolanaVault
-      ? input.solanaTreasuryPda!
-      : input.finalRecipientAddress;
-
-    const parseMinSolBridgeOutUi = (errMessage: string): number | null => {
-      const m = errMessage.match(
-        /amount\s+is\s+too\s+low.*?(?:try\s+at\s+least|at\s+least|min(?:imum)?)\s+(\d+)/i
-      );
-      if (!m || !m[1]) return null;
-      const minBase = Number(m[1]);
-      if (!Number.isFinite(minBase) || minBase <= 0) return null;
-      const minUi = minBase / 10 ** destDecimals;
-      const sanityCap = input.symbol === 'USDC' ? 25 : 2;
-      if (!Number.isFinite(minUi) || minUi <= desiredBridgeOutUi || minUi > sanityCap) return null;
-      return Number((minUi * 1.08).toFixed(6));
-    };
-
-    type OriginCandidate = {
-      originChain: 'sui' | 'stellar';
-      symbol: 'USDC' | 'SUI' | 'XLM';
-      balance: number;
-      refundTo: string;
-      stellarOwnerAddress?: string | null;
-      stellarVaultContractId?: string | null;
-      stellarVaultExists?: boolean;
-      canAutoDeployPasskeyVault?: boolean;
-      stellarHorizonExists?: boolean;
-      activationAdvanceReserveXlm?: number;
-    };
-
-    const candidates: OriginCandidate[] = [];
-    if (hasValidSuiVault) {
-      if (Number.isFinite(input.suiUsdcBalance) && input.suiUsdcBalance > 0) {
-        candidates.push({
-          originChain: 'sui',
-          symbol: 'USDC',
-          balance: input.suiUsdcBalance,
-          refundTo: input.suiVaultId,
-        });
-      }
-      if (Number.isFinite(input.suiNativeBalance) && input.suiNativeBalance > 0) {
-        candidates.push({
-          originChain: 'sui',
-          symbol: 'SUI',
-          balance: input.suiNativeBalance,
-          refundTo: input.suiVaultId,
-        });
-      }
-    }
-
-    if (
-      input.stellarFallback &&
-      isValidStellarAccountId(input.stellarFallback.stellarDeviceG)
-    ) {
-      const stFb = input.stellarFallback;
-      const hInfo = await this.inspectStellarAccountOnHorizon(stFb.stellarDeviceG).catch(
-        () => null
-      );
-      if (hInfo && !hInfo.lookupFailed) {
-        const canAutoDeployPasskeyVault = Boolean(
-          !stFb.stellarVaultExists &&
-            stFb.stellarVaultContractId &&
-            stFb.stellarVaultOwnerAddress &&
-            isValidStellarContractId(stFb.stellarVaultOwnerAddress) &&
-            (stFb.stellarVaultXlmBalance > 0 || stFb.stellarVaultUsdcBalance > 0)
-        );
-        const vaultAccessible = Boolean(stFb.stellarVaultExists || canAutoDeployPasskeyVault);
-        const needsHopperReserve =
-          !hInfo.exists &&
-          vaultAccessible &&
-          !isStellarMainnetAccountActivationSponsored();
-        const reserveXlm = needsHopperReserve ? 1.05 : 0;
-        const usableVaultXlm =
-          needsHopperReserve && stFb.stellarVaultXlmBalance >= 1.5
-            ? Math.max(0, Number((stFb.stellarVaultXlmBalance - reserveXlm).toFixed(7)))
-            : !hInfo.exists && !isStellarMainnetAccountActivationSponsored()
-              ? 0
-              : Math.max(0, Number(stFb.stellarVaultXlmBalance || 0));
-        const usableVaultUsdc =
-          !hInfo.exists && !isStellarMainnetAccountActivationSponsored() && stFb.stellarVaultXlmBalance < 1.5
-            ? 0
-            : Math.max(0, Number(stFb.stellarVaultUsdcBalance || 0));
-        const totalStUsdc = Number(
-          ((hInfo.exists && hInfo.hasUsdcTrustline ? hInfo.usdcBalance : 0) + usableVaultUsdc).toFixed(7)
-        );
-        const totalStXlm = Number((hInfo.spendableXlm + usableVaultXlm).toFixed(7));
-        if (totalStUsdc > 0) {
-          candidates.push({
-            originChain: 'stellar',
-            symbol: 'USDC',
-            balance: totalStUsdc,
-            refundTo: stFb.stellarDeviceG,
-            stellarOwnerAddress: stFb.stellarVaultOwnerAddress,
-            stellarVaultContractId: stFb.stellarVaultContractId || null,
-            stellarVaultExists: stFb.stellarVaultExists,
-            canAutoDeployPasskeyVault,
-            stellarHorizonExists: hInfo.exists,
-            activationAdvanceReserveXlm: reserveXlm,
-          });
-        }
-        if (totalStXlm > 0) {
-          candidates.push({
-            originChain: 'stellar',
-            symbol: 'XLM',
-            balance: totalStXlm,
-            refundTo: stFb.stellarDeviceG,
-            stellarOwnerAddress: stFb.stellarVaultOwnerAddress,
-            stellarVaultContractId: stFb.stellarVaultContractId || null,
-            stellarVaultExists: stFb.stellarVaultExists,
-            canAutoDeployPasskeyVault,
-            stellarHorizonExists: hInfo.exists,
-            activationAdvanceReserveXlm: reserveXlm,
-          });
-        }
-      }
-    }
-
-    if (candidates.length === 0) {
-      return {
-        kind: 'unavailable',
-        reason: `You need ${desiredBridgeOutUi} ${input.symbol} on Solana and your Sui and Stellar vaults currently have no spendable funds available to bridge via NEAR Intents.`,
-      };
-    }
-
-    let chosen: {
-      cand: OriginCandidate;
-      dryQuote: NearIntentsQuoteResult;
-      effectiveBridgeOutUi: number;
-      flooredForBridgeMin: boolean;
-    } | null = null;
-    const shortfalls: string[] = [];
-
-    for (const cand of candidates) {
-      try {
-        const dryQuote = await this.requestQuote({
-          originAsset: cand.symbol,
-          originChain: cand.originChain,
-          destinationAsset: input.symbol,
-          destinationChain: 'sol',
-          amount: desiredBridgeOutUi,
-          swapType: 'EXACT_OUTPUT',
-          slippageBps: input.slippageBps ?? 100,
-          dry: true,
-          recipient: initialBridgeRecipient,
-          refundTo: cand.refundTo,
-          principalKey: input.principalKey,
-          user: input.user || null,
-          suiVaultId: hasValidSuiVault ? input.suiVaultId : null,
-          stellarOwnerAddress: cand.stellarOwnerAddress || null,
-        });
-        const neededIn = Number(dryQuote.amountInFormatted);
-        if (Number.isFinite(neededIn) && neededIn > 0 && cand.balance + 1e-7 >= neededIn) {
-          chosen = {
-            cand,
-            dryQuote,
-            effectiveBridgeOutUi: desiredBridgeOutUi,
-            flooredForBridgeMin: false,
-          };
-          break;
-        }
-        shortfalls.push(
-          `${cand.originChain.toUpperCase()} ${cand.symbol}: needs ~${dryQuote.amountInFormatted} ${cand.symbol} (have ${cand.balance.toFixed(4)})`
-        );
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        const flooredOut = parseMinSolBridgeOutUi(errMsg);
-        if (
-          flooredOut &&
-          flooredOut > desiredBridgeOutUi &&
-          input.solanaVaultOwnerAddress &&
-          input.solanaVaultPda &&
-          input.solanaTreasuryPda &&
-          isValidSolanaBase58Address(input.solanaTreasuryPda)
-        ) {
-          try {
-            const flooredDry = await this.requestQuote({
-              originAsset: cand.symbol,
-              originChain: cand.originChain,
-              destinationAsset: input.symbol,
-              destinationChain: 'sol',
-              amount: flooredOut,
-              swapType: 'EXACT_OUTPUT',
-              slippageBps: input.slippageBps ?? 100,
-              dry: true,
-              recipient: input.solanaTreasuryPda,
-              refundTo: cand.refundTo,
-              principalKey: input.principalKey,
-              user: input.user || null,
-              suiVaultId: hasValidSuiVault ? input.suiVaultId : null,
-              stellarOwnerAddress: cand.stellarOwnerAddress || null,
-            });
-            const neededIn = Number(flooredDry.amountInFormatted);
-            if (Number.isFinite(neededIn) && neededIn > 0 && cand.balance + 1e-7 >= neededIn) {
-              chosen = {
-                cand,
-                dryQuote: flooredDry,
-                effectiveBridgeOutUi: flooredOut,
-                flooredForBridgeMin: true,
-              };
-              break;
-            }
-          } catch {
-            // fall through to shortfall note
-          }
-        }
-        shortfalls.push(`${cand.originChain.toUpperCase()} ${cand.symbol}: ${errMsg}`);
-      }
-    }
-
-    if (!chosen) {
-      return {
-        kind: 'unavailable',
-        reason: `Could not bridge ${desiredBridgeOutUi} ${input.symbol} to Solana via NEAR Intents (${shortfalls.join('; ')}).`,
-      };
-    }
-
-    const needsPostBridgeSolanaSend = Boolean(
-      (canComplementSolanaVault || chosen.flooredForBridgeMin) &&
-        input.solanaVaultOwnerAddress &&
-        input.solanaVaultPda &&
-        input.solanaTreasuryPda
-    );
-    const effectiveRecipient = needsPostBridgeSolanaSend
-      ? input.solanaTreasuryPda!
-      : input.finalRecipientAddress;
-
-    const liveQuote = await this.requestQuote({
-      originAsset: chosen.cand.symbol,
-      originChain: chosen.cand.originChain,
-      destinationAsset: input.symbol,
-      destinationChain: 'sol',
-      amount: chosen.effectiveBridgeOutUi,
-      swapType: 'EXACT_OUTPUT',
-      slippageBps: input.slippageBps ?? 100,
-      dry: false,
-      recipient: effectiveRecipient,
-      refundTo: chosen.cand.refundTo,
-      principalKey: input.principalKey,
-      user: input.user || null,
-      suiVaultId: hasValidSuiVault ? input.suiVaultId : null,
-      stellarOwnerAddress: chosen.cand.stellarOwnerAddress || null,
-    });
-
-    if (
-      liveQuote.fundingPlan &&
-      liveQuote.fundingPlan.rail === 'stellar_memo_payment' &&
-      chosen.cand.originChain === 'stellar'
-    ) {
-      liveQuote.fundingPlan.vaultOwnerAddress = chosen.cand.stellarOwnerAddress || null;
-      if (chosen.cand.stellarVaultContractId) {
-        liveQuote.fundingPlan.vaultContractId = chosen.cand.stellarVaultContractId;
-      }
-      if (
-        liveQuote.fundingPlan.needsVaultWithdrawFirst &&
-        chosen.cand.canAutoDeployPasskeyVault
-      ) {
-        liveQuote.fundingPlan.needsVaultInit = true;
-      }
-      if (
-        liveQuote.fundingPlan.needsVaultWithdrawFirst &&
-        (chosen.cand.stellarVaultExists || chosen.cand.canAutoDeployPasskeyVault) &&
-        !chosen.cand.stellarHorizonExists
-      ) {
-        liveQuote.fundingPlan.needsBridgeHopperActivation = true;
-      }
-    }
-
-    const postBridgeSolanaSend: NearIntentsPostBridgeSolanaSend | null = needsPostBridgeSolanaSend
-      ? {
-          cluster: 'mainnet-beta',
-          ownerAddress: input.solanaVaultOwnerAddress!,
-          vaultPda: input.solanaVaultPda!,
-          treasuryPda: input.solanaTreasuryPda!,
-          isNative: input.symbol === 'SOL',
-          mintAddress: input.solanaMintAddress || null,
-          tokenProgramId: input.solanaTokenProgramId || null,
-          symbol: input.symbol,
-          decimals: destDecimals,
-          bridgedAmountUi: chosen.effectiveBridgeOutUi,
-          transferAmountUi: input.transferAmountUi,
-          transferAmountBaseUnits: decimalToBaseUnits(input.transferAmountUi, destDecimals),
-          finalRecipientAddress: input.finalRecipientAddress,
-          ...(input.finalRecipientHandle ? { finalRecipientHandle: input.finalRecipientHandle } : {}),
-          ...(input.finalRecipientDomain ? { finalRecipientDomain: input.finalRecipientDomain } : {}),
-          finalRecipientDisplay: input.finalRecipientDisplay,
-          explorerVaultUrl: input.solanaExplorerVaultUrl || null,
-        }
-      : null;
-
-    const isOnPlatformRecipient = Boolean(input.finalRecipientHandle);
-    const shortTarget = input.finalRecipientHandle || input.finalRecipientDisplay;
-    const originChainLabel = chosen.cand.originChain === 'stellar' ? 'Stellar' : 'Sui';
-    const pendingNearIntentsSwap = {
-      swapId: liveQuote.swapId,
-      correlationId: liveQuote.correlationId,
-      swapType: 'EXACT_OUTPUT' as const,
-      autoExecute: isOnPlatformRecipient,
-      isExternalRecipient: !isOnPlatformRecipient,
-      originChain: normalizeNearIntentsChain(liveQuote.originToken.blockchain),
-      originSymbol: liveQuote.originToken.symbol,
-      originDecimals: liveQuote.originToken.decimals,
-      originAssetId: liveQuote.originToken.assetId,
-      amountIn: liveQuote.amountIn,
-      amountInFormatted: liveQuote.amountInFormatted,
-      amountInUsd: liveQuote.amountInUsd,
-      destinationChain: normalizeNearIntentsChain(liveQuote.destinationToken.blockchain),
-      destinationSymbol: liveQuote.destinationToken.symbol,
-      destinationDecimals: liveQuote.destinationToken.decimals,
-      destinationAssetId: liveQuote.destinationToken.assetId,
-      amountOut: liveQuote.amountOut,
-      amountOutFormatted: liveQuote.amountOutFormatted,
-      amountOutUsd: liveQuote.amountOutUsd,
-      minAmountOutFormatted: liveQuote.minAmountOutFormatted,
-      slippageBps: liveQuote.slippageBps,
-      timeEstimateSec: liveQuote.timeEstimateSec,
-      depositMode: liveQuote.depositMode,
-      depositAddress: liveQuote.depositAddress,
-      depositMemo: liveQuote.depositMemo,
-      deadline: liveQuote.deadline,
-      recipientAddress: effectiveRecipient,
-      recipientHandle: input.finalRecipientHandle || null,
-      recipientDisplay: needsPostBridgeSolanaSend
-        ? `${input.finalRecipientDisplay} (via your Solana ZK Vault)`
-        : input.finalRecipientDisplay,
-      refundTo: liveQuote.refundTo,
-      warnings: liveQuote.warnings,
-      fundingPlan: liveQuote.fundingPlan,
-      explorerIntentsUrl: liveQuote.explorerIntentsUrl,
-      ...(postBridgeSolanaSend ? { postBridgeSolanaSend } : {}),
-    };
-
-    const guidedReply = isOnPlatformRecipient
-      ? canComplementSolanaVault
-        ? `Sending ${input.transferAmountUi} ${input.symbol} to ${shortTarget} on Solana now — complementing your ${Number(existingSolBal.toFixed(4))} ${input.symbol} Solana vault balance by bridging ${chosen.effectiveBridgeOutUi} ${input.symbol} from your ${originChainLabel} ${chosen.cand.symbol} via NEAR Intents…`
-        : `Sending ${input.transferAmountUi} ${input.symbol} directly to ${shortTarget} on Solana from your ${originChainLabel} ${chosen.cand.symbol} via NEAR Intents…`
-      : `External Solana transfer of ${input.transferAmountUi} ${input.symbol} to ${input.finalRecipientDisplay} requires approval — tap Authorize on screen.`;
-
-    return {
-      kind: 'near_intents_auto_bridge',
-      quote: liveQuote,
-      postBridgeSolanaSend,
-      pendingNearIntentsSwap,
-      guidedReply,
-    };
-  }
-
-  /**
-   * Returns all NEAR Intents 1Click tokens PLUS Sui's top native DEX assets (`DEEP`, `WAL`, `CETUS`, etc.)
-   * so unified swap pickers can offer any-asset-to-any-asset routing in one single UI.
+   * Returns all NEAR Intents 1Click tokens PLUS Sui's top native DEX assets (`LOFI`, `DEEP`, `WAL`, etc.)
+   * and trending Stellar SDEX ecosystem assets (`AQUA`, `SHX`) so unified pickers cover every chain seamlessly.
    */
   async getUnifiedTokens(opts?: {
     chain?: string;
@@ -3962,22 +3695,39 @@ export class NearIntentsService {
     const base = await this.getTokens(opts);
     const chainFilter = normalizeNearIntentsChain(opts?.chain);
     const q = String(opts?.query || '').trim().toLowerCase();
-    const existingSuiSyms = new Set(
-      base.filter((t) => t.blockchain === 'sui').map((t) => t.symbol.toUpperCase())
+    const existingByChainSym = new Set(
+      base.map((t) => `${t.blockchain}:${t.symbol.toUpperCase()}`)
     );
-    const extras = SUI_DEX_NATIVE_TOKENS.filter((t) => {
-      if (existingSuiSyms.has(t.symbol.toUpperCase())) return false;
-      if (chainFilter && chainFilter !== 'sui') return false;
-      if (
-        q &&
-        !t.symbol.toLowerCase().includes(q) &&
-        !'sui'.includes(q) &&
-        !t.assetId.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
+    const nativeDexCatalog: ReadonlyArray<NearIntentsToken> = [
+      ...SUI_DEX_NATIVE_TOKENS,
+      ...STELLAR_SDEX_NATIVE_TOKENS,
+    ];
+    const metaMap = await this.getCoinGeckoMarketMetaMap(
+      nativeDexCatalog.map((t) => t.coingeckoId || '').filter(Boolean)
+    );
+    const extras = nativeDexCatalog
+      .filter((t) => {
+        if (existingByChainSym.has(`${t.blockchain}:${t.symbol.toUpperCase()}`)) return false;
+        if (chainFilter && chainFilter !== t.blockchain) return false;
+        if (
+          q &&
+          !t.symbol.toLowerCase().includes(q) &&
+          !t.blockchain.includes(q) &&
+          !t.assetId.toLowerCase().includes(q) &&
+          !(t.contractAddress || '').toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((t) => {
+        const meta = t.coingeckoId ? metaMap.get(t.coingeckoId.toLowerCase()) : undefined;
+        return {
+          ...t,
+          ...(meta?.iconUrl ? { iconUrl: meta.iconUrl } : {}),
+          ...(meta?.priceUsd ? { price: meta.priceUsd } : {}),
+        };
+      });
     return [...base, ...extras];
   }
 
@@ -4008,6 +3758,17 @@ export class NearIntentsService {
       );
       return {
         chain: 'sui',
+        cleanRef: found?.contractAddress || sym,
+        symbolGuess: found?.symbol || sym.toUpperCase(),
+      };
+    }
+    if (raw.toLowerCase().startsWith('stellar-sdex:')) {
+      const sym = raw.slice('stellar-sdex:'.length).trim();
+      const found = STELLAR_SDEX_NATIVE_TOKENS.find(
+        (t) => t.symbol.toUpperCase() === sym.toUpperCase()
+      );
+      return {
+        chain: 'stellar',
         cleanRef: found?.contractAddress || sym,
         symbolGuess: found?.symbol || sym.toUpperCase(),
       };
@@ -4095,7 +3856,6 @@ export class NearIntentsService {
     user?: AuthUser | null;
     suiVaultId?: string | null;
     stellarOwnerAddress?: string | null;
-    solanaOwnerAddress?: string | null;
   }): Promise<UnifiedSwapQuoteResult> {
     const dry = params.dry !== false;
     const swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT' =
@@ -4286,7 +4046,6 @@ export class NearIntentsService {
           user: params.user,
           suiVaultId: params.suiVaultId,
           stellarOwnerAddress: params.stellarOwnerAddress,
-          solanaOwnerAddress: params.solanaOwnerAddress,
         });
         return {
           ok: true,
@@ -4342,7 +4101,6 @@ export class NearIntentsService {
           user: params.user,
           suiVaultId: params.suiVaultId,
           stellarOwnerAddress: params.stellarOwnerAddress,
-          solanaOwnerAddress: params.solanaOwnerAddress,
         });
         const hInfo = ownStellar.address
           ? await this.inspectStellarAccountOnHorizon(ownStellar.address)
@@ -4478,7 +4236,6 @@ export class NearIntentsService {
       user: params.user,
       suiVaultId,
       stellarOwnerAddress: params.stellarOwnerAddress,
-      solanaOwnerAddress: params.solanaOwnerAddress,
     });
 
     let postBridgeSuiSend: NearIntentsPostBridgeSuiSend | null = null;

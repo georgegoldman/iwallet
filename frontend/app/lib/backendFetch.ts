@@ -54,6 +54,24 @@ export interface GoogleSessionExchangeResult {
   user?: StoredSessionUser;
 }
 
+export interface GoogleSignupVerificationRequiredResult {
+  requiresEmailVerification: true;
+  provider: 'google';
+  challengeId: string;
+  email: string;
+  name?: string;
+  picture?: string;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'brevo' | 'dev_console';
+  devCode?: string;
+  isExistingAccount?: boolean;
+  hasOnChainVault?: boolean;
+}
+
+export type GoogleAuthExchangeResponse =
+  | GoogleSessionExchangeResult
+  | GoogleSignupVerificationRequiredResult;
+
 const inMemorySessionByOrigin = new Map<string, InMemorySessionEntry>();
 const inflightRehydrateByOrigin = new Map<string, Promise<string | null>>();
 let sessionRequests = new AbortController();
@@ -318,7 +336,7 @@ export async function exchangeGoogleIdTokenForSession(
     nonce?: string;
     intent?: 'login' | 'signup';
   }
-): Promise<GoogleSessionExchangeResult> {
+): Promise<GoogleAuthExchangeResponse> {
   const normOrigin = normalizeOriginKey(origin);
   const authBase = getSameOriginAuthBaseUrl(normOrigin);
   const { signal } = sessionRequests;
@@ -338,6 +356,14 @@ export async function exchangeGoogleIdTokenForSession(
   });
   const json = await res.json().catch(() => null);
   signal.throwIfAborted();
+  if (
+    res.ok &&
+    json?.requiresEmailVerification === true &&
+    typeof json?.challengeId === 'string' &&
+    typeof json?.email === 'string'
+  ) {
+    return json as GoogleSignupVerificationRequiredResult;
+  }
   if (!res.ok || !json?.token) {
     const raw = typeof json?.error === 'string' ? json.error.trim() : '';
     const leaksInternals =

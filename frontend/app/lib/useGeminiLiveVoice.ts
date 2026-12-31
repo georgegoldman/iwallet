@@ -166,9 +166,7 @@ export interface LiveTurnArtifactsPayload {
   pendingConfirmation?: any | null;
   pendingOwnerSend?: any | null;
   pendingTrustedRecipient?: any | null;
-  pendingSolanaPtbPolicy?: any | null;
   pendingStellarZkIntent?: any | null;
-  pendingSolanaZkIntent?: any | null;
   pendingNearIntentsSwap?: any | null;
   pendingZkIntents?: any[];
   historyPanel?: any | null;
@@ -214,7 +212,6 @@ export interface UseGeminiLiveVoiceOptions {
   activeHistoryContext?: ActiveHistoryContextPayload | null;
   pendingConfirmation?: any | null;
   selectedNftArtwork?: SelectedNftArtworkClient | null;
-  solanaOwnerAddress?: string | null;
   stellarOwnerAddress?: string | null;
   stellarDeviceOwnerAddress?: string | null;
   stellarNetwork?: 'testnet' | 'mainnet' | null;
@@ -495,7 +492,6 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           activeHistoryContext: options.activeHistoryContext || null,
           pendingConfirmation: options.pendingConfirmation || null,
           selectedNftArtwork: options.selectedNftArtwork || null,
-          solanaOwnerAddress: options.solanaOwnerAddress || null,
           stellarOwnerAddress: options.stellarOwnerAddress || null,
           stellarDeviceOwnerAddress: options.stellarDeviceOwnerAddress || null,
           stellarNetwork: options.stellarNetwork || null,
@@ -513,7 +509,6 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     options.activeHistoryContext,
     options.pendingConfirmation,
     selectedNftArtworkKey,
-    options.solanaOwnerAddress,
     options.stellarOwnerAddress,
     options.stellarDeviceOwnerAddress,
     options.stellarNetwork,
@@ -1019,7 +1014,6 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                   activeHistoryContext: optsRef.current.activeHistoryContext || null,
                   pendingConfirmation: optsRef.current.pendingConfirmation || null,
                   selectedNftArtwork: optsRef.current.selectedNftArtwork || null,
-                  solanaOwnerAddress: optsRef.current.solanaOwnerAddress || null,
                   stellarOwnerAddress: optsRef.current.stellarOwnerAddress || null,
                   stellarDeviceOwnerAddress: optsRef.current.stellarDeviceOwnerAddress || null,
                   stellarNetwork: optsRef.current.stellarNetwork || null,
@@ -1207,7 +1201,6 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                 (Array.isArray(msg.pendingZkIntents) && msg.pendingZkIntents.length > 0) ||
                 Boolean(msg.pendingOwnerSend) ||
                 Boolean(msg.pendingStellarZkIntent) ||
-                Boolean(msg.pendingSolanaZkIntent) ||
                 Boolean(msg.pendingNearIntentsSwap);
               const hasPendingConfirm = Boolean(msg.pendingConfirmation);
               if (!hasPendingDevice && !hasPendingConfirm) {

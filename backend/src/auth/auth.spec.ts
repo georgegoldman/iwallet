@@ -85,6 +85,7 @@ describe('Production Auth Hardening — OIDC Nonce, Replay Guard, JTI Revocation
       verifyFn: mockVerify,
       resolveFn: mockResolve,
     });
+    assert.ok('token' in session);
     assert.ok(session.jti);
     assert.equal(session.isExistingAccount, true);
     assert.equal(session.hasOnChainVault, true);

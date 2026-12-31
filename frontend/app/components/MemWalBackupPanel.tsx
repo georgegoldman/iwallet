@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import AppleOptionPicker from './AppleOptionPicker';
 import { ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
 import {
   signSponsoredPasskeyTransaction,
@@ -540,8 +541,8 @@ export default function MemWalBackupPanel({
                 padding: '10px 18px',
                 borderRadius: 12,
                 border: 'none',
-                background: '#fb3401',
-                color: '#ffffff',
+                background: 'var(--hig-tint)',
+                color: 'var(--hig-tint-fg, #ffffff)',
                 fontSize: 13.5,
                 fontWeight: 680,
                 cursor: busyAction ? 'wait' : 'pointer',
@@ -595,7 +596,7 @@ export default function MemWalBackupPanel({
               style={{
                 padding: '14px 16px',
                 borderRadius: 14,
-                background: 'rgba(251, 52, 1, 0.1)',
+                background: 'var(--hig-tint-soft)',
                 border: '1px solid var(--hig-tint-border)',
                 display: 'flex',
                 flexDirection: 'column',
@@ -704,7 +705,7 @@ export default function MemWalBackupPanel({
                         padding: '10px 10px',
                         borderRadius: 12,
                         border: active
-                          ? '1.5px solid #fb3401'
+                          ? '1.5px solid var(--hig-tint-border)'
                           : '1px solid var(--hig-separator)',
                         background: active
                           ? 'var(--hig-tint-soft)'
@@ -752,7 +753,7 @@ export default function MemWalBackupPanel({
                     padding: '9px 15px',
                     borderRadius: 11,
                     border: 'none',
-                    background: packCanAfford ? '#fb3401' : 'rgba(255, 255, 255, 0.12)',
+                    background: packCanAfford ? 'var(--hig-tint)' : 'rgba(255, 255, 255, 0.12)',
                     color: packCanAfford ? '#ffffff' : 'rgba(255, 247, 237, 0.45)',
                     fontSize: 12.5,
                     fontWeight: 680,
@@ -793,7 +794,7 @@ export default function MemWalBackupPanel({
                       padding: '10px 12px',
                       borderRadius: 12,
                       border: isSelected
-                        ? '1.5px solid #fb3401'
+                        ? '1.5px solid var(--hig-tint-border)'
                         : '1px solid var(--hig-separator)',
                       background: isSelected
                         ? 'var(--hig-tint-soft)'
@@ -827,7 +828,7 @@ export default function MemWalBackupPanel({
               }}
             >
               {status.config.frequency !== 'off' && (
-                <label
+                <div
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -837,29 +838,21 @@ export default function MemWalBackupPanel({
                   }}
                 >
                   <span>Backup time:</span>
-                  <select
-                    value={status.config.preferredHourUtc}
+                  <AppleOptionPicker
+                    variant="pill"
+                    title="Backup Time (UTC)"
+                    ariaLabel="Preferred UTC backup hour"
+                    value={String(status.config.preferredHourUtc)}
                     disabled={savingConfig}
-                    onChange={(e) =>
-                      void handleConfigChange({ preferredHourUtc: Number(e.target.value) })
+                    onChange={(val) =>
+                      void handleConfigChange({ preferredHourUtc: Number(val) })
                     }
-                    style={{
-                      padding: '6px 10px',
-                      borderRadius: 9,
-                      background: 'var(--hig-fill-tertiary)',
-                      border: '1px solid var(--hig-separator)',
-                      color: 'var(--hig-label)',
-                      fontSize: 12,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {PREFERRED_HOUR_CHOICES.map((h) => (
-                      <option key={h} value={h} style={{ background: '#141418', color: 'var(--hig-label)' }}>
-                        {formatUtcHourLabel(h)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={PREFERRED_HOUR_CHOICES.map((h) => ({
+                      value: String(h),
+                      label: formatUtcHourLabel(h),
+                    }))}
+                  />
+                </div>
               )}
 
               <label
@@ -879,7 +872,7 @@ export default function MemWalBackupPanel({
                   onChange={(e) =>
                     void handleConfigChange({ includeMemory: e.target.checked })
                   }
-                  style={{ accentColor: '#fb3401', width: 15, height: 15, cursor: 'pointer' }}
+                  style={{ accentColor: 'var(--hig-tint)', width: 15, height: 15, cursor: 'pointer' }}
                 />
                 <span>
                   Include Assistant Memory ({status.estimate.memoryItemCount} saved items)
@@ -936,7 +929,7 @@ export default function MemWalBackupPanel({
                       padding: '10px 12px',
                       borderRadius: 12,
                       border: isSelected
-                        ? '1.5px solid #fb3401'
+                        ? '1.5px solid var(--hig-tint-border)'
                         : '1px solid rgba(255, 255, 255, 0.1)',
                       background: isSelected
                         ? 'var(--hig-tint-soft)'

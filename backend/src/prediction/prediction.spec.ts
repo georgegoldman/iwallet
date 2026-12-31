@@ -32,7 +32,7 @@ describe('PredictionIntel 6-Factor Grading Engine', () => {
     assert.ok(result.kelly.suggestedHalfKellyPct >= 0.5 && result.kelly.suggestedHalfKellyPct <= 5);
     assert.equal(result.kelly.recommendedMaxStakePct, 5.0);
     assert.ok(result.aiAnalysis.executionChains.includes('sui'));
-    assert.ok(result.aiAnalysis.executionChains.includes('solana'));
+    assert.ok(result.aiAnalysis.executionChains.includes('stellar'));
   });
 
   it('flags thin liquidity, wide spread, extreme skew, and long lockup as HIGH risk', () => {

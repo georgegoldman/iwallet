@@ -498,9 +498,9 @@ export default function AppUpdateFlashBanner({
               gap: 6,
               padding: '4px 10px',
               borderRadius: 999,
-              background: theme.isDark ? 'rgba(251, 52, 1, 0.15)' : '#ffefe9',
-              border: `1px solid ${theme.isDark ? 'rgba(251, 52, 1, 0.38)' : 'rgba(251, 52, 1, 0.30)'}`,
-              color: theme.isDark ? '#ff8d69' : '#d42b00',
+              background: theme.isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
+              border: `1px solid ${theme.isDark ? 'var(--hig-tint-border)' : 'var(--hig-tint-soft)'}`,
+              color: theme.isDark ? 'var(--hig-tint)' : 'var(--hig-tint)',
               fontSize: 10.5,
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
               fontWeight: 700,
@@ -512,7 +512,7 @@ export default function AppUpdateFlashBanner({
                 width: 6,
                 height: 6,
                 borderRadius: '50%',
-                background: '#fb3401',
+                background: 'var(--hig-tint)',
               }}
             />
             UPDATE READY · {versionBadgeLabel}
@@ -602,7 +602,7 @@ export default function AppUpdateFlashBanner({
                 display: 'flex',
                 alignItems: 'center',
                 gap: 7,
-                color: theme.isDark ? '#ff9b7d' : '#d42b00',
+                color: theme.isDark ? '#ff9b7d' : 'var(--hig-tint)',
                 fontWeight: 600,
                 fontSize: 11.5,
               }}
@@ -612,7 +612,7 @@ export default function AppUpdateFlashBanner({
                   width: 6,
                   height: 6,
                   borderRadius: 2,
-                  background: '#fb3401',
+                  background: 'var(--hig-tint)',
                   flexShrink: 0,
                 }}
               />
@@ -663,7 +663,7 @@ export default function AppUpdateFlashBanner({
               >
                 {pendingUpdate.highlights.map((note, idx) => (
                   <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, lineHeight: 1.45 }}>
-                    <span style={{ color: '#fb3401', fontWeight: 700 }}>•</span>
+                    <span style={{ color: 'var(--hig-tint)', fontWeight: 700 }}>•</span>
                     <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{note}</span>
                   </div>
                 ))}
@@ -711,13 +711,13 @@ export default function AppUpdateFlashBanner({
               minHeight: 38,
               padding: '8px 18px',
               borderRadius: 999,
-              background: '#fb3401',
-              border: '1px solid #fb3401',
-              color: '#ffffff',
+              background: 'var(--hig-tint)',
+              border: '1px solid var(--hig-tint-border)',
+              color: 'var(--hig-tint-fg, #ffffff)',
               fontSize: 13,
               fontWeight: 700,
               cursor: refreshing || queuedUntilIdle ? 'wait' : 'pointer',
-              boxShadow: '0 8px 22px rgba(251, 52, 1, 0.28)',
+              boxShadow: '0 8px 22px var(--hig-tint-soft)',
             }}
           >
             {refreshing

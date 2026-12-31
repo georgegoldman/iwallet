@@ -162,17 +162,11 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (cap === 'render_data_visualization') {
     return "I'm building your interactive Apache ECharts visualization now.";
   }
-  if (cap === 'solana_execute_atomic_ptb') {
-    return "I'm composing, simulating, and optimizing your atomic multi-step Solana PTB now.";
-  }
   if (cap === 'stellar_prepare_zk_transfer') {
     return "I'm verifying the Stellar recipient and preparing your XLM transfer now.";
   }
   if (cap === 'stellar_get_zk_vault') {
     return "I'm checking your live Stellar ZK Vault balances now.";
-  }
-  if (cap === 'solana_prepare_zk_transfer') {
-    return "I'm verifying the Solana recipient and preparing your transfer now.";
   }
   if (cap === 'near_intents_prepare_swap' || cap === 'near_intents_quote_swap') {
     return "I'm finding the best cross-chain NEAR Intents route right now.";
@@ -443,8 +437,6 @@ export function formatToolProgressLabel(
       return "I'm fetching recent Stellar Horizon and Soroban vault activity now.";
     case 'stellar_prepare_zk_transfer':
       return "I'm validating your zero-gas Stellar BN254 Groth16 transfer now.";
-    case 'solana_prepare_zk_transfer':
-      return "I'm validating your zero-gas Solana BN254 Groth16 transfer now.";
     case 'near_intents_list_tokens':
       return "I'm checking supported cross-chain tokens on NEAR Intents now.";
     case 'near_intents_quote_swap':

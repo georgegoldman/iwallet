@@ -9,19 +9,13 @@ import {
   resolveBoundStellarDeviceOwnerForUser,
   resolveBoundStellarOwnerForUser,
 } from '../../stellar/stellar-vault.service.js';
-import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../../coingecko/coingecko-analyst.service.js';
 import {
   lookupCrossChainBindingForUser,
   resolveCrossChainRecipient,
 } from '../../cross-chain/cross-chain-directory.js';
 import {
-  SolanaVaultService,
-  resolveBoundSolanaOwnerForUser,
-} from '../../solana/solana-vault.service.js';
-import {
   SUI_USDC_MAINNET_TYPE,
-  getSolanaCluster,
-  getSolanaUsdcMint,
   getStellarEnvironmentConfig,
   getStellarNetwork,
   getSuiNetwork,
@@ -41,14 +35,6 @@ function getStellarSvcForNearIntents(): StellarVaultService {
   return cachedNearIntentsStellarSvc;
 }
 
-let cachedNearIntentsSolanaSvc: SolanaVaultService | null = null;
-function getSolanaSvcForNearIntents(): SolanaVaultService {
-  if (!cachedNearIntentsSolanaSvc) {
-    cachedNearIntentsSolanaSvc = new SolanaVaultService(new CoinGeckoAnalystService());
-  }
-  return cachedNearIntentsSolanaSvc;
-}
-
 /**
  * NEAR Intents (1Click Cross-Chain Swap API) MCP Tools (`agent: 'wallet'`, `mcpServer: 'wallet-kiosk-launch'`).
  * Enables non-custodial cross-chain swaps across 39+ blockchains including Sui, Stellar, Solana,
@@ -63,35 +49,36 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
     risk: 'R',
     readOnly: true,
     description:
-      'Queries the live NEAR Intents 1Click token registry (230+ assets across 39+ blockchains including Sui, Stellar, Solana, Base, Ethereum, Arbitrum, Bitcoin, and NEAR) to inspect supported symbols, chains, decimals, and live USD prices.',
+      'Queries the live unified cross-chain token registry (250+ assets across 39 blockchains including Sui + Sui DEX tokens like LOFI/DEEP/WAL/BLUB, Stellar + Stellar SDEX tokens like AQUA/SHX, Solana, Base, Ethereum, Arbitrum, Optimism, Polygon, BNB, Bitcoin, Cardano, TON, TRON, XRP, DOGE, Aptos, Litecoin, Zcash, Starknet, Monad, Berachain & NEAR) to inspect supported symbols, chains, decimals, and live USD prices.',
     schema: {
       chain: z
         .string()
         .optional()
-        .describe('Optional chain filter (e.g. sui, stellar, sol, eth, base, arb, btc, near)'),
+        .describe('Optional chain filter (e.g. sui, stellar, sol, eth, base, arb, btc, ton, xrp, doge, near)'),
       query: z
         .string()
         .optional()
-        .describe('Optional symbol or chain search string (e.g. USDC, XLM, SOL)'),
+        .describe('Optional symbol or chain search string (e.g. USDC, XLM, LOFI, AQUA, SHX, TON, XRP, DOGE, SOL)'),
     },
     handler: async (args) => {
       try {
-        const tokens = await nearIntentsServiceSingleton.getTokens({
+        const tokens = await nearIntentsServiceSingleton.getUnifiedTokens({
           chain: args.chain,
           query: args.query,
         });
         const chains = Array.from(new Set(tokens.map((t) => t.blockchain))).sort();
         return asText({
           ok: true,
-          provider: 'NEAR Intents 1Click',
+          provider: 'NEAR Intents 1Click + Sui DEX + Stellar SDEX',
           totalMatches: tokens.length,
           chains,
-          tokens: tokens.slice(0, 35).map((t) => ({
+          tokens: tokens.slice(0, 40).map((t) => ({
             symbol: t.symbol,
             blockchain: t.blockchain,
             assetId: t.assetId,
             decimals: t.decimals,
             priceUsd: t.price,
+            viaDexFallback: Boolean(t.viaDexFallback),
           })),
         });
       } catch (err) {
@@ -255,18 +242,54 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
         const originSymUpper = String(args.originAsset || '').trim().toUpperCase();
         const destSymUpper = String(args.destinationAsset || '').trim().toUpperCase();
         const inferChainFromSym = (sym: string): string => {
-          if (sym === 'SUI' || sym === 'DEEP' || sym === 'WAL' || sym === 'CETUS') return 'sui';
-          if (sym === 'XLM') return 'stellar';
-          if (sym === 'SOL') return 'sol';
+          if (
+            sym === 'SUI' ||
+            sym === 'DEEP' ||
+            sym === 'WAL' ||
+            sym === 'CETUS' ||
+            sym === 'LOFI' ||
+            sym === 'BLUE' ||
+            sym === 'BLUB' ||
+            sym === 'HIPPO' ||
+            sym === 'FUD' ||
+            sym === 'NS' ||
+            sym === 'NAVX' ||
+            sym === 'SCA' ||
+            sym === 'BUCK' ||
+            sym === 'TURBOS' ||
+            sym === 'AFSUI' ||
+            sym === 'HASUI'
+          ) {
+            return 'sui';
+          }
+          if (sym === 'XLM' || sym === 'AQUA' || sym === 'SHX') return 'stellar';
+          if (sym === 'SOL' || sym === 'JUP' || sym === 'BONK' || sym === 'WIF' || sym === 'PENGU') return 'sol';
           if (sym === 'BNB') return 'bsc';
           if (sym === 'ADA') return 'cardano';
-          if (sym === 'BTC') return 'btc';
+          if (sym === 'BTC' || sym === 'WBTC') return 'btc';
           if (sym === 'ETH' || sym === 'WETH') return 'eth';
           if (sym === 'POL' || sym === 'MATIC') return 'pol';
+          if (sym === 'ARB') return 'arb';
+          if (sym === 'OP') return 'op';
           if (sym === 'AVAX') return 'avax';
           if (sym === 'NEAR' || sym === 'WNEAR') return 'near';
           if (sym === 'TON') return 'ton';
           if (sym === 'TRX') return 'tron';
+          if (sym === 'XRP') return 'xrp';
+          if (sym === 'DOGE') return 'doge';
+          if (sym === 'APT') return 'aptos';
+          if (sym === 'LTC') return 'ltc';
+          if (sym === 'BCH') return 'bch';
+          if (sym === 'ZEC') return 'zec';
+          if (sym === 'DASH') return 'dash';
+          if (sym === 'STRK') return 'starknet';
+          if (sym === 'XDAI') return 'gnosis';
+          if (sym === 'BERA') return 'bera';
+          if (sym === 'MON') return 'monad';
+          if (sym === 'MOVE') return 'movement';
+          if (sym === 'ALEO') return 'aleo';
+          if (sym === 'HYPE') return 'hypercore';
+          if (sym === 'XPL') return 'plasma';
           return '';
         };
         const normOriginChain = normalizeNearIntentsChain(
@@ -766,184 +789,6 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
               }
               return asError('near_intents_prepare_swap failed', plan.reason);
             }
-          }
-        }
-
-        // Intelligent (Stellar | Sui) -> Solana recipient delivery guard:
-        // Handles BOTH EXACT_OUTPUT (e.g. "send 0.1 SOL from my XLM to @test") AND EXACT_INPUT
-        // equivalent sends (e.g. "send SOL equivalent to 2 XLM to @test", "send SOL equivalent
-        // to 1 SUI to @test") — automatically funding from whichever origin vault holds liquidity
-        // even if the sender's Solana (or Sui) vault holds 0 balance!
-        const isToSolanaDelivery =
-          getSolanaCluster() === 'mainnet-beta' &&
-          normDestChain === 'sol' &&
-          (normOriginChain === 'stellar' || normOriginChain === 'sui') &&
-          (destSymUpper === 'SOL' || destSymUpper === 'USDC') &&
-          Boolean(args.recipient);
-
-        if (isToSolanaDelivery) {
-          const targetSolSym: 'SOL' | 'USDC' = destSymUpper === 'USDC' ? 'USDC' : 'SOL';
-          const solDest = await resolveCrossChainRecipient({
-            rawRecipient: String(args.recipient).trim(),
-            chain: 'solana',
-            network: 'mainnet-beta',
-            user,
-          }).catch(() => null);
-          if (solDest && (solDest.status === 'resolved' || solDest.status === 'raw_address')) {
-            const suiVaultId = ctx?.vaultId || user.agentId || '';
-            const keys = [user.gmail, user.address, user.agentId, user.sub, suiVaultId];
-            let deviceG = resolveBoundStellarDeviceOwnerForUser(keys);
-            let stellarOwner = resolveBoundStellarOwnerForUser(keys) || deviceG;
-            if (!deviceG || !stellarOwner) {
-              const d1 = await lookupCrossChainBindingForUser({
-                chain: 'stellar',
-                network: 'mainnet',
-                keys,
-              }).catch(() => null);
-              if (d1?.owner_address) {
-                if (!stellarOwner) stellarOwner = d1.owner_address;
-                if (!deviceG && isValidStellarAccountId(d1.owner_address)) {
-                  deviceG = d1.owner_address;
-                }
-              }
-            }
-            if (!deviceG && stellarOwner && isValidStellarContractId(stellarOwner)) {
-              const { StellarPasskeyService } = await import('../../stellar/stellar-passkey.service.js');
-              const pkStatus = await new StellarPasskeyService()
-                .getPasskeyAccountStatus(stellarOwner, 'mainnet')
-                .catch(() => null);
-              if (pkStatus?.recoveryAccountId && isValidStellarAccountId(pkStatus.recoveryAccountId)) {
-                deviceG = pkStatus.recoveryAccountId;
-              }
-            }
-
-            let solOwner = resolveBoundSolanaOwnerForUser(keys);
-            if (!solOwner) {
-              const solD1 = await lookupCrossChainBindingForUser({
-                chain: 'solana',
-                network: 'mainnet-beta',
-                keys,
-              }).catch(() => null);
-              if (solD1?.owner_address) solOwner = solD1.owner_address;
-            }
-
-            const [suiPortfolio, stellarSnap, solSnap] = await Promise.all([
-              getSuiNetwork() === 'mainnet' ? getIWalletVaultPortfolio().catch(() => null) : Promise.resolve(null),
-              getStellarNetwork() === 'mainnet' && stellarOwner
-                ? getStellarSvcForNearIntents().getVaultByOwner(stellarOwner, 'mainnet').catch(() => null)
-                : Promise.resolve(null),
-              solOwner
-                ? getSolanaSvcForNearIntents().getVaultByOwner(solOwner, 'mainnet-beta').catch(() => null)
-                : Promise.resolve(null),
-            ]);
-
-            let targetSolAmountUi = Number(args.amount);
-            const isExactInputToSol = args.swapType !== 'EXACT_OUTPUT';
-            if (isExactInputToSol) {
-              const originInputUi = Number(args.amount);
-              const previewRefund = normOriginChain === 'stellar' ? deviceG || '' : suiVaultId;
-              const preview = previewRefund
-                ? await nearIntentsServiceSingleton
-                    .requestQuote({
-                      originAsset: originSymUpper,
-                      originChain: normOriginChain,
-                      destinationAsset: targetSolSym,
-                      destinationChain: 'sol',
-                      amount: originInputUi,
-                      swapType: 'EXACT_INPUT',
-                      slippageBps: args.slippageBps,
-                      dry: true,
-                      recipient: solDest.targetAddress,
-                      refundTo: previewRefund,
-                      principalKey: principal,
-                      user,
-                      suiVaultId,
-                      stellarOwnerAddress: stellarOwner || null,
-                    })
-                    .catch(() => null)
-                : null;
-              let equivSolUi = Number(
-                preview?.amountOutFormatted || preview?.minAmountOutFormatted || 0
-              );
-              if (!Number.isFinite(equivSolUi) || equivSolUi <= 0) {
-                const allToks = await nearIntentsServiceSingleton.getTokens().catch(() => []);
-                const originTok = allToks.find(
-                  (t) =>
-                    t.blockchain === normOriginChain &&
-                    t.symbol.toUpperCase() === originSymUpper &&
-                    typeof t.price === 'number' &&
-                    t.price > 0
-                );
-                const destTok = allToks.find(
-                  (t) =>
-                    t.blockchain === 'sol' &&
-                    t.symbol.toUpperCase() === targetSolSym &&
-                    typeof t.price === 'number' &&
-                    t.price > 0
-                );
-                if (originTok?.price && destTok?.price) {
-                  equivSolUi = Number(((originInputUi * originTok.price) / destTok.price).toFixed(6));
-                }
-              }
-              if (Number.isFinite(equivSolUi) && equivSolUi > 0) {
-                targetSolAmountUi = equivSolUi;
-              }
-            }
-
-            const xlmRow = stellarSnap?.tokens?.find((t) => t.symbol.toUpperCase() === 'XLM');
-            const stUsdcRow = stellarSnap?.tokens?.find((t) => t.symbol.toUpperCase() === 'USDC');
-            const solUsdcMint = getSolanaUsdcMint('mainnet-beta');
-            const solRow = solSnap?.tokens?.find((t) =>
-              targetSolSym === 'SOL' ? t.isNative : !t.isNative && (t.mint === solUsdcMint || t.symbol.toUpperCase() === 'USDC')
-            );
-            const existingSolBal = !isExactInputToSol ? Number(solRow?.amount ?? 0) : 0;
-
-            const plan = await nearIntentsServiceSingleton.planSolanaAutoBridgeFromSui({
-              user,
-              principalKey: principal,
-              suiVaultId: normOriginChain === 'sui' ? suiVaultId : '',
-              suiUsdcBalance: normOriginChain === 'sui' ? Number(suiPortfolio?.usdc?.balanceHuman ?? 0) : 0,
-              suiNativeBalance: normOriginChain === 'sui' ? Number(suiPortfolio?.sui?.totalAvailableSui ?? 0) : 0,
-              stellarFallback:
-                deviceG &&
-                isValidStellarAccountId(deviceG) &&
-                stellarOwner &&
-                (isValidStellarAccountId(stellarOwner) || isValidStellarContractId(stellarOwner))
-                  ? {
-                      stellarVaultOwnerAddress: stellarOwner,
-                      stellarDeviceG: deviceG,
-                      stellarVaultContractId: stellarSnap?.vaultContractId || null,
-                      stellarVaultExists: Boolean(stellarSnap?.exists && stellarSnap?.vault),
-                      stellarVaultXlmBalance: Number(xlmRow?.vaultAmount ?? xlmRow?.amount ?? 0),
-                      stellarVaultUsdcBalance: Number(stUsdcRow?.vaultAmount ?? stUsdcRow?.amount ?? 0),
-                    }
-                  : null,
-              solanaVaultOwnerAddress: solOwner || null,
-              solanaVaultPda: solSnap?.vaultPda || null,
-              solanaTreasuryPda: solSnap?.treasuryPda || null,
-              existingSolanaVaultBalance: existingSolBal,
-              solanaMintAddress: targetSolSym === 'USDC' ? solUsdcMint : null,
-              solanaTokenProgramId: solRow?.tokenProgramId || null,
-              solanaDecimals: targetSolSym === 'SOL' ? 9 : 6,
-              solanaExplorerVaultUrl: solSnap?.vault?.explorerVaultUrl || null,
-              symbol: targetSolSym,
-              transferAmountUi: targetSolAmountUi,
-              finalRecipientAddress: solDest.targetAddress,
-              finalRecipientHandle: solDest.status === 'resolved' ? solDest.handle : null,
-              finalRecipientDomain: solDest.status === 'resolved' ? solDest.domain : null,
-              finalRecipientDisplay: solDest.displayLabel,
-              slippageBps: args.slippageBps,
-            });
-
-            if (plan.kind === 'near_intents_auto_bridge') {
-              return asText({
-                status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
-                executed: false,
-                pendingNearIntentsSwap: plan.pendingNearIntentsSwap,
-                guidedReply: plan.guidedReply,
-              });
-            }
-            return asError('near_intents_prepare_swap failed', plan.reason);
           }
         }
 

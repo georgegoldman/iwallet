@@ -4,8 +4,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudioTheme } from '../providers';
 import { getBackendBaseUrl } from '../lib/googleAuth';
-import SolanaLogo from './SolanaLogo';
 import SuiLogo from './SuiLogo';
+import StellarLogo from './StellarLogo';
 import PredictionOddsChart from './PredictionOddsChart';
 import LiveWireWatcherView, { type LiveWireWatcherFocus } from './LiveWireWatcherView';
 import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
@@ -13,7 +13,7 @@ import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 export interface MarketMarqueeItemClient {
   id: string;
   kind: 'headline' | 'prediction' | 'perp';
-  chain: 'sui' | 'solana' | 'polymarket' | 'global';
+  chain: 'sui' | 'stellar' | 'polymarket' | 'global';
   badge: string;
   title: string;
   metric: string;
@@ -41,7 +41,7 @@ export interface MarketNewsMarqueeProps {
   marketAlertsEnabled?: boolean;
   onToggleMarketAlerts?: (next: boolean) => void;
   onChangeWatcherFocus?: (next: LiveWireWatcherFocus | null) => void;
-  onOpenTreasury?: (chain?: 'sui' | 'solana' | 'stellar') => void;
+  onOpenTreasury?: (chain?: 'sui' | 'stellar') => void;
   onOpenFullWatchersSettings?: () => void;
 }
 
@@ -61,7 +61,7 @@ function formatRelativeTime(iso: string): string {
 
 function ChainGlyph({ chain }: { chain: MarketMarqueeItemClient['chain'] }) {
   if (chain === 'sui') return <SuiLogo size={12} variant="brand" />;
-  if (chain === 'solana') return <SolanaLogo width={11} variant="gradient" />;
+  if (chain === 'stellar') return <StellarLogo size={12} variant="brand" />;
   if (chain === 'polymarket') {
     return (
       <span
@@ -211,8 +211,8 @@ export default function MarketNewsMarquee({
       selectedItem.kind === 'prediction'
         ? 'Show top quantitatively graded on-chain prediction markets with risk, chances, and Kelly sizing'
         : selectedItem.kind === 'perp'
-          ? 'Show live Sui and Solana perpetual markets, funding rates, and RiskGuard leverage tiers'
-          : `How does this headline impact Sui, Solana, and prediction markets right now? "${selectedItem.title}"`;
+          ? 'Show live Sui and Stellar perpetual markets, funding rates, and RiskGuard leverage tiers'
+          : `How does this headline impact Sui, Stellar, and prediction markets right now? "${selectedItem.title}"`;
 
     return createPortal(
       <div
@@ -291,8 +291,8 @@ export default function MarketNewsMarquee({
                     fontWeight: 750,
                     padding: '2.5px 7px',
                     borderRadius: 6,
-                    background: 'rgba(251, 52, 1, 0.13)',
-                    color: isDark ? '#ff8d69' : '#d42b00',
+                    background: 'var(--hig-tint-soft)',
+                    color: isDark ? 'var(--hig-tint)' : 'var(--hig-tint)',
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                   }}
                 >
@@ -627,7 +627,7 @@ export default function MarketNewsMarquee({
                   type="button"
                   onClick={() =>
                     onSelectPrompt(
-                      'Show live Sui and Solana perpetual markets, funding rates, and RiskGuard leverage tiers'
+                      'Show live Sui and Stellar perpetual markets, funding rates, and RiskGuard leverage tiers'
                     )
                   }
                   style={{
@@ -1114,7 +1114,7 @@ export default function MarketNewsMarquee({
             type="button"
             onClick={() =>
               onSelectPrompt(
-                'Show live Sui and Solana perpetual markets, funding rates, and RiskGuard leverage tiers'
+                'Show live Sui and Stellar perpetual markets, funding rates, and RiskGuard leverage tiers'
               )
             }
             style={{

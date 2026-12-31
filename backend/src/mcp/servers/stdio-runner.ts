@@ -10,7 +10,6 @@ import { createSpotPerpsMcpServer } from './spot-perps.mcp-server.js';
 import { createYieldLpMcpServer } from './yield-lp.mcp-server.js';
 import { createPredictionMcpServer } from './prediction.mcp-server.js';
 import { createWalletKioskLaunchMcpServer } from './wallet-kiosk-launch.mcp-server.js';
-import { createFederatedSolanaCoinGeckoMcpServer } from './solana-coingecko.mcp-server.js';
 import { createFederatedStellarSorobanMcpServer } from './stellar-soroban.mcp-server.js';
 
 export function parseBoundUserFromEnv(): AuthUser | undefined {
@@ -40,8 +39,6 @@ export function createDomainServerByKey(
       return createPredictionMcpServer(boundUser);
     case 'wallet-kiosk-launch':
       return createWalletKioskLaunchMcpServer(boundUser);
-    case 'solana-coingecko':
-      return createFederatedSolanaCoinGeckoMcpServer(boundUser);
     case 'stellar-soroban':
       return createFederatedStellarSorobanMcpServer(boundUser);
   }
@@ -65,7 +62,6 @@ if (isDirectEntrypoint) {
     'yield-lp',
     'prediction',
     'wallet-kiosk-launch',
-    'solana-coingecko',
     'stellar-soroban',
   ];
   if (!valid.includes(arg)) {

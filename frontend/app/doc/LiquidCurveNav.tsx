@@ -509,7 +509,7 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
           }
           .iw-mobile-link:hover,
           .iw-mobile-link:active {
-            color: var(--iw-brand-400, #ff5c2b);
+            color: var(--hig-tint, #18181b);
           }
           .iw-mobile-footer {
             display: flex;
@@ -526,10 +526,10 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
             transition: color 180ms ease;
           }
           .iw-mobile-footer-link:hover {
-            color: var(--iw-brand-300, #ff8d69);
+            color: var(--hig-tint, #18181b);
           }
           .iw-mobile-footer-link:first-child {
-            color: var(--iw-brand-500, #fb3401);
+            color: var(--hig-tint, #18181b);
           }
           html[data-theme="light"] .iw-mobile-bars span,
           html[data-theme="light"] .iw-mobile-close-x::before,
@@ -546,7 +546,7 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
           }
           html[data-theme="light"] .iw-mobile-link:hover,
           html[data-theme="light"] .iw-mobile-link:active {
-            color: #d42b00;
+            color: var(--hig-tint);
           }
           html[data-theme="light"] .iw-mobile-footer-link {
             color: #4b5563;
@@ -555,7 +555,7 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
             color: #111827;
           }
           html[data-theme="light"] .iw-mobile-footer-link:first-child {
-            color: #d42b00;
+            color: var(--hig-tint);
           }
         `}</style>
 
@@ -892,8 +892,8 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
                         style={{
                           color: isHovered
                             ? isLight
-                              ? '#d42b00'
-                              : '#ff5c2b'
+                              ? 'var(--hig-tint)'
+                              : 'var(--hig-tint)'
                             : isLight
                               ? '#111827'
                               : '#ffffff',
@@ -932,8 +932,8 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
                         style={{
                           color: isActive
                             ? isLight
-                              ? '#d42b00'
-                              : '#fb3401'
+                              ? 'var(--hig-tint)'
+                              : 'var(--hig-tint)'
                             : isLight
                               ? '#6b7280'
                               : 'rgba(255, 255, 255, 0.48)',
@@ -954,8 +954,8 @@ export default function LiquidCurveNav({ context = 'doc' }: { context?: 'home' |
                       style={{
                         color: isActive
                           ? isLight
-                            ? '#d42b00'
-                            : '#fb3401'
+                            ? 'var(--hig-tint)'
+                            : 'var(--hig-tint)'
                           : isLight
                             ? '#6b7280'
                             : 'rgba(255, 255, 255, 0.48)',

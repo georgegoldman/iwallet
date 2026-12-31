@@ -213,7 +213,7 @@ export function buildProfessionalReceiptHtml(data: ProfessionalReceiptData): str
     width: 34px;
     height: 34px;
     border-radius: 10px;
-    background: #fb3401;
+    background: #18181b;
     color: #ffffff;
     font-weight: 800;
     font-size: 16px;
@@ -400,7 +400,7 @@ export function buildProfessionalReceiptHtml(data: ProfessionalReceiptData): str
     word-break: break-all;
   }
   .verify-val a {
-    color: #d42b00;
+    color: #18181b;
     text-decoration: none;
   }
   .footer {

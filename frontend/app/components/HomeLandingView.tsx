@@ -237,9 +237,10 @@ export default function HomeLandingView() {
           --iws-text: var(--hig-label, #f5f5f7);
           --iws-muted: var(--hig-label-secondary, #a1a1a6);
           --iws-subtle: var(--hig-label-tertiary, #8e8e93);
-          --iws-accent: var(--hig-tint, #fb3401);
-          --iws-accent-soft: var(--hig-tint-soft, rgba(251, 52, 1, 0.16));
-          --iws-accent-border: var(--hig-tint-border, rgba(251, 52, 1, 0.44));
+          --iws-accent: var(--hig-tint, #18181b);
+          --iws-accent-fg: var(--hig-tint-fg, #ffffff);
+          --iws-accent-soft: var(--hig-tint-soft, rgba(24, 24, 27, 0.08));
+          --iws-accent-border: var(--hig-tint-border, rgba(24, 24, 27, 0.24));
           --iws-ngn: var(--hig-green, #30d158);
           --iws-ngn-soft: var(--hig-green-soft, rgba(48, 209, 88, 0.15));
           --iws-h1-grad: linear-gradient(180deg, #ffffff 30%, #d1d1d6 100%);
@@ -890,12 +891,13 @@ export default function HomeLandingView() {
           padding: 0 26px;
           border-radius: var(--hig-radius-pill, 9999px);
           background: var(--iws-accent);
-          color: #ffffff;
+          border: 1px solid transparent;
+          color: var(--iws-accent-fg);
           text-decoration: none;
           font-size: 15px;
           font-weight: 600;
           letter-spacing: -0.012em;
-          box-shadow: 0 4px 16px rgba(251, 52, 1, 0.24);
+          box-shadow: var(--hig-tint-shadow, 0 4px 16px rgba(15, 23, 42, 0.16));
           transition: transform 0.14s var(--hig-ease), filter 0.16s ease;
         }
         .iws-btn-primary:hover {

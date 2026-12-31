@@ -190,8 +190,8 @@ function resolveCardRailLabel(row: HistoryRowEntry): {
   if (row.protocol === 'pay_link') {
     return {
       badgeText: '@',
-      badgeColor: '#d42b00',
-      badgeBg: 'rgba(212, 43, 0, 0.12)',
+      badgeColor: 'var(--hig-tint)',
+      badgeBg: 'var(--hig-tint-soft)',
       detail: row.reference || 'iWallet Pay Link',
     };
   }

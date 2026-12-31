@@ -349,7 +349,7 @@ export default function RustHorizonCanvas({
         }
       }
 
-      const primaryRgb = isLight ? '212, 43, 0' : '251, 52, 1';
+      const primaryRgb = isLight ? '24, 24, 27' : '226, 232, 240';
       const emeraldRgb = isLight ? '36, 138, 61' : '48, 209, 88';
       const neutralRgb = isLight ? '110, 110, 115' : '161, 161, 166';
 

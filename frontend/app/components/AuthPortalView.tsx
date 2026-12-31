@@ -124,7 +124,11 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
   };
 
   if (checkingAuth) {
-    return <ThemeBootScreen variant="auth" />;
+    const justSignedOut =
+      typeof window !== 'undefined' && window.sessionStorage.getItem('iwallet:signed_out') === '1';
+    if (!justSignedOut) {
+      return <ThemeBootScreen variant="signout" label="Loading…" />;
+    }
   }
 
   const isSignup = mode === 'signup';
@@ -143,8 +147,8 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         color: 'var(--hig-label)',
         backgroundColor: 'var(--hig-bg-grouped)',
         backgroundImage: theme.isDark
-          ? 'radial-gradient(ellipse 75% 52% at 50% -6%, rgba(251, 52, 1, 0.10), transparent 62%), radial-gradient(ellipse 60% 48% at 92% 96%, rgba(99, 102, 241, 0.09), transparent 58%)'
-          : 'radial-gradient(ellipse 75% 48% at 50% -10%, rgba(251, 52, 1, 0.05), transparent 60%)',
+          ? 'radial-gradient(ellipse 75% 52% at 50% -6%, rgba(148, 163, 184, 0.08), transparent 62%), radial-gradient(ellipse 60% 48% at 92% 96%, rgba(99, 102, 241, 0.07), transparent 58%)'
+          : 'radial-gradient(ellipse 75% 48% at 50% -10%, rgba(15, 23, 42, 0.04), transparent 60%)',
         fontFamily: 'var(--iw-font-sans)',
         WebkitFontSmoothing: 'antialiased',
         transition: 'background-color 0.2s ease, color 0.2s ease',
@@ -182,8 +186,8 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         .iw-auth-btn-accent {
           background: var(--hig-tint);
           border: 1px solid transparent;
-          color: #ffffff;
-          box-shadow: 0 4px 16px rgba(251, 52, 1, 0.24);
+          color: var(--hig-tint-fg, #ffffff);
+          box-shadow: var(--hig-tint-shadow, 0 4px 16px rgba(15, 23, 42, 0.16));
           transition: transform 0.14s var(--hig-ease), filter 0.16s ease;
         }
         .iw-auth-btn-accent:hover:not(:disabled) {
@@ -335,7 +339,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
               }}
             >
               {isSignup
-                ? 'Continue with Google or any personal email to set up your non-custodial Passkey vault.'
+                ? 'Continue with Google or any personal email. We’ll confirm your email with a 6-digit code and send a welcome email.'
                 : 'Sign in with Google or any personal email to access your balances and studio.'}
             </p>
           </div>
@@ -469,7 +473,9 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
               >
                 {submittingProvider === 'email'
                   ? 'Sending 6-digit code…'
-                  : 'Continue with Email'}
+                  : isSignup
+                    ? 'Send 6-digit Confirmation Code'
+                    : 'Continue with Email'}
               </button>
               <p
                 style={{
@@ -509,7 +515,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: '#fb3401',
+                    color: 'var(--hig-tint)',
                     fontSize: 12,
                     fontWeight: 550,
                     cursor: 'pointer',
@@ -553,7 +559,11 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                   opacity: otpCode.length === 6 ? 1 : 0.6,
                 }}
               >
-                {submittingProvider === 'email' ? 'Verifying…' : 'Verify & Continue'}
+                {submittingProvider === 'email'
+                  ? 'Verifying…'
+                  : isSignup
+                    ? 'Verify & Create Account'
+                    : 'Verify & Continue'}
               </button>
               <div
                 style={{
@@ -573,7 +583,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                     background: 'none',
                     border: 'none',
                     padding: 0,
-                    color: resendCooldownSec > 0 ? theme.textMuted : '#fb3401',
+                    color: resendCooldownSec > 0 ? theme.textMuted : 'var(--hig-tint)',
                     fontSize: 12,
                     fontWeight: 550,
                     cursor: resendCooldownSec > 0 || busy ? 'default' : 'pointer',
@@ -622,7 +632,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
               href={isSignup ? '/login' : '/signup'}
               className="iw-brand-link"
               style={{
-                color: '#fb3401',
+                color: 'var(--hig-tint)',
                 fontWeight: 550,
                 textDecoration: 'none',
               }}

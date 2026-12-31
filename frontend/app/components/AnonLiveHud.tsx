@@ -106,7 +106,7 @@ export default function AnonLiveHud({
       const inkPrimary = st.isDark ? '#f4f4f5' : '#111827';
       const inkMuted = st.isDark ? 'rgba(244, 244, 245, 0.24)' : 'rgba(17, 24, 39, 0.2)';
       const inkHairline = st.isDark ? 'rgba(244, 244, 245, 0.14)' : 'rgba(17, 24, 39, 0.12)';
-      const accent = st.isDark ? '#ff5c2b' : '#d42b00';
+      const accent = st.isDark ? '#f3f5f9' : '#18181b';
 
       // Precision horizontal datum hairline
       ctx.fillStyle = inkHairline;
@@ -214,7 +214,7 @@ export default function AnonLiveHud({
     ? theme.textSecondary
     : isLiveMuted && aiState !== 'speaking' && aiState !== 'thinking'
       ? theme.textMuted
-      : '#fb3401';
+      : 'var(--hig-tint)';
 
   const hudBg = theme.isDark ? '#121216' : '#f7f8fa';
   const hudBorder = theme.isDark
@@ -357,7 +357,7 @@ export default function AnonLiveHud({
             : 'transparent',
           color: isLiveMuted
             ? theme.isDark
-              ? '#ff8d69'
+              ? 'var(--hig-tint)'
               : '#c2410c'
             : theme.textPrimary,
           display: 'inline-flex',

@@ -899,8 +899,18 @@ function synthesizeFromFundingRates(parsed: Record<string, any>): EChartsVisuali
       .replace(/\bperps\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
-    const sym = String(r.symbol || '').trim();
-    return `${rawVenue}${sym ? ` ${sym}` : ''}`.trim().slice(0, 28);
+    const shortVenue =
+      /stellar/i.test(rawVenue) || String(r.chain || '').toLowerCase() === 'stellar'
+        ? 'Stellar'
+        : /aftermath/i.test(rawVenue)
+          ? 'Aftermath'
+          : /bluefin/i.test(rawVenue)
+            ? 'Bluefin'
+            : rawVenue.split(/\s+/)[0] || 'Venue';
+    const sym = String(r.symbol || '')
+      .trim()
+      .replace(/-PERP$/i, '');
+    return sym ? `${sym} · ${shortVenue}` : shortVenue;
   };
 
   const resolveAnnualizedPct = (r: Record<string, any>): number => {
@@ -940,8 +950,8 @@ function synthesizeFromFundingRates(parsed: Record<string, any>): EChartsVisuali
   const sourceLabel =
     chains.size > 1
       ? 'Multi-Chain Perps Router'
-      : chains.has('solana')
-        ? 'Solana Perps Router'
+      : chains.has('stellar')
+        ? 'Stellar Perps Router'
         : 'Sui Perps Router';
 
   const annualizedItems = top.map((r) => ({
@@ -2029,18 +2039,39 @@ export function autoSynthesizeVisualizationsFromSteps(
   const out: EChartsVisualizationSpec[] = [];
   const seenTools = new Set<string>();
 
-  // Pre-collect multi-token `analyze_sui_market` calls so a turn comparing 2+ Sui tokens
-  // synthesizes a unified multi-asset comparative diagram instead of only charting the first token.
+  // Pre-collect multi-token `analyze_sui_market` calls and multi-chain `get_funding_rates` calls
+  // so comparative or multi-chain turns synthesize ONE unified diagram instead of only the first call.
   const suiTaParsedList: Array<Record<string, any>> = [];
+  const mergedPerpRates: Array<Record<string, any>> = [];
+  const seenPerpRateKeys = new Set<string>();
   for (const step of steps) {
-    if (step?.tool !== 'analyze_sui_market' || !step.result) continue;
-    try {
-      const p = JSON.parse(step.result);
-      if (p && typeof p === 'object' && p.ok !== false && !p.error) {
-        suiTaParsedList.push(p);
+    if (!step?.result) continue;
+    if (step.tool === 'analyze_sui_market') {
+      try {
+        const p = JSON.parse(step.result);
+        if (p && typeof p === 'object' && p.ok !== false && !p.error) {
+          suiTaParsedList.push(p);
+        }
+      } catch {
+        // ignore non-JSON
       }
-    } catch {
-      // ignore non-JSON
+    } else if (step.tool === 'get_funding_rates') {
+      try {
+        const p = JSON.parse(step.result);
+        const rates = Array.isArray(p?.rates)
+          ? p.rates
+          : Array.isArray(p?.data?.rates)
+            ? p.data.rates
+            : [];
+        for (const r of rates) {
+          const rk = `${r?.protocol}:${r?.chain}:${r?.symbol}`;
+          if (seenPerpRateKeys.has(rk)) continue;
+          seenPerpRateKeys.add(rk);
+          mergedPerpRates.push(r);
+        }
+      } catch {
+        // ignore non-JSON
+      }
     }
   }
 
@@ -2103,33 +2134,24 @@ export function autoSynthesizeVisualizationsFromSteps(
           synthesized = synthesizeFromPredictionMarkets(parsed);
           break;
         case 'get_funding_rates':
-          synthesized = synthesizeFromFundingRates(parsed);
+          synthesized = synthesizeFromFundingRates(
+            mergedPerpRates.length > 0 ? { ...parsed, rates: mergedPerpRates } : parsed
+          );
           break;
-        case 'solana_coingecko_due_diligence':
         case 'sui_token_due_diligence':
           synthesized = synthesizeFromSolanaDueDiligence(parsed);
           break;
-        case 'solana_coingecko_price_guard':
         case 'sui_price_guard':
           synthesized = synthesizeFromSolanaPriceGuard(parsed);
           break;
-        case 'solana_coingecko_why_moved':
         case 'sui_why_moved':
           synthesized = synthesizeFromSolanaWhyMoved(parsed);
           break;
-        case 'solana_coingecko_pool_scout':
         case 'sui_pool_scout':
           synthesized = synthesizeFromSolanaPoolScout(parsed);
           break;
-        case 'solana_treasury_audit':
         case 'sui_treasury_audit':
           synthesized = synthesizeFromSolanaTreasuryAudit(parsed);
-          break;
-        case 'solana_get_zk_vault':
-          synthesized = synthesizeFromSolanaZkVault(parsed);
-          break;
-        case 'solana_execute_atomic_ptb':
-          synthesized = synthesizeFromSolanaAtomicPtb(parsed);
           break;
         case 'coingecko_mcp_execute':
           synthesized = synthesizeFromCoinGeckoMcp(parsed, step.args);

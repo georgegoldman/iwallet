@@ -25,10 +25,10 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Fetches live real-time perpetual futures mark prices, 24h changes, open interest, 8h & annualized funding rates, trader grades, and RiskGuard leverage/liquidation limits across Sui (Bluefin & Aftermath Perps) and Solana (Drift & Jupiter Perps).',
+      'Fetches live real-time perpetual futures mark prices, 24h changes, open interest, 8h & annualized funding rates, trader grades, and RiskGuard leverage/liquidation limits across Sui (Bluefin & Aftermath Perps) and Stellar (Stellar USDC & XLM Perps). IMPORTANT: When the user asks for BOTH Sui and Stellar (or general multi-chain) perps, make ONE single call with chain="all" and OMIT symbol so all live Sui & Stellar markets appear together on one unified Perps Desk.',
     schema: {
-      symbol: z.string().optional().describe('Optional perp market filter (e.g., "SUI", "BTC", "ETH", "SOL", "JUP", "WIF")'),
-      chain: z.enum(['all', 'sui', 'solana', 'hyperliquid']).default('all').describe('Optional chain filter'),
+      symbol: z.string().optional().describe('Optional perp market filter (e.g., "SUI", "XLM", "BTC", "ETH")'),
+      chain: z.enum(['all', 'sui', 'stellar', 'hyperliquid']).default('all').describe('Optional chain filter (all, sui, or stellar)'),
     },
     handler: async ({ symbol, chain }) => {
       const startedAtMs = Date.now();
@@ -40,8 +40,8 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
             ...res,
             perpsBoard: {
               kind: 'perps_trade_board',
-              title: symbol ? `${symbol.toUpperCase()} Multi-Chain Perps Desk` : 'Live Multi-Chain Perps & Funding',
-              subtitle: 'Real-time mark price, 8h/APR funding carry, trader grade & deterministic RiskGuard liquidation shield',
+              title: symbol ? `${symbol.toUpperCase()} Sui & Stellar Perps` : 'Live Sui & Stellar Perps',
+              subtitle: 'Sui (Bluefin · Aftermath) & Stellar (XLM · USDC) · RiskGuard 5x protected',
               chain: chain || 'all',
               markets: res.liveMarkets || [],
               rates: res.rates,
@@ -97,13 +97,13 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Opens a LONG or SHORT perpetual futures position on Bluefin or Aftermath Perps after enforcing deterministic leverage caps (default max 5x, hard ceiling 10x) and liquidation margin-health checks.',
+      'Opens a LONG or SHORT perpetual futures position on Sui (Bluefin / Aftermath Perps) or Stellar (Stellar USDC / XLM Perps) after enforcing deterministic leverage caps (default max 5x, hard ceiling 10x) and liquidation margin-health checks.',
     schema: {
-      market: z.string().min(2).describe('Perp market symbol (e.g., "SUI-PERP", "BTC-PERP", "ETH-PERP", "SOL-PERP")'),
+      market: z.string().min(2).describe('Perp market symbol (e.g., "SUI-PERP", "XLM-PERP", "BTC-PERP", "ETH-PERP")'),
       side: z.enum(['LONG', 'SHORT']),
       collateralUsd: z.number().positive().describe('Collateral amount in USD / USDC'),
       leverage: z.number().positive().max(10).describe('Leverage multiplier (capped by RiskGuard)'),
-      protocol: z.enum(['bluefin_perps', 'aftermath_perps', 'drift_perps', 'jupiter_perps']).default('bluefin_perps'),
+      protocol: z.enum(['bluefin_perps', 'aftermath_perps', 'stellar_perps', 'hyperliquid_perps']).default('bluefin_perps'),
       entryPriceUsd: z.number().positive().optional(),
       idempotencyKey: z.string().optional(),
     },
@@ -148,7 +148,7 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
       'Closes (or partially reduces) an open Bluefin or Aftermath Perps position and settles PnL collateral back into the user IIdentityV2 Bag.',
     schema: {
       market: z.string().min(2),
-      protocol: z.enum(['bluefin_perps', 'aftermath_perps']).default('bluefin_perps'),
+      protocol: z.enum(['bluefin_perps', 'aftermath_perps', 'stellar_perps']).default('bluefin_perps'),
       reducePct: z.number().min(1).max(100).default(100),
     },
     handler: async (args, user) => {
@@ -182,7 +182,7 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
       market: z.string().min(2),
       action: z.enum(['add', 'remove']),
       amountUsd: z.number().positive(),
-      protocol: z.enum(['bluefin_perps', 'aftermath_perps']).default('bluefin_perps'),
+      protocol: z.enum(['bluefin_perps', 'aftermath_perps', 'stellar_perps']).default('bluefin_perps'),
     },
     handler: async (args, user) => {
       const startedAtMs = Date.now();

@@ -1480,10 +1480,31 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
     return { symbol: 'USDC', name: USDC_DISPLAY_NAME, coinType: ACTIVE_USDC_TYPE, decimals: 6 };
   }
 
-  if (upper === 'USDT' || canon === canonicalCoinTypeKey(USDT_MAINNET_TYPE)) {
+  if (
+    upper === 'USDT' ||
+    upper === 'SUIUSDT' ||
+    canon === canonicalCoinTypeKey(USDT_MAINNET_TYPE) ||
+    canon ===
+      canonicalCoinTypeKey(
+        '0xc060006111016b8a020ad5b33834984a437aaa7d3c74c18e09a95d48aceab08c::coin::COIN'
+      )
+  ) {
     if (SUI_NETWORK === 'mainnet') {
-      return { symbol: 'USDT', name: 'Tether USD', coinType: USDT_MAINNET_TYPE, decimals: 6 };
+      const resolvedUsdtType =
+        canon ===
+        canonicalCoinTypeKey(
+          '0xc060006111016b8a020ad5b33834984a437aaa7d3c74c18e09a95d48aceab08c::coin::COIN'
+        )
+          ? '0xc060006111016b8a020ad5b33834984a437aaa7d3c74c18e09a95d48aceab08c::coin::COIN'
+          : USDT_MAINNET_TYPE;
+      return { symbol: 'USDT', name: 'Tether USD', coinType: resolvedUsdtType, decimals: 6 };
     }
+    return {
+      symbol: 'DBUSDT',
+      name: 'DeepBook USDT (Testnet)',
+      coinType: DBUSDT_TESTNET_TYPE,
+      decimals: 6,
+    };
   }
 
   if (upper === 'DBUSDC' || canon === canonicalCoinTypeKey(DBUSDC_TESTNET_TYPE)) {
@@ -3128,7 +3149,7 @@ export async function getLiveVaultBalancesFast(
   for (const entry of bagEntries) registerType(entry.coinType);
   for (const inc of incomingBalances) registerType(inc.coinType);
 
-  // If stagedBagSize > 0 but listDynamicFields returned empty, probe SUI + USDC in the single batched sim
+  // If stagedBagSize > 0 but listDynamicFields returned empty, probe SUI + USDC + USDT in the single batched sim
   const entriesToSim =
     bagEntries.length > 0
       ? bagEntries
@@ -3136,6 +3157,9 @@ export async function getLiveVaultBalancesFast(
         ? [
             { bagKey: SUI_COIN_TYPE, coinType: SUI_COIN_TYPE },
             { bagKey: ACTIVE_USDC_TYPE, coinType: ACTIVE_USDC_TYPE },
+            ...(SUI_NETWORK === 'mainnet'
+              ? [{ bagKey: USDT_MAINNET_TYPE, coinType: USDT_MAINNET_TYPE }]
+              : []),
           ]
         : [];
 

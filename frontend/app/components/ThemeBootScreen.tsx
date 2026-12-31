@@ -1,10 +1,11 @@
 'use client';
 
 import React from 'react';
+import IWalletLogo from './IWalletLogo';
 
 export interface ThemeBootScreenProps {
   label?: string;
-  variant?: 'studio' | 'settings' | 'auth';
+  variant?: 'studio' | 'settings' | 'auth' | 'signout';
 }
 
 /**
@@ -17,6 +18,62 @@ export default function ThemeBootScreen({
   label,
   variant = 'studio',
 }: ThemeBootScreenProps) {
+  if (variant === 'signout') {
+    return (
+      <div
+        role="status"
+        aria-label={label || 'Signing out'}
+        style={{
+          minHeight: '100dvh',
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 14,
+          padding: '24px 16px',
+          background: 'var(--hig-bg-grouped, #f5f5f7)',
+          color: 'var(--hig-label, #1d1d1f)',
+          fontFamily: 'var(--iw-font-sans)',
+          boxSizing: 'border-box',
+        }}
+      >
+        <style>{`
+          @keyframes iwQuietSpin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+          }
+        `}</style>
+        <IWalletLogo variant="mark" size={28} title="iWallet" />
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 9,
+            fontSize: 13.5,
+            fontWeight: 540,
+            color: 'var(--hig-label-secondary, #6e6e73)',
+            letterSpacing: '-0.01em',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 15,
+              height: 15,
+              borderRadius: '50%',
+              border: '1.8px solid var(--hig-separator-opaque, rgba(118, 118, 128, 0.35))',
+              borderTopColor: 'var(--hig-tint, #18181b)',
+              animation: 'iwQuietSpin 0.72s linear infinite',
+              flexShrink: 0,
+            }}
+          />
+          <span>{label || 'Signing out…'}</span>
+        </div>
+      </div>
+    );
+  }
+
   if (variant === 'auth') {
     return (
       <div
@@ -395,7 +452,7 @@ export default function ThemeBootScreen({
               padding: '12px 14px',
               borderRadius: '18px 18px 4px 18px',
               background: 'var(--iw-bubble-out-bg, #ffefe9)',
-              border: '1px solid var(--iw-bubble-out-border, rgba(251, 52, 1, 0.18))',
+              border: '1px solid var(--iw-bubble-out-border, var(--hig-tint-soft))',
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
@@ -442,7 +499,7 @@ export default function ThemeBootScreen({
               padding: '11px 14px',
               borderRadius: '18px 18px 4px 18px',
               background: 'var(--iw-bubble-out-bg, #ffefe9)',
-              border: '1px solid var(--iw-bubble-out-border, rgba(251, 52, 1, 0.18))',
+              border: '1px solid var(--iw-bubble-out-border, var(--hig-tint-soft))',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',

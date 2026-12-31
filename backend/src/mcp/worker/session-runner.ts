@@ -159,7 +159,6 @@ export const ALLOWED_WORKER_ENV_PREFIXES = [
   'GEMINI_',
   'GOOGLE_',
   'COINGECKO_',
-  'SOLANA_',
   'STELLAR_',
   'SOROBAN_',
   'NEAR_INTENTS_',

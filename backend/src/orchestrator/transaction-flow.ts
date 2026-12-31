@@ -7,7 +7,6 @@ import {
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
   selectNearIntentsSubIntentTools,
-  selectSolanaSubIntentTools,
   selectStellarSubIntentTools,
   type BoundChainRails,
   type GroundedCrossChainIntent,
@@ -249,18 +248,8 @@ export function assessTransactionFlowAndComplexity(params: {
     const stages: TransactionFlowStage[] = [
       {
         step: 1,
-        specialist:
-          originChain === 'stellar'
-            ? 'stellar'
-            : originChain === 'sol'
-              ? 'solana'
-              : 'wallet',
-        capability:
-          originChain === 'stellar'
-            ? 'stellar_get_zk_vault'
-            : originChain === 'sol'
-              ? 'solana_get_zk_vault'
-              : 'check_balance',
+        specialist: originChain === 'stellar' ? 'stellar' : 'wallet',
+        capability: originChain === 'stellar' ? 'stellar_get_zk_vault' : 'check_balance',
         rail: railForChain(originChain),
         kind: 'read',
         purpose: `Verify spendable ${groundedCrossChain?.originAsset || 'origin'} liquidity on ${originChain} (destination vault may hold 0)`,
@@ -359,65 +348,6 @@ export function assessTransactionFlowAndComplexity(params: {
           rail: 'stellar',
           kind: 'read',
           purpose: 'Read Stellar ZK vault, history, or market data',
-        },
-      ],
-      tasks: [],
-    };
-  }
-
-  if (domains.size === 1 && domains.has('solana_rail')) {
-    const cap = selectSolanaSubIntentTools(clean, params.history)[0] || 'solana_coingecko_due_diligence';
-    if (cap === 'solana_prepare_zk_transfer') {
-      const multiVaultEligible = boundRails.sui || boundRails.stellar;
-      return {
-        complexity: multiVaultEligible ? 'multi_vault_flow' : 'direct_single_rail',
-        complexityScore: multiVaultEligible ? 3 : 2,
-        executionStrategy: 'fast_lane_commit',
-        summary: multiVaultEligible
-          ? 'Solana transfer with automatic Sui/Stellar -> Solana NEAR Intents shortfall complement'
-          : 'Direct 0-gas Solana ZK Vault transfer',
-        boundRails,
-        groundedCrossChain: null,
-        stages: [
-          {
-            step: 1,
-            specialist: 'solana',
-            capability: 'solana_prepare_zk_transfer',
-            rail: 'solana',
-            kind: 'commit',
-            purpose: multiVaultEligible
-              ? 'Check Solana AI Vault first; send 0-gas ZK directly if funded or complement shortfall from Sui/Stellar via NEAR Intents'
-              : 'Send directly from Solana AI Vault via 0-gas Groth16 ZK proof',
-          },
-        ],
-        tasks: [
-          {
-            id: 'flow_solana_1',
-            specialist: 'solana',
-            capability: 'solana_prepare_zk_transfer',
-            goal: clean,
-            inputs: {},
-            dependsOn: [],
-            kind: 'commit',
-          },
-        ],
-      };
-    }
-    return {
-      complexity: 'simple_read',
-      complexityScore: 1,
-      executionStrategy: 'fast_lane_read',
-      summary: `Read-only Solana intelligence query (${cap})`,
-      boundRails,
-      groundedCrossChain: null,
-      stages: [
-        {
-          step: 1,
-          specialist: 'solana',
-          capability: cap,
-          rail: 'solana',
-          kind: 'read',
-          purpose: 'Run Solana / CoinGecko analysis or inspection',
         },
       ],
       tasks: [],

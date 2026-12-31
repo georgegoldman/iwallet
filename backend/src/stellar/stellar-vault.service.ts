@@ -26,7 +26,7 @@ import {
   keccak_256,
   snarkjs,
 } from '../zk/prover.js';
-import { CoinGeckoAnalystService } from '../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../coingecko/coingecko-analyst.service.js';
 import {
   getCoinGeckoApiBaseUrl,
   getCoinGeckoApiKey,
@@ -1471,6 +1471,69 @@ export class StellarVaultService {
       const ownerSpendableXlm = ownerAccount?.exists ? ownerAccount.spendableXlm : 0;
       const ownerTotalXlm = ownerAccount?.exists ? ownerAccount.nativeBalanceXlm : 0;
       const ownerUsdcBal = ownerAccount?.exists ? ownerAccount.usdcBalance : 0;
+      const horizonExtraAssets = Array.isArray((horizonOwner as any)?.extraAssets)
+        ? ((horizonOwner as any).extraAssets as Array<{
+            code: string;
+            issuer: string;
+            balance: number;
+          }>)
+        : [];
+
+      const buildExtraStellarTokens = (): StellarVaultTokenBalance[] => {
+        const extraRows: StellarVaultTokenBalance[] = [];
+        let hasUsdtRow = false;
+        const STELLAR_KNOWN_NAMES: Record<string, string> = {
+          USDT: 'Tether USD (Stellar)',
+          AQUA: 'Aquarius (Stellar)',
+          SHX: 'Stronghold (Stellar)',
+          YUSDC: 'Ultra Stellar yUSDC',
+          EURC: 'Euro Coin (Stellar)',
+          PYUSD: 'PayPal USD (Stellar)',
+        };
+        for (const item of horizonExtraAssets) {
+          const code = String(item.code || '').trim().toUpperCase();
+          const issuer = String(item.issuer || '').trim();
+          const bal = Math.max(0, Number(item.balance || 0));
+          if (!code || !issuer) continue;
+          if (code === 'USDT') hasUsdtRow = true;
+          if (bal <= 0 && code !== 'USDT') continue;
+          let sacId = `${code}:${issuer}`;
+          try {
+            sacId = new Asset(item.code, issuer).contractId(envCfg.networkPassphrase);
+          } catch {
+            // keep canonical code:issuer identifier
+          }
+          const isUsdStable = code === 'USDT' || code === 'YUSDC' || code === 'PYUSD';
+          extraRows.push({
+            contractId: sacId,
+            symbol: code,
+            name: STELLAR_KNOWN_NAMES[code] || `${code} (Stellar)`,
+            decimals: 7,
+            amount: Number(bal.toFixed(6)),
+            vaultAmount: 0,
+            ownerSpendableAmount: Number(bal.toFixed(6)),
+            ownerTotalAmount: Number(bal.toFixed(6)),
+            formattedBalance: `${bal.toFixed(isUsdStable ? 2 : 4)} ${code}`,
+            valueUsd: isMainnet && isUsdStable ? Number(bal.toFixed(2)) : null,
+          });
+        }
+        if (!hasUsdtRow) {
+          extraRows.unshift({
+            contractId: 'stellar:USDT',
+            symbol: 'USDT',
+            name: 'Tether USD (Stellar)',
+            decimals: 7,
+            amount: 0,
+            vaultAmount: 0,
+            ownerSpendableAmount: 0,
+            ownerTotalAmount: 0,
+            formattedBalance: '0.00 USDT',
+            valueUsd: isMainnet ? 0 : null,
+          });
+        }
+        return extraRows;
+      };
+      const extraStellarTokens = buildExtraStellarTokens();
 
       if (!rawVaultView || !rawVaultView.config) {
         // Vault not yet deployed; still read live native SAC balance in case user pre-funded C_vault!
@@ -1533,6 +1596,7 @@ export class StellarVaultService {
                   },
                 ]
               : []),
+            ...extraStellarTokens,
           ],
           explorerVaultUrl,
         };
@@ -1613,6 +1677,7 @@ export class StellarVaultService {
               },
             ]
           : []),
+        ...extraStellarTokens,
       ];
 
       const result: StellarVaultByOwnerResult = {
@@ -1999,6 +2064,25 @@ export class StellarVaultService {
       const nativeBalanceXlm = Number(nativeRow?.balance || 0);
       const baseReserve = 1 + subentryCount * 0.5 + 0.05;
       const spendableXlm = Math.max(0, Number((nativeBalanceXlm - baseReserve).toFixed(7)));
+      const extraAssets = balances
+        .filter(
+          (b) =>
+            b &&
+            b.asset_type !== 'native' &&
+            b.asset_type !== 'liquidity_pool_shares' &&
+            typeof b.asset_code === 'string' &&
+            typeof b.asset_issuer === 'string' &&
+            !(
+              usdcIssuer &&
+              String(b.asset_code).toUpperCase() === 'USDC' &&
+              String(b.asset_issuer).toUpperCase() === usdcIssuer.toUpperCase()
+            )
+        )
+        .map((b) => ({
+          code: String(b.asset_code).trim(),
+          issuer: String(b.asset_issuer).trim(),
+          balance: Number(b.balance || 0),
+        }));
       return {
         ok: true,
         network,
@@ -2008,6 +2092,7 @@ export class StellarVaultService {
         spendableXlm,
         hasUsdcTrustline: Boolean(usdcRow),
         usdcBalance: Number(usdcRow?.balance || 0),
+        extraAssets,
         subentryCount,
       };
     } catch {

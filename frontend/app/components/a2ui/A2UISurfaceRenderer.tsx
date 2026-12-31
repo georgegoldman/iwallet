@@ -698,7 +698,7 @@ export default function A2UISurfaceRenderer({
                   cursor: busyAction ? 'not-allowed' : 'pointer',
                   background: 'var(--hig-tint)',
                   border: 'none',
-                  color: '#ffffff',
+                  color: 'var(--hig-tint-fg, #ffffff)',
                   opacity: busyAction ? 0.6 : 1,
                 }}
               >
@@ -1045,7 +1045,7 @@ export default function A2UISurfaceRenderer({
                         cursor: busyAction ? 'not-allowed' : 'pointer',
                         background: 'var(--hig-tint)',
                         border: 'none',
-                        color: '#ffffff',
+                        color: 'var(--hig-tint-fg, #ffffff)',
                         opacity: busyAction ? 0.6 : 1,
                       }}
                     >

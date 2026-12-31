@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import AppleOptionPicker from '../AppleOptionPicker';
 import NftArtStudioCard from '../NftArtStudioCard';
 import PredictionMarketBoardCard, {
   type PredictionMarketBoardData,
@@ -276,9 +277,9 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         ? 'rgba(239, 68, 68, 0.5)'
         : tone === 'success'
           ? 'rgba(16, 185, 129, 0.45)'
-          : 'rgba(251, 52, 1, 0.45)';
+          : 'var(--hig-tint-border)';
     const textColor =
-      tone === 'error' ? '#fca5a5' : tone === 'success' ? '#6ee7b7' : '#ffefe9';
+      tone === 'error' ? '#fca5a5' : tone === 'success' ? '#6ee7b7' : 'var(--hig-tint-soft)';
     return (
       <div
         role="status"
@@ -360,7 +361,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           <label style={labelStyle}>
             <span>
               {String(props.label)}
-              {props.required ? <span style={{ color: 'var(--iw-p300, #fb3401)' }}> *</span> : null}
+              {props.required ? <span style={{ color: 'var(--hig-tint, #18181b)' }}> *</span> : null}
             </span>
             {isUrlField && normalizedUrl ? (
               <span style={{ color: 'var(--iw-p100, #ffa88c)', textTransform: 'none', letterSpacing: 0 }}>
@@ -380,9 +381,9 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           style={{
             ...baseInputStyle,
             borderColor: invalidUrlDraft
-              ? 'rgba(251, 52, 1, 0.72)'
+              ? 'var(--hig-tint-border)'
               : isUrlField && normalizedUrl
-                ? 'rgba(251, 52, 1, 0.42)'
+                ? 'var(--hig-tint-border)'
                 : 'rgba(255, 255, 255, 0.14)',
           }}
         />
@@ -441,20 +442,18 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
         {props.label ? <label style={labelStyle}>{String(props.label)}</label> : null}
-        <select
+        <AppleOptionPicker
+          title={props.label ? String(props.label) : 'Select Option'}
           value={strVal}
           disabled={Boolean(ctx.busyAction)}
-          onChange={(e) => {
-            if (bindPath) ctx.onUpdatePath(bindPath, e.target.value);
+          onChange={(val) => {
+            if (bindPath) ctx.onUpdatePath(bindPath, val);
           }}
-          style={{ ...baseInputStyle, cursor: 'pointer' }}
-        >
-          {options.map((opt) => (
-            <option key={opt.value} value={opt.value} style={{ background: 'var(--hig-surface)', color: 'var(--hig-label)' }}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+          options={options.map((opt) => ({
+            value: opt.value,
+            label: opt.label,
+          }))}
+        />
       </div>
     );
   },
@@ -481,7 +480,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           onChange={(e) => {
             if (bindPath) ctx.onUpdatePath(bindPath, e.target.checked);
           }}
-          style={{ accentColor: '#fb3401', width: 15, height: 15, cursor: 'pointer' }}
+          style={{ accentColor: 'var(--hig-tint)', width: 15, height: 15, cursor: 'pointer' }}
         />
         <span>{String(props.label || '')}</span>
       </label>
@@ -520,9 +519,9 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           letterSpacing: '-0.01em',
           cursor: disabled ? 'not-allowed' : 'pointer',
           opacity: disabled && !isBusy ? 0.55 : 1,
-          background: isPrimary ? 'var(--iw-p400, #d42b00)' : 'rgba(255, 255, 255, 0.05)',
+          background: isPrimary ? 'var(--hig-tint, #18181b)' : 'rgba(255, 255, 255, 0.05)',
           border: isPrimary
-            ? '1px solid var(--iw-p400, #d42b00)'
+            ? '1px solid var(--hig-tint, #18181b)'
             : '1px solid var(--hig-separator)',
           color: isPrimary ? '#ffffff' : '#e5e5e5',
           transition: 'background 0.15s ease, border-color 0.15s ease',
@@ -1426,7 +1425,7 @@ function NftDropCardWidget({
                 borderRadius: 999,
                 background: drop.soldOut
                   ? '#737373'
-                  : 'linear-gradient(90deg, #10b981 0%, #fb3401 100%)',
+                  : 'var(--hig-tint)',
                 transition: 'width 0.35s ease',
               }}
             />
@@ -1712,10 +1711,10 @@ function NftDropCardWidget({
                 padding: '8px 14px',
                 borderRadius: 6,
                 border: canInstantMint
-                  ? '1px solid var(--iw-p400, #d42b00)'
+                  ? '1px solid var(--hig-tint, #18181b)'
                   : '1px solid var(--hig-separator)',
                 background: canInstantMint
-                  ? 'var(--iw-p400, #d42b00)'
+                  ? 'var(--hig-tint, #18181b)'
                   : 'rgba(255, 255, 255, 0.05)',
                 color: canInstantMint ? '#ffffff' : '#737373',
                 fontSize: 12.5,
@@ -2394,7 +2393,7 @@ function NftMarketplaceBrowserWidget({
                               borderRadius: 999,
                               background: isSoldOut
                                 ? '#737373'
-                                : 'linear-gradient(90deg, #10b981 0%, #fb3401 100%)',
+                                : 'var(--hig-tint)',
                             }}
                           />
                         </div>

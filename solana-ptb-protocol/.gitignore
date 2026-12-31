@@ -1,3 +1,0 @@
-**/target/
-**/*.so
-!router/target/deploy/*.so

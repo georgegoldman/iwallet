@@ -146,6 +146,8 @@ export function parseRssOrAtomItems(xml: string, sourceName: string, limit = 12)
 
 const ASSET_ALIASES: Record<string, string[]> = {
   SUI: ['sui', 'mysten', 'deepbook', 'walrus', 'cetus', 'suilend', 'navi'],
+  XLM: ['stellar', 'xlm', 'lumens', 'soroban', 'aquarius', 'aqua'],
+  STELLAR: ['stellar', 'xlm', 'lumens', 'soroban', 'aquarius'],
   DEEP: ['deepbook', 'deep', 'sui'],
   WAL: ['walrus', 'wal', 'sui', 'mysten'],
   CETUS: ['cetus', 'sui'],
@@ -157,7 +159,7 @@ const ASSET_ALIASES: Record<string, string[]> = {
 };
 
 const MACRO_KEYWORDS_RE =
-  /\b(?:bitcoin|btc|crypto|fed|fomc|cpi|inflation|tariff|etf|sec|treasury|rate\s+cut|rate\s+hike|stablecoin|usdc|usdt|tether|depeg|hack|exploit|liquidation|whale|sui|mysten)\b/i;
+  /\b(?:bitcoin|btc|crypto|fed|fomc|cpi|inflation|tariff|etf|sec|treasury|rate\s+cut|rate\s+hike|stablecoin|usdc|usdt|tether|depeg|hack|exploit|liquidation|whale|sui|mysten|stellar|xlm|soroban)\b/i;
 
 const SEVERE_SHOCK_PATTERNS: Array<{ re: RegExp; eventType: CryptoNewsEventType; label: string }> = [
   {

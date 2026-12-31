@@ -6,13 +6,12 @@ import { getBackendBaseUrl } from '../lib/googleAuth';
 import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 import { useStudioTheme } from '../providers';
 import { ShimmerChipRow, ShimmerToggleRows } from './ShimmerSkeleton';
-import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
 export type LiveWireWatcherFocus =
   | { kind: 'watcher_alert'; alert: SystemAlertSocketPayload }
-  | { kind: 'watchers_hub'; initialChain?: 'sui' | 'solana' | 'stellar' };
+  | { kind: 'watchers_hub'; initialChain?: 'sui' | 'stellar' };
 
 interface WatcherRulesSummary {
   watchlistTokens: string[];
@@ -34,7 +33,7 @@ export interface LiveWireWatcherViewProps {
   onToggleMarketAlerts?: (next: boolean) => void;
   onSelectFocus: (next: LiveWireWatcherFocus | null) => void;
   onSelectPrompt: (prompt: string) => void;
-  onOpenTreasury?: (chain?: 'sui' | 'solana' | 'stellar') => void;
+  onOpenTreasury?: (chain?: 'sui' | 'stellar') => void;
   onOpenFullWatchersSettings?: () => void;
 }
 
@@ -113,7 +112,7 @@ function CompactSwitch({
         padding: 2,
         border: 'none',
         cursor: disabled ? 'wait' : 'pointer',
-        background: checked ? '#fb3401' : isDark ? '#2a2b34' : '#d4d4d8',
+        background: checked ? 'var(--hig-green, #34c759)' : isDark ? '#2a2b34' : '#d4d4d8',
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: checked ? 'flex-end' : 'flex-start',
@@ -153,16 +152,11 @@ export default function LiveWireWatcherView({
   const { theme } = useStudioTheme();
   const isDark = theme.isDark;
 
-  const [chain, setChain] = useState<'sui' | 'solana' | 'stellar'>(
+  const [chain, setChain] = useState<'sui' | 'stellar'>(
     focus.kind === 'watchers_hub'
       ? focus.initialChain || 'sui'
       : focus.alert.chain ||
-          (String(focus.alert.source || '').startsWith('stellar_')
-            ? 'stellar'
-            : String(focus.alert.source || '').startsWith('sui_') ||
-                focus.alert.kind === 'system_notice'
-              ? 'sui'
-              : 'solana')
+          (String(focus.alert.source || '').startsWith('stellar_') ? 'stellar' : 'sui')
   );
   const [config, setConfig] = useState<WatcherRulesSummary | null>(null);
   const [latestScout, setLatestScout] = useState<ScoutReportSummary | null>(null);
@@ -179,23 +173,19 @@ export default function LiveWireWatcherView({
   const textPrimary = isDark ? '#f4f4f5' : '#0f1117';
   const textSecondary = isDark ? '#a1a1aa' : '#52525b';
   const textMuted = isDark ? '#71717a' : '#8c93a0';
-  const vermilionBg = isDark ? 'rgba(251, 52, 1, 0.14)' : '#ffefe9';
-  const vermilionText = isDark ? '#ff8d69' : '#d42b00';
+  const vermilionBg = 'var(--hig-tint-soft)';
+  const vermilionText = 'var(--hig-tint)';
 
   const apiPrefix =
     chain === 'sui'
       ? `${getBackendBaseUrl()}/api/sui/guard`
-      : chain === 'solana'
-        ? `${getBackendBaseUrl()}/api/solana`
-        : `${getBackendBaseUrl()}/api/stellar`;
+      : `${getBackendBaseUrl()}/api/stellar`;
 
-  const loadWatcherState = useCallback(async (targetChain: 'sui' | 'solana' | 'stellar') => {
+  const loadWatcherState = useCallback(async (targetChain: 'sui' | 'stellar') => {
     const prefix =
       targetChain === 'sui'
         ? `${getBackendBaseUrl()}/api/sui/guard`
-        : targetChain === 'solana'
-          ? `${getBackendBaseUrl()}/api/solana`
-          : `${getBackendBaseUrl()}/api/stellar`;
+        : `${getBackendBaseUrl()}/api/stellar`;
     setLoading(true);
     try {
       const res = await fetch(`${prefix}/alerts/feed`, { cache: 'no-store' });
@@ -280,9 +270,7 @@ export default function LiveWireWatcherView({
         setTokenError(
           chain === 'sui'
             ? 'Try SUI, DEEP, CETUS, or WAL.'
-            : chain === 'solana'
-              ? 'Try SOL, JUP, BONK, or WIF.'
-              : 'Try XLM, AQUA, SHX, or VELO.'
+            : 'Try XLM, AQUA, SHX, or VELO.'
         );
       } else {
         setNewToken('');
@@ -319,13 +307,9 @@ export default function LiveWireWatcherView({
     const isSpike = alert.kind === 'spike_alert';
     const isTreasury = alert.kind === 'treasury_alert';
     const isVault = alert.kind === 'system_notice';
-    const alertChain: 'sui' | 'solana' | 'stellar' =
+    const alertChain: 'sui' | 'stellar' =
       alert.chain ||
-      (String(alert.source || '').startsWith('stellar_')
-        ? 'stellar'
-        : String(alert.source || '').startsWith('sui_') || isVault
-          ? 'sui'
-          : 'solana');
+      (String(alert.source || '').startsWith('stellar_') ? 'stellar' : 'sui');
     const badgeLabel = isSpike
       ? `${alertChain.toUpperCase()} · PRICE MOVE`
       : isTreasury
@@ -338,14 +322,12 @@ export default function LiveWireWatcherView({
       isSpike && alert.symbol
         ? alertChain === 'sui'
           ? `Why did ${alert.symbol} move on Sui? Include sector moves, DEX order flow, and new Sui pool activity.`
-          : alertChain === 'stellar'
-            ? `Why did ${alert.symbol} move on Stellar? Include live XLM/Stellar ecosystem CoinGecko metrics and SDEX AMM pool activity.`
-            : `Why did ${alert.symbol} move on Solana? Include AI coin insights, category moves, and new pool activity.`
+          : `Why did ${alert.symbol} move on Stellar? Include live XLM/Stellar ecosystem CoinGecko metrics and SDEX AMM pool activity.`
         : isTreasury
           ? alertChain === 'stellar'
             ? `Inspect my Stellar Soroban ZK Vault status and spend caps regarding "${alert.title}".`
-            : `Review my ${alertChain === 'sui' ? 'Sui MultiSig' : 'Solana Squads'} treasury drift alert "${alert.title}" and recommend safe rebalancing options.`
-          : `Summarize this ${alertChain === 'sui' ? 'Sui' : alertChain === 'stellar' ? 'Stellar' : 'Solana'} watcher brief "${alert.title}" and highlight the safest actionable opportunities and risks.`;
+            : `Review my Sui MultiSig treasury drift alert "${alert.title}" and recommend safe rebalancing options.`
+          : `Summarize this ${alertChain === 'sui' ? 'Sui' : 'Stellar'} watcher brief "${alert.title}" and highlight the safest actionable opportunities and risks.`;
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -417,10 +399,8 @@ export default function LiveWireWatcherView({
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               {alertChain === 'sui' ? (
                 <SuiLogo size={13} variant="brand" />
-              ) : alertChain === 'stellar' ? (
-                <StellarLogo size={13} variant="brand" />
               ) : (
-                <SolanaLogo width={12} variant="gradient" />
+                <StellarLogo size={13} variant="brand" />
               )}
               <span
                 style={{
@@ -549,8 +529,8 @@ export default function LiveWireWatcherView({
                 padding: '9px 12px',
                 borderRadius: 10,
                 border: 'none',
-                background: '#fb3401',
-                color: '#ffffff',
+                background: 'var(--hig-tint)',
+                color: 'var(--hig-tint-fg, #ffffff)',
                 fontSize: 12,
                 fontWeight: 650,
                 cursor: 'pointer',
@@ -692,14 +672,14 @@ export default function LiveWireWatcherView({
           aria-label="Select watcher network"
           style={{
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr 1fr',
+            gridTemplateColumns: '1fr 1fr',
             gap: 4,
             padding: 3,
             borderRadius: 10,
             background: subtleBg,
           }}
         >
-          {(['sui', 'solana', 'stellar'] as const).map((ch) => {
+          {(['sui', 'stellar'] as const).map((ch) => {
             const active = chain === ch;
             return (
               <button
@@ -730,12 +710,10 @@ export default function LiveWireWatcherView({
               >
                 {ch === 'sui' ? (
                   <SuiLogo size={12} variant="brand" />
-                ) : ch === 'solana' ? (
-                  <SolanaLogo width={12} variant="gradient" />
                 ) : (
                   <StellarLogo size={12} variant="brand" />
                 )}
-                <span>{ch === 'sui' ? 'Sui' : ch === 'solana' ? 'Solana' : 'Stellar'}</span>
+                <span>{ch === 'sui' ? 'Sui' : 'Stellar'}</span>
               </button>
             );
           })}
@@ -760,7 +738,7 @@ export default function LiveWireWatcherView({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <div>
                   <div style={{ fontSize: 12, fontWeight: 650, color: textPrimary }}>
-                    {chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar'} Background Guard
+                    {chain === 'sui' ? 'Sui' : 'Stellar'} Background Guard
                   </div>
                   <div style={{ fontSize: 10.5, color: watchersAnyActive ? vermilionText : textMuted }}>
                     {watchersAnyActive ? '● Active 24/7' : 'Paused'}
@@ -821,9 +799,7 @@ export default function LiveWireWatcherView({
                   <div style={{ fontSize: 10.5, color: textMuted }}>
                     {chain === 'sui'
                       ? 'Sui MultiSig drift'
-                      : chain === 'solana'
-                        ? 'Squads runway drift'
-                        : 'Stellar ZK Vault guard'}
+                      : 'Stellar ZK Vault guard'}
                   </div>
                 </div>
                 <CompactSwitch
@@ -876,7 +852,7 @@ export default function LiveWireWatcherView({
               >
                 {busyKey === 'scan'
                   ? 'Scanning pools…'
-                  : `Scan ${chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar'} Pools Now`}
+                  : `Scan ${chain === 'sui' ? 'Sui' : 'Stellar'} Pools Now`}
               </button>
             </>
           )}
@@ -895,7 +871,7 @@ export default function LiveWireWatcherView({
           }}
         >
           <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>
-            {chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar'} Watchlist
+            {chain === 'sui' ? 'Sui' : 'Stellar'} Watchlist
           </div>
           {loading && !config ? (
             <ShimmerChipRow count={4} />
@@ -948,9 +924,7 @@ export default function LiveWireWatcherView({
               placeholder={
                 chain === 'sui'
                   ? 'Add SUI, DEEP, WAL…'
-                  : chain === 'solana'
-                    ? 'Add SOL, JUP, WIF…'
-                    : 'Add XLM, AQUA, SHX…'
+                  : 'Add XLM, AQUA, SHX…'
               }
               style={{
                 flex: 1,

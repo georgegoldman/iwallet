@@ -4,12 +4,13 @@ export type PersistedSettingsTab =
   | 'profile'
   | 'voice'
   | 'vault'
+  | 'kyc'
   | 'watchers'
   | 'treasury'
   | 'memory'
   | 'security';
 export type PersistedDrawerId = 'none' | 'seal' | 'launch' | 'market' | 'wallet' | 'logs';
-export type PersistedMarketView = 'tokens' | 'nfts' | 'curves' | 'solana';
+export type PersistedMarketView = 'tokens' | 'nfts' | 'curves';
 
 export interface PersistedMemoryPanelState {
   activeTab?: 'facts' | 'vector';
@@ -49,12 +50,10 @@ export interface StudioWorkspaceSnapshot {
 }
 
 export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
-export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
 export type StellarNetworkId = 'testnet' | 'mainnet';
 
 export interface ChainNetworksState {
   sui: SuiNetworkId;
-  solana: SolanaClusterId;
   stellar: StellarNetworkId;
 }
 
@@ -93,6 +92,7 @@ const VALID_SETTINGS_TABS = new Set<PersistedSettingsTab>([
   'profile',
   'voice',
   'vault',
+  'kyc',
   'watchers',
   'treasury',
   'memory',
@@ -108,7 +108,7 @@ const VALID_DRAWERS = new Set<PersistedDrawerId>([
   'logs',
 ]);
 
-const VALID_MARKET_VIEWS = new Set<PersistedMarketView>(['tokens', 'nfts', 'curves', 'solana']);
+const VALID_MARKET_VIEWS = new Set<PersistedMarketView>(['tokens', 'nfts', 'curves']);
 
 const SENSITIVE_VALUE_RE =
   /\b(?:suiprivkey1[0-9a-z]{30,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}|zk_secret|passphrase|iwallet-zk-secret-v1)\b|iwallet-secret-v1:/i;

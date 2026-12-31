@@ -1149,19 +1149,37 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
 
   clearBackendSession();
   const backendOrigin = new URL(getBackendBaseUrl()).origin;
-  await exchangeGoogleIdTokenForSession(backendOrigin, {
+  const exchanged = await exchangeGoogleIdTokenForSession(backendOrigin, {
     idToken: jwt,
     nonce: pendingTx.nonce,
     intent: pendingTx.intent,
   });
 
-  return hydrateAuthenticatedProfileSession({
+  if ('requiresEmailVerification' in exchanged && exchanged.requiresEmailVerification) {
+    return {
+      requiresEmailVerification: true as const,
+      provider: 'google' as const,
+      challengeId: exchanged.challengeId,
+      email: (exchanged.email || gmail).trim().toLowerCase(),
+      name: exchanged.name || googleName || undefined,
+      picture: exchanged.picture || googlePicture || undefined,
+      expiresInSeconds: exchanged.expiresInSeconds,
+      deliveryMode: exchanged.deliveryMode,
+      devCode: exchanged.devCode,
+    };
+  }
+
+  const hydrated = await hydrateAuthenticatedProfileSession({
     email: gmail,
     sub: googleSub,
     name: googleName,
     picture: googlePicture,
     authMode: 'google_oauth',
   });
+  return {
+    requiresEmailVerification: false as const,
+    ...hydrated,
+  };
 }
 
 async function hydrateAuthenticatedProfileSession(params: {
@@ -1342,12 +1360,13 @@ export async function completeEmailOtpSignIn(params: {
   const backendOrigin = new URL(getBackendBaseUrl()).origin;
   const exchanged = await verifyEmailOtpSignIn(backendOrigin, params);
   const email = (exchanged.user?.gmail || params.email).trim().toLowerCase();
+  const authMode = exchanged.user?.method === 'google' ? 'google_oauth' : 'email_otp';
   return hydrateAuthenticatedProfileSession({
     email,
     sub: exchanged.user?.sub || null,
     name: exchanged.user?.name || email.split('@')[0] || null,
     picture: exchanged.user?.picture || null,
-    authMode: 'email_otp',
+    authMode,
   });
 }
 

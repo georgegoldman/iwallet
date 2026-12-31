@@ -36,7 +36,7 @@ export default function SiteFooter({
           --iwf-text: var(--hig-label, #1d1d1f);
           --iwf-text-muted: var(--hig-label-secondary, #6e6e73);
           --iwf-text-subtle: var(--hig-label-tertiary, #86868b);
-          --iwf-accent-text: var(--hig-tint, #d42b00);
+          --iwf-accent-text: var(--hig-tint, #18181b);
 
           position: relative;
           z-index: 2;

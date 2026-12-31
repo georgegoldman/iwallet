@@ -7,6 +7,7 @@ import {
   SESSION_COOKIE_NAME,
   USER_SESSION_SECONDS,
   extractRequestSessionToken,
+  isGoogleVerificationRequired,
   type AuthIntent,
 } from './auth.service.js';
 import { requireUser } from './user-context.js';
@@ -281,20 +282,27 @@ export class AuthController {
       const intent: AuthIntent | undefined =
         body?.intent === 'signup' ? 'signup' : body?.intent === 'login' ? 'login' : undefined;
 
-      const session = await this.auth.loginWithGoogle(idToken, {
+      const result = await this.auth.loginWithGoogle(idToken, {
         expectedNonce,
         intent,
         userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
       });
 
+      if (isGoogleVerificationRequired(result)) {
+        return {
+          ok: true,
+          ...result,
+        };
+      }
+
       res.setHeader(
         'Set-Cookie',
-        buildSessionCookieHeader(session.token, USER_SESSION_SECONDS, isSecureRequest(req))
+        buildSessionCookieHeader(result.token, USER_SESSION_SECONDS, isSecureRequest(req))
       );
 
       return {
         ok: true,
-        ...session,
+        ...result,
       };
     } catch (err) {
       return fail(err, 'google');

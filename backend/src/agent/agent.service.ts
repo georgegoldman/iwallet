@@ -132,7 +132,6 @@ import {
 } from './context-engine.js';
 import { lookupCrossChainBindingForUser } from '../cross-chain/cross-chain-directory.js';
 import { resolveBoundStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
-import { resolveBoundSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import {
   OutOfScopeToolError,
   assertToolAllowed,
@@ -976,9 +975,7 @@ export interface AgentTurnResult {
   pendingConfirmation?: PendingConfirmationState | null;
   pendingOwnerSend?: PendingOwnerSendPayload | null;
   pendingTrustedRecipient?: Record<string, any> | null;
-  pendingSolanaPtbPolicy?: Record<string, any> | null;
   pendingStellarZkIntent?: Record<string, any> | null;
-  pendingSolanaZkIntent?: Record<string, any> | null;
   pendingNearIntentsSwap?: Record<string, any> | null;
   pendingZkIntents?: Array<Record<string, any>>;
   updatedVoicePersona?: Record<string, any> | null;
@@ -1580,14 +1577,12 @@ export class AgentService {
       domains.has('history') ||
       domains.has('launchpad_curve') ||
       domains.has('near_intents') ||
-      domains.has('stellar_rail') ||
-      domains.has('solana_rail');
+      domains.has('stellar_rail');
 
     const needsRailTopology =
       domains.has('transfer') ||
       domains.has('near_intents') ||
-      domains.has('stellar_rail') ||
-      domains.has('solana_rail');
+      domains.has('stellar_rail');
 
     const initialLookupAddr = connectedUserAddr || ctx.vaultId || undefined;
     const initialLookupGmail = connectedGmail || undefined;
@@ -1599,7 +1594,6 @@ export class AgentService {
       ctx.vaultId,
     ];
     const ramStellarOwner = needsRailTopology ? resolveBoundStellarOwnerForUser(railKeys) : null;
-    const ramSolanaOwner = needsRailTopology ? resolveBoundSolanaOwnerForUser(railKeys) : null;
 
     const [
       userIWallet,
@@ -1607,7 +1601,6 @@ export class AgentService {
       voiceIdentity,
       userVoicePersona,
       d1StellarBinding,
-      d1SolanaBinding,
     ] = await Promise.all([
       needsVaultContext
         ? findIWalletAgentStrict(connectedUserAddr || ctx.vaultId || connectedGmail, undefined, {
@@ -1627,9 +1620,6 @@ export class AgentService {
       needsRailTopology && !ramStellarOwner && !isTestRunnerProcess()
         ? lookupCrossChainBindingForUser({ chain: 'stellar', keys: railKeys }).catch(() => null)
         : Promise.resolve(null),
-      needsRailTopology && !ramSolanaOwner && !isTestRunnerProcess()
-        ? lookupCrossChainBindingForUser({ chain: 'solana', keys: railKeys }).catch(() => null)
-        : Promise.resolve(null),
     ]);
 
     const custodyMode = userIWallet ? getAgentCustodyMode(userIWallet) : 'user-machine';
@@ -1642,7 +1632,7 @@ export class AgentService {
       ? {
           sui: Boolean(userIWallet?.identity_id || ctx.vaultId),
           stellar: Boolean(ramStellarOwner || d1StellarBinding?.owner_address),
-          solana: Boolean(ramSolanaOwner || d1SolanaBinding?.owner_address),
+          solana: false,
         }
       : null;
     const groundedCrossChainIntent =
@@ -1704,9 +1694,7 @@ export class AgentService {
     let blockedUnregisteredSubdomain = false;
     let pendingOwnerSend: PendingOwnerSendPayload | null = null;
     let pendingTrustedRecipient: Record<string, any> | null = null;
-    let pendingSolanaPtbPolicy: Record<string, any> | null = null;
     let pendingStellarZkIntent: Record<string, any> | null = null;
-    let pendingSolanaZkIntent: Record<string, any> | null = null;
     let pendingNearIntentsSwap: Record<string, any> | null = null;
     const succeededTools = new Set<string>(
       steps
@@ -1895,22 +1883,10 @@ export class AgentService {
           pendingTrustedRecipient = { ...parsed.pendingTrustedRecipient };
         }
         if (
-          parsed?.status === 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY' &&
-          parsed?.pendingSolanaPtbPolicy
-        ) {
-          pendingSolanaPtbPolicy = { ...parsed.pendingSolanaPtbPolicy };
-        }
-        if (
           parsed?.status === 'REQUIRES_CLIENT_STELLAR_ZK_PROOF' &&
           parsed?.pendingStellarZkIntent
         ) {
           pendingStellarZkIntent = { ...parsed.pendingStellarZkIntent };
-        }
-        if (
-          parsed?.status === 'REQUIRES_CLIENT_SOLANA_ZK_PROOF' &&
-          parsed?.pendingSolanaZkIntent
-        ) {
-          pendingSolanaZkIntent = { ...parsed.pendingSolanaZkIntent };
         }
         if (
           parsed?.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP' &&
@@ -1983,24 +1959,6 @@ export class AgentService {
     }
 
     if (
-      pendingSolanaPtbPolicy &&
-      receipts.length === 0 &&
-      (/\b(?:successfully\s+(?:initialized|updated|created|saved|set|paused|unpaused)|has\s+been\s+(?:successfully\s+)?(?:initialized|updated|created|saved|set|paused|unpaused)|all\s+set|complete|completed)\b/i.test(
-        reply
-      ) ||
-        !/passkey/i.test(reply))
-    ) {
-      const capNum = Number(pendingSolanaPtbPolicy.maxSpendCap);
-      const capFormatted = Number.isFinite(capNum)
-        ? capNum.toLocaleString('en-US')
-        : String(pendingSolanaPtbPolicy.maxSpendCap || '');
-      const actionVerb =
-        pendingSolanaPtbPolicy.action === 'init' ? 'initialization' : 'update';
-      const pauseNote = pendingSolanaPtbPolicy.paused ? ', paused' : '';
-      reply = `Your Solana PTB policy ${actionVerb} (spend cap ${capFormatted}${pauseNote}) requires Passkey approval — tap "Authorize with Passkey" on screen to approve and sign it.`;
-    }
-
-    if (
       pendingStellarZkIntent &&
       receipts.length === 0 &&
       /\b(?:sent|transferred|completed|confirmed|done|went\s+through|settled)\b/i.test(reply) &&
@@ -2009,15 +1967,6 @@ export class AgentService {
       reply = pendingStellarZkIntent.autoExecute
         ? `Sending ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} to ${pendingStellarZkIntent.recipientHandle || pendingStellarZkIntent.shortRecipient} now…`
         : `External Stellar transfer of ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} to ${pendingStellarZkIntent.shortRecipient} requires confirmation — tap "Prove & Send (0 Gas)" on screen.`;
-    }
-
-    if (
-      pendingSolanaZkIntent &&
-      receipts.length === 0 &&
-      /\b(?:sent|transferred|completed|confirmed|done|went\s+through|settled)\b/i.test(reply) &&
-      !/prove\s*&\s*send|on\s+screen|ready\s+to\s+send/i.test(reply)
-    ) {
-      reply = `Ready to send ${pendingSolanaZkIntent.amountUi} ${pendingSolanaZkIntent.symbol} on Solana ${pendingSolanaZkIntent.cluster} to ${pendingSolanaZkIntent.shortRecipient} with 0 gas — tap "Prove & Send (0 Gas)" on screen to generate your BN254 Groth16 proof locally.`;
     }
 
     if (
@@ -2080,33 +2029,8 @@ export class AgentService {
           summary: reply,
         });
       }
-      let solanaContextUpdate:
-        | {
-            vaultOwner?: string | null;
-            vaultPda?: string | null;
-            lastToken?: string | null;
-            lastVerdict?: string | null;
-            lastSummary?: string | null;
-          }
-        | undefined;
-      for (const s of steps) {
-        if (!s.tool.startsWith('solana_')) continue;
-        try {
-          const sp = JSON.parse(s.result);
-          solanaContextUpdate = {
-            vaultOwner: sp?.vault?.owner ?? (s.args?.ownerAddress as string) ?? solanaContextUpdate?.vaultOwner ?? null,
-            vaultPda: sp?.vaultPda ?? sp?.vault?.vaultPda ?? solanaContextUpdate?.vaultPda ?? null,
-            lastToken: sp?.token?.symbol ?? sp?.outputSymbol ?? sp?.symbol ?? solanaContextUpdate?.lastToken ?? null,
-            lastVerdict: sp?.verdict ?? solanaContextUpdate?.lastVerdict ?? null,
-            lastSummary: sp?.summary ?? solanaContextUpdate?.lastSummary ?? `${s.tool} completed`,
-          };
-        } catch {
-          // ignore non-json tool output
-        }
-      }
-
       const nextState = advanceSharedMemory(baseMemory, {
-        authorAgent: solanaContextUpdate ? 'solana-guard-agent' : 'wallet-execution-agent',
+        authorAgent: 'wallet-execution-agent',
         summary:
           steps.length > 0
             ? `Executed ${steps.map((s) => s.tool).join(', ')}`
@@ -2114,7 +2038,6 @@ export class AgentService {
         ...(mutatedBalance ? { walletSnapshot: null } : walletSnapshot ? { walletSnapshot } : {}),
         ...(marketScan ? { marketScan } : {}),
         ...(latestForecast ? { latestForecast } : {}),
-        ...(solanaContextUpdate ? { solanaContext: solanaContextUpdate } : {}),
         observations,
       });
       sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
@@ -2165,11 +2088,57 @@ export class AgentService {
         }
       } else if (!attachedPerpsBoard && s.tool === 'get_funding_rates') {
         try {
-          const parsed = JSON.parse(s.result);
-          const payload = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-          const board = payload?.perpsBoard;
-          if (board && (Array.isArray(board.markets) || Array.isArray(board.rates))) {
-            a2uiSurfaces.push(buildPerpsTradeBoardA2UISurface(board));
+          const allBoards: Array<Record<string, any>> = [];
+          for (const step of steps) {
+            if (step.tool !== 'get_funding_rates' || !step.result) continue;
+            try {
+              const p = JSON.parse(step.result);
+              const payload = p?.data && typeof p.data === 'object' ? p.data : p;
+              const b = payload?.perpsBoard;
+              if (b && (Array.isArray(b.markets) || Array.isArray(b.rates))) {
+                allBoards.push(b);
+              }
+            } catch {
+              // ignore non-JSON
+            }
+          }
+          if (allBoards.length > 0) {
+            const seenMarketIds = new Set<string>();
+            const mergedMarkets: Array<Record<string, any>> = [];
+            const seenRateKeys = new Set<string>();
+            const mergedRates: Array<Record<string, any>> = [];
+            for (const b of allBoards) {
+              for (const m of Array.isArray(b.markets) ? b.markets : []) {
+                const mk = String(m?.id || `${m?.protocol}:${m?.symbol}`);
+                if (!mk || seenMarketIds.has(mk)) continue;
+                seenMarketIds.add(mk);
+                mergedMarkets.push(m);
+              }
+              for (const r of Array.isArray(b.rates) ? b.rates : []) {
+                const rk = `${r?.protocol}:${r?.chain}:${r?.symbol}`;
+                if (seenRateKeys.has(rk)) continue;
+                seenRateKeys.add(rk);
+                mergedRates.push(r);
+              }
+            }
+            const chainsPresent = new Set(
+              [...mergedMarkets, ...mergedRates]
+                .map((x) => String(x?.chain || '').toLowerCase())
+                .filter(Boolean)
+            );
+            const firstBoard = allBoards[allBoards.length - 1]!;
+            const mergedBoard =
+              allBoards.length > 1 || chainsPresent.size > 1
+                ? {
+                    ...firstBoard,
+                    title: 'Live Sui & Stellar Perps',
+                    subtitle: 'Sui (Bluefin · Aftermath) & Stellar (XLM · USDC) · RiskGuard 5x protected',
+                    chain: 'all',
+                    markets: mergedMarkets,
+                    rates: mergedRates,
+                  }
+                : firstBoard;
+            a2uiSurfaces.push(buildPerpsTradeBoardA2UISurface(mergedBoard));
             attachedPerpsBoard = true;
           }
         } catch {
@@ -2273,9 +2242,7 @@ export class AgentService {
       pendingConfirmation,
       ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
-      ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
       ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
-      ...(pendingSolanaZkIntent ? { pendingSolanaZkIntent } : {}),
       ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
       pendingZkIntents,
       updatedVoicePersona,
@@ -3385,7 +3352,7 @@ export class AgentService {
         });
       }
 
-      if (this.memory && !result.pendingSolanaPtbPolicy) {
+      if (this.memory) {
         this.memory.ingestCompletedTurn({
           user: ctx.user,
           userInput,
@@ -4461,11 +4428,6 @@ export class AgentService {
 
       assertNotAborted();
       const openAiReqOpts = signal ? { signal } : undefined;
-      const forceSoleSolanaPtbTool =
-        domains.has('solana_rail') &&
-        scopedTools.length === 1 &&
-        scopedTools[0]?.type === 'function' &&
-        scopedTools[0].function.name === 'solana_execute_atomic_ptb';
       let response = await this.openai.chat.completions.create(
         {
           model: MODEL_ID,
@@ -4473,12 +4435,7 @@ export class AgentService {
           ...(scopedTools.length > 0
             ? {
                 tools: scopedTools,
-                tool_choice: forceSoleSolanaPtbTool
-                  ? ({
-                      type: 'function',
-                      function: { name: 'solana_execute_atomic_ptb' },
-                    } as const)
-                  : ('auto' as const),
+                tool_choice: 'auto' as const,
               }
             : {}),
         },
@@ -4510,6 +4467,33 @@ export class AgentService {
       } else if (
         domains.has('market_forecast') &&
         (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        /\b(?:prediction\s+markets?|polymarket|kelly(?:\s+sizing)?|on-chain\s+prediction|place\s+a\s+bet|\bbets?\b|\bwagers?\b|yes\s*\/\s*no|\bodds\b)\b/i.test(
+          userInput
+        ) &&
+        scopedTools.some(
+          (t) => t.type === 'function' && t.function.name === 'list_prediction_markets'
+        )
+      ) {
+        assertNotAborted();
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages,
+            tools: scopedTools,
+            tool_choice: {
+              type: 'function',
+              function: { name: 'list_prediction_markets' },
+            },
+          },
+          openAiReqOpts
+        );
+        msg = response.choices[0]?.message;
+      } else if (
+        domains.has('market_forecast') &&
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        !/\b(?:prediction\s+markets?|polymarket|kelly(?:\s+sizing)?|on-chain\s+prediction|place\s+a\s+bet|\bbets?\b|\bwagers?\b|yes\s*\/\s*no|\bodds\b)\b/i.test(
+          userInput
+        ) &&
         scopedTools.some(
           (t) => t.type === 'function' && t.function.name === 'predict_market_outlook'
         )
@@ -4523,29 +4507,6 @@ export class AgentService {
             tool_choice: {
               type: 'function',
               function: { name: 'predict_market_outlook' },
-            },
-          },
-          openAiReqOpts
-        );
-        msg = response.choices[0]?.message;
-      } else if (
-        domains.has('solana_rail') &&
-        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
-        scopedTools.some(
-          (t) => t.type === 'function' && t.function.name === 'solana_execute_atomic_ptb'
-        )
-      ) {
-        // Never allow stale chat history refusals (e.g. old treasury-balance replies) to bypass
-        // `solana_execute_atomic_ptb` and its mandatory Passkey approval gate.
-        assertNotAborted();
-        response = await this.openai.chat.completions.create(
-          {
-            model: MODEL_ID,
-            messages,
-            tools: scopedTools,
-            tool_choice: {
-              type: 'function',
-              function: { name: 'solana_execute_atomic_ptb' },
             },
           },
           openAiReqOpts
@@ -5122,7 +5083,7 @@ export class AgentService {
         turnId: options?.turnId,
       });
 
-      if (this.memory && !finalized.pendingSolanaPtbPolicy) {
+      if (this.memory) {
         this.memory.ingestCompletedTurn({
           user: ctx.user,
           userInput,

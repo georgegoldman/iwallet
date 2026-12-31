@@ -14,15 +14,11 @@ import {
 import { OrchestratorService } from '../orchestrator/orchestrator.service.js';
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
-import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import {
   bindStellarDeviceOwnerForUser,
   bindStellarOwnerForUser,
 } from '../stellar/stellar-vault.service.js';
-import {
-  bindSolanaVaultForAuthenticatedUser,
-  lookupCrossChainBindingForUser,
-} from '../cross-chain/cross-chain-directory.js';
+import { lookupCrossChainBindingForUser } from '../cross-chain/cross-chain-directory.js';
 import { isValidStellarAccountId, isValidStellarContractId } from '../utils/constants.js';
 
 function resolveTurnPersistence(body: Record<string, any> | null | undefined): 'client-owned' | undefined {
@@ -101,7 +97,6 @@ export class AgentController {
         pendingConfirmation,
         activeHistoryContext,
         selectedNftArtwork,
-        solanaOwnerAddress,
         stellarOwnerAddress,
         stellarDeviceOwnerAddress,
         stellarNetwork,
@@ -191,20 +186,6 @@ export class AgentController {
       const cleanSelectedNftArtwork = sanitizeSelectedNftArtwork(selectedNftArtwork);
       const persistence = resolveTurnPersistence(body);
       const ctx = requireExecutionContext();
-      if (
-        typeof solanaOwnerAddress === 'string' &&
-        /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(solanaOwnerAddress.trim())
-      ) {
-        const cleanSolOwner = solanaOwnerAddress.trim();
-        bindSolanaOwnerForUser(
-          [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
-          cleanSolOwner
-        );
-        void bindSolanaVaultForAuthenticatedUser({
-          ownerAddress: cleanSolOwner,
-          user: { ...ctx.user, vaultId: ctx.vaultId },
-        }).catch(() => {});
-      }
       const stellarKeys = [
         ctx.user.gmail,
         ctx.user.address,
@@ -278,14 +259,8 @@ export class AgentController {
             ...(orchOutcome.pendingTrustedRecipient
               ? { pendingTrustedRecipient: orchOutcome.pendingTrustedRecipient }
               : {}),
-            ...(orchOutcome.pendingSolanaPtbPolicy
-              ? { pendingSolanaPtbPolicy: orchOutcome.pendingSolanaPtbPolicy }
-              : {}),
             ...(orchOutcome.pendingStellarZkIntent
               ? { pendingStellarZkIntent: orchOutcome.pendingStellarZkIntent }
-              : {}),
-            ...(orchOutcome.pendingSolanaZkIntent
-              ? { pendingSolanaZkIntent: orchOutcome.pendingSolanaZkIntent }
               : {}),
             ...(orchOutcome.pendingNearIntentsSwap
               ? { pendingNearIntentsSwap: orchOutcome.pendingNearIntentsSwap }

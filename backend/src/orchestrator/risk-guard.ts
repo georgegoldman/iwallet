@@ -180,10 +180,8 @@ export function evaluateRiskGuard(
 
   const isNonSuiChainCommit =
     task.specialist === 'stellar' ||
-    task.specialist === 'solana' ||
     task.specialist === 'offramp' ||
     task.capability === 'stellar_prepare_zk_transfer' ||
-    task.capability === 'solana_prepare_zk_transfer' ||
     task.capability === 'near_intents_prepare_swap' ||
     task.capability === 'naira_offramp_create';
 

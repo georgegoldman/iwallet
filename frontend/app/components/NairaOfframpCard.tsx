@@ -11,6 +11,7 @@ import {
 } from '../lib/professionalReceipt';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
+import AppleOptionPicker from './AppleOptionPicker';
 
 export interface NigerianBankOption {
   code: string;
@@ -94,6 +95,7 @@ export interface NairaOfframpCardProps {
   userDisplayName?: string | null;
   isMobile?: boolean;
   compact?: boolean;
+  onOpenKycSettings?: () => void;
   onQuickVaultSend?: (payload: QuickVaultSendPayload) => void;
   onOrderCompleted?: (order: LinqOfframpOrderClient) => void;
 }
@@ -159,6 +161,7 @@ export default function NairaOfframpCard({
   userDisplayName,
   isMobile = false,
   compact = false,
+  onOpenKycSettings,
   onQuickVaultSend,
   onOrderCompleted,
 }: NairaOfframpCardProps) {
@@ -183,11 +186,7 @@ export default function NairaOfframpCard({
   const [configured, setConfigured] = useState<boolean | null>(null);
 
   const [needsKyc, setNeedsKyc] = useState<boolean>(false);
-  const [kycFirstName, setKycFirstName] = useState<string>('');
-  const [kycLastName, setKycLastName] = useState<string>('');
-  const [kycEmail, setKycEmail] = useState<string>(userEmail || '');
-  const [kycPhone, setKycPhone] = useState<string>('');
-  const [kycNin, setKycNin] = useState<string>('');
+  const [kycVerified, setKycVerified] = useState<boolean | null>(null);
 
   const [busy, setBusy] = useState<boolean>(false);
   const [checkingStatus, setCheckingStatus] = useState<boolean>(false);
@@ -206,10 +205,6 @@ export default function NairaOfframpCard({
     setBankCode(saved.bankCode);
     setBankAccount(saved.bankAccount);
     setAccountName(saved.accountName);
-    const parts = String(userDisplayName || '').trim().split(/\s+/).filter(Boolean);
-    if (parts.length > 0 && !kycFirstName) setKycFirstName(parts[0]!);
-    if (parts.length > 1 && !kycLastName) setKycLastName(parts.slice(1).join(' '));
-    if (userEmail && !kycEmail) setKycEmail(userEmail);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -217,7 +212,7 @@ export default function NairaOfframpCard({
     setAssetChoice(defaultChain === 'stellar' ? 'stellar_xlm' : 'sui_usdc');
   }, [defaultChain]);
 
-  // Fetch Nigerian bank directory + user's recent offramp history
+  // Fetch Nigerian bank directory, KYC status + user's recent offramp history
   useEffect(() => {
     let cancelled = false;
     const baseUrl = getBackendBaseUrl();
@@ -228,7 +223,10 @@ export default function NairaOfframpCard({
       backendFetch(`${baseUrl}/api/naira/offramp/orders`, { cache: 'no-store' })
         .then((r) => r.json().catch(() => null))
         .catch(() => null),
-    ]).then(([banksJson, ordersJson]) => {
+      backendFetch(`${baseUrl}/api/naira/customer/status`, { cache: 'no-store' })
+        .then((r) => r.json().catch(() => null))
+        .catch(() => null),
+    ]).then(([banksJson, ordersJson, statusJson]) => {
       if (cancelled) return;
       if (Array.isArray(banksJson?.banks) && banksJson.banks.length > 0) {
         setBanks(banksJson.banks as NigerianBankOption[]);
@@ -238,6 +236,11 @@ export default function NairaOfframpCard({
       }
       if (Array.isArray(ordersJson?.orders)) {
         setHistoryOrders(ordersJson.orders as LinqOfframpOrderClient[]);
+      }
+      if (statusJson?.ok) {
+        const isVerified = Boolean(statusJson.verified);
+        setKycVerified(isVerified);
+        setNeedsKyc(statusJson.configured !== false && !isVerified);
       }
     });
     return () => {
@@ -417,20 +420,10 @@ export default function NairaOfframpCard({
       return;
     }
 
-    const cleanNin = kycNin.replace(/\D/g, '');
-    if (needsKyc) {
-      if (!kycFirstName.trim() || !kycLastName.trim()) {
-        setError('Enter your legal first and last name for one-time Linq NIN verification.');
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(kycEmail.trim())) {
-        setError('Enter a valid email address for Linq verification.');
-        return;
-      }
-      if (!/^\d{11}$/.test(cleanNin)) {
-        setError('Enter your 11-digit Nigerian NIN to unlock Naira cash-outs.');
-        return;
-      }
+    if (kycVerified === false || needsKyc) {
+      setNeedsKyc(true);
+      setError('Complete your one-time Identity & KYC verification in Settings before cashing out to a Nigerian bank account.');
+      return;
     }
 
     // Persist bank details for instant 1-tap reuse next time
@@ -462,24 +455,16 @@ export default function NairaOfframpCard({
           ...(accountName.trim() ? { accountName: accountName.trim() } : {}),
           refundAddress: effectiveRefundAddress,
           currency: 'NGN',
-          ...(needsKyc
-            ? {
-                firstName: kycFirstName.trim(),
-                lastName: kycLastName.trim(),
-                email: kycEmail.trim().toLowerCase(),
-                phone: kycPhone.trim() || undefined,
-                nin: cleanNin,
-              }
-            : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (res.status === 428 || json?.code === 'kyc_required') {
+        setKycVerified(false);
         setNeedsKyc(true);
         setError(
           String(
             json?.error ||
-              'One-time Nigerian NIN verification is required by Linq before cashing out to a bank account.'
+              'Complete your one-time Identity & KYC verification in Settings before cashing out to a bank account.'
           )
         );
         return;
@@ -488,8 +473,8 @@ export default function NairaOfframpCard({
         throw new Error(json?.error || json?.message || 'Unable to create ₦ Naira cash-out order.');
       }
       const created = json.order as LinqOfframpOrderClient;
+      setKycVerified(true);
       setNeedsKyc(false);
-      setKycNin('');
       setActiveOrder(created);
       setHistoryOrders((prev) => [created, ...prev.filter((o) => o.id !== created.id)].slice(0, 30));
       // Immediately fund from the user's vault (auto-aggregating Sui + Stellar if needed) — zero manual send!
@@ -953,6 +938,7 @@ export default function NairaOfframpCard({
               {!activeOrder.terminal && onQuickVaultSend && (
                 <button
                   type="button"
+                  className="iw-hig-btn-fiat"
                   onClick={() =>
                     onQuickVaultSend({
                       chain: activeOrder.chain,
@@ -965,18 +951,7 @@ export default function NairaOfframpCard({
                       bankAccount: activeOrder.bankAccount,
                     })
                   }
-                  style={{
-                    flex: '1 1 200px',
-                    minHeight: 44,
-                    padding: '0 16px',
-                    borderRadius: 'var(--hig-radius-pill, 9999px)',
-                    border: 'none',
-                    background: 'var(--hig-green)',
-                    color: '#ffffff',
-                    fontSize: 13.5,
-                    fontWeight: 640,
-                    cursor: 'pointer',
-                  }}
+                  style={{ flex: '1 1 200px', fontSize: 13.5 }}
                 >
                   Send {activeOrder.amountStableCoin} {activeOrder.coin === 'xlm' ? 'XLM' : 'USDC'} from My Vault →
                 </button>
@@ -986,35 +961,17 @@ export default function NairaOfframpCard({
                 <>
                   <button
                     type="button"
+                    className="iw-hig-btn-fiat"
                     onClick={() => printProfessionalReceipt(buildOfframpReceipt(activeOrder))}
-                    style={{
-                      flex: 1,
-                      minHeight: 42,
-                      borderRadius: 'var(--hig-radius-pill, 9999px)',
-                      border: 'none',
-                      background: 'var(--hig-green)',
-                      color: '#ffffff',
-                      fontSize: 13.5,
-                      fontWeight: 620,
-                      cursor: 'pointer',
-                    }}
+                    style={{ flex: 1, minHeight: 42, fontSize: 13.5 }}
                   >
                     Print / Save PDF Receipt
                   </button>
                   <button
                     type="button"
+                    className="iw-hig-btn-secondary"
                     onClick={() => downloadProfessionalReceipt(buildOfframpReceipt(activeOrder))}
-                    style={{
-                      minHeight: 42,
-                      padding: '0 14px',
-                      borderRadius: 'var(--hig-radius-pill, 9999px)',
-                      border: '1px solid var(--hig-separator)',
-                      background: 'var(--hig-surface)',
-                      color: 'var(--hig-label)',
-                      fontSize: 13,
-                      fontWeight: 560,
-                      cursor: 'pointer',
-                    }}
+                    style={{ minHeight: 42 }}
                   >
                     Download
                   </button>
@@ -1022,19 +979,13 @@ export default function NairaOfframpCard({
               ) : (
                 <button
                   type="button"
+                  className={onQuickVaultSend ? 'iw-hig-btn-secondary' : 'iw-hig-btn-primary'}
                   disabled={checkingStatus}
                   onClick={() => void handleCheckStatus()}
                   style={{
                     flex: onQuickVaultSend ? '0 1 auto' : 1,
                     minHeight: 42,
-                    padding: '0 14px',
-                    borderRadius: 'var(--hig-radius-pill, 9999px)',
-                    border: onQuickVaultSend ? '1px solid var(--hig-separator)' : 'none',
-                    background: onQuickVaultSend ? 'var(--hig-surface)' : 'var(--hig-tint)',
-                    color: onQuickVaultSend ? 'var(--hig-label)' : '#ffffff',
-                    fontSize: 13,
-                    fontWeight: 600,
-                    cursor: checkingStatus ? 'wait' : 'pointer',
+                    cursor: checkingStatus ? 'wait' : undefined,
                   }}
                 >
                   {checkingStatus ? 'Checking…' : 'Check Status'}
@@ -1043,21 +994,12 @@ export default function NairaOfframpCard({
 
               <button
                 type="button"
+                className="iw-hig-btn-secondary"
                 onClick={() => {
                   setActiveOrder(null);
                   setError(null);
                 }}
-                style={{
-                  minHeight: 42,
-                  padding: '0 14px',
-                  borderRadius: 'var(--hig-radius-pill, 9999px)',
-                  border: '1px solid var(--hig-separator)',
-                  background: 'var(--hig-surface)',
-                  color: 'var(--hig-label)',
-                  fontSize: 13,
-                  fontWeight: 560,
-                  cursor: 'pointer',
-                }}
+                style={{ minHeight: 42 }}
               >
                 New Cash Out
               </button>
@@ -1165,15 +1107,84 @@ export default function NairaOfframpCard({
             );
           })}
         </div>
+      ) : kycVerified === false || needsKyc ? (
+        /* Apple HIG Settings KYC Gate (KYC lives in Settings → Identity & KYC) */
+        <div
+          style={{
+            padding: '20px 18px',
+            borderRadius: 16,
+            background: compact ? 'var(--hig-surface)' : 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            textAlign: 'center',
+            gap: 12,
+          }}
+        >
+          <div
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 14,
+              background: 'var(--hig-fill-secondary)',
+              color: 'var(--hig-label)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="5" width="20" height="14" rx="2.5" />
+              <circle cx="8.5" cy="11.5" r="2.2" />
+              <path d="M5.5 16c.8-1.4 2-2 3-2s2.2.6 3 2" />
+              <line x1="14.5" y1="10" x2="19" y2="10" />
+              <line x1="14.5" y1="14" x2="18" y2="14" />
+            </svg>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ fontSize: 16, fontWeight: 650, color: 'var(--hig-label)', letterSpacing: '-0.02em' }}>
+              Identity Verification Required
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--hig-label-secondary)', lineHeight: 1.5, maxWidth: 340 }}>
+              Complete your one-time Nigerian NIN verification in Settings to unlock instant ₦ Naira bank cash-outs and deposits.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="iw-hig-btn-primary"
+            onClick={() => {
+              if (onOpenKycSettings) {
+                onOpenKycSettings();
+              } else if (typeof window !== 'undefined') {
+                window.location.assign('/settings?tab=kyc');
+              }
+            }}
+            style={{
+              width: '100%',
+              minHeight: 46,
+              fontSize: 14.5,
+              cursor: 'pointer',
+            }}
+          >
+            Verify Identity in Settings →
+          </button>
+          <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>
+            Crypto transfers on Sui, Stellar &amp; 39+ networks never require KYC.
+          </div>
+        </div>
       ) : (
         /* Create Offramp Order Form */
         <>
           {/* Source Vault & Asset Selector */}
           <div
+            role="tablist"
+            aria-label="Source asset for Naira cash out"
+            className="iw-hig-segmented"
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: 6,
+              width: '100%',
             }}
           >
             {(
@@ -1188,24 +1199,19 @@ export default function NairaOfframpCard({
                 <button
                   key={opt.id}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="iw-hig-segmented-item"
+                  data-active={active ? 'true' : 'false'}
                   onClick={() => {
                     setAssetChoice(opt.id);
                     setError(null);
                   }}
                   style={{
-                    minHeight: 38,
+                    minHeight: 36,
                     padding: '0 8px',
-                    borderRadius: 10,
-                    border: `1px solid ${active ? 'var(--hig-tint-border)' : 'var(--hig-separator)'}`,
-                    background: active ? 'var(--hig-tint-soft)' : 'var(--hig-surface)',
-                    color: 'var(--hig-label)',
-                    fontSize: 12,
-                    fontWeight: active ? 640 : 520,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 5,
-                    cursor: 'pointer',
+                    fontSize: 12.5,
+                    minWidth: 0,
                   }}
                 >
                   {opt.icon === 'sui' ? (
@@ -1364,26 +1370,16 @@ export default function NairaOfframpCard({
             </div>
 
             {/* Quick Presets */}
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {(inputUnit === 'usd' ? USD_PRESETS : NGN_PRESETS).map((preset) => {
                 const active = Number(amountInputStr) === preset;
                 return (
                   <button
                     key={preset}
                     type="button"
+                    className="iw-hig-chip"
+                    data-active={active ? 'true' : 'false'}
                     onClick={() => setAmountInputStr(String(preset))}
-                    style={{
-                      minHeight: 28,
-                      padding: '0 10px',
-                      borderRadius: 999,
-                      border: `1px solid ${active ? 'var(--hig-tint-border)' : 'var(--hig-separator)'}`,
-                      background: active ? 'var(--hig-tint-soft)' : 'var(--hig-surface)',
-                      color: active ? 'var(--hig-tint)' : 'var(--hig-label-secondary)',
-                      fontSize: 12,
-                      fontWeight: active ? 640 : 540,
-                      cursor: 'pointer',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
                   >
                     {inputUnit === 'usd' ? `$${preset}` : `₦${preset.toLocaleString('en-NG')}`}
                   </button>
@@ -1431,18 +1427,20 @@ export default function NairaOfframpCard({
                 <label htmlFor="iw-offramp-bank" className="iw-offramp-lbl">
                   Nigerian Bank
                 </label>
-                <select
+                <AppleOptionPicker
                   id="iw-offramp-bank"
-                  className="iw-offramp-inp"
+                  variant="inline"
+                  title="Select Nigerian Bank"
+                  placeholder="Choose bank"
+                  searchable
+                  searchPlaceholder="Search bank (GTBank, OPay, Kuda, Access…)"
                   value={bankCode}
-                  onChange={(e) => setBankCode(e.target.value)}
-                >
-                  {banks.map((b) => (
-                    <option key={b.code} value={b.code}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setBankCode(val)}
+                  options={banks.map((b) => ({
+                    value: b.code,
+                    label: b.name,
+                  }))}
+                />
               </div>
               <div className="iw-offramp-cell">
                 <div
@@ -1584,84 +1582,6 @@ export default function NairaOfframpCard({
             )}
           </div>
 
-          {/* Inline 1-Time NIN Verification ONLY if Linq returns 428 / kyc_required */}
-          {needsKyc && (
-            <div className="iw-offramp-group">
-              <div className="iw-offramp-row-2">
-                <div className="iw-offramp-cell">
-                  <label htmlFor="iw-offramp-kyc-fn" className="iw-offramp-lbl">
-                    First name
-                  </label>
-                  <input
-                    id="iw-offramp-kyc-fn"
-                    type="text"
-                    className="iw-offramp-inp"
-                    value={kycFirstName}
-                    onChange={(e) => setKycFirstName(e.target.value)}
-                    placeholder="Ada"
-                  />
-                </div>
-                <div className="iw-offramp-cell">
-                  <label htmlFor="iw-offramp-kyc-ln" className="iw-offramp-lbl">
-                    Last name
-                  </label>
-                  <input
-                    id="iw-offramp-kyc-ln"
-                    type="text"
-                    className="iw-offramp-inp"
-                    value={kycLastName}
-                    onChange={(e) => setKycLastName(e.target.value)}
-                    placeholder="Okafor"
-                  />
-                </div>
-              </div>
-              <div className="iw-offramp-row-2">
-                <div className="iw-offramp-cell">
-                  <label htmlFor="iw-offramp-kyc-em" className="iw-offramp-lbl">
-                    Email
-                  </label>
-                  <input
-                    id="iw-offramp-kyc-em"
-                    type="email"
-                    className="iw-offramp-inp"
-                    value={kycEmail}
-                    onChange={(e) => setKycEmail(e.target.value)}
-                    placeholder="ada@gmail.com"
-                  />
-                </div>
-                <div className="iw-offramp-cell">
-                  <label htmlFor="iw-offramp-kyc-ph" className="iw-offramp-lbl">
-                    Phone
-                  </label>
-                  <input
-                    id="iw-offramp-kyc-ph"
-                    type="tel"
-                    className="iw-offramp-inp"
-                    value={kycPhone}
-                    onChange={(e) => setKycPhone(e.target.value)}
-                    placeholder="08012345678"
-                  />
-                </div>
-              </div>
-              <div className="iw-offramp-cell">
-                <label htmlFor="iw-offramp-kyc-nin" className="iw-offramp-lbl">
-                  11-digit Nigerian NIN ({kycNin.length}/11)
-                </label>
-                <input
-                  id="iw-offramp-kyc-nin"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={11}
-                  className="iw-offramp-inp"
-                  style={{ fontFamily: 'var(--iw-font-mono)' }}
-                  value={kycNin}
-                  onChange={(e) => setKycNin(e.target.value.replace(/\D/g, '').slice(0, 11))}
-                  placeholder="12345678901"
-                />
-              </div>
-            </div>
-          )}
-
           {error && (
             <div
               role="alert"
@@ -1681,19 +1601,14 @@ export default function NairaOfframpCard({
 
           <button
             type="button"
+            className="iw-hig-btn-fiat"
             disabled={busy}
             onClick={() => void handleCreateOfframp()}
             style={{
               width: '100%',
               minHeight: 46,
-              borderRadius: 'var(--hig-radius-pill, 9999px)',
-              border: 'none',
-              background: 'var(--hig-green)',
-              color: '#ffffff',
               fontSize: 14.5,
-              fontWeight: 620,
-              letterSpacing: '-0.01em',
-              cursor: busy ? 'wait' : 'pointer',
+              cursor: busy ? 'wait' : undefined,
             }}
           >
             {busy

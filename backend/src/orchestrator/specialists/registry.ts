@@ -267,13 +267,11 @@ function mapTurnResultToTaskResult(
   const hasPendingZkOnly =
     ((Array.isArray(turnRes.pendingZkIntents) && turnRes.pendingZkIntents.length > 0) ||
       Boolean(turnRes.pendingStellarZkIntent) ||
-      Boolean(turnRes.pendingSolanaZkIntent) ||
       Boolean(turnRes.pendingNearIntentsSwap)) &&
     (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
   const hasPendingPasskeyOnly =
     (turnRes.pendingOwnerSend?.mode === 'prepared' ||
-      Boolean(turnRes.pendingTrustedRecipient) ||
-      Boolean(turnRes.pendingSolanaPtbPolicy)) &&
+      Boolean(turnRes.pendingTrustedRecipient)) &&
     (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
 
   let status: TaskResult['status'] = 'done';
@@ -305,9 +303,7 @@ function mapTurnResultToTaskResult(
     pendingZkIntents: turnRes.pendingZkIntents || [],
     pendingOwnerSend: turnRes.pendingOwnerSend ?? null,
     pendingTrustedRecipient: turnRes.pendingTrustedRecipient ?? null,
-    pendingSolanaPtbPolicy: turnRes.pendingSolanaPtbPolicy ?? null,
     pendingStellarZkIntent: turnRes.pendingStellarZkIntent ?? null,
-    pendingSolanaZkIntent: turnRes.pendingSolanaZkIntent ?? null,
     pendingNearIntentsSwap: turnRes.pendingNearIntentsSwap ?? null,
     pendingDeposit: turnRes.pendingDeposit ?? null,
     policyId: turnRes.policyId || '',

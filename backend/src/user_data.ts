@@ -2116,19 +2116,15 @@ import {
 } from './live-voice/voice-persona.js';
 import {
   SUI_NETWORK,
-  getSolanaCluster,
-  normalizeSolanaCluster,
   getStellarNetwork,
   normalizeStellarNetwork,
   normalizeSuiNetwork,
-  type SolanaClusterId,
   type StellarNetworkId,
   type SuiNetworkId,
 } from './utils/constants.js';
 
 export interface UserChainNetworks {
   sui: SuiNetworkId;
-  solana: SolanaClusterId;
   stellar: StellarNetworkId;
 }
 
@@ -2137,7 +2133,6 @@ export function normalizeUserChainNetworks(
 ): UserChainNetworks {
   return {
     sui: normalizeSuiNetwork(raw?.sui, SUI_NETWORK),
-    solana: normalizeSolanaCluster(raw?.solana, getSolanaCluster()),
     stellar: normalizeStellarNetwork(raw?.stellar, getStellarNetwork()),
   };
 }
@@ -2319,10 +2314,6 @@ export async function saveUserChainNetworksToDb(
       update && typeof update.sui === 'string'
         ? normalizeSuiNetwork(update.sui, prevNetworks.sui)
         : prevNetworks.sui,
-    solana:
-      update && typeof update.solana === 'string'
-        ? normalizeSolanaCluster(update.solana, prevNetworks.solana)
-        : prevNetworks.solana,
     stellar:
       update && typeof update.stellar === 'string'
         ? normalizeStellarNetwork(update.stellar, prevNetworks.stellar)

@@ -229,7 +229,7 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     const timeoutOut = await timeoutOrch.submit({
       user: TEST_USER,
       sessionId: 'sess-timeout',
-      request: 'send 2 SUI to @david',
+      request: 'check SUI price and then send 2 SUI to @david',
       sourceTool: 'execute_iwallet_action',
       sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-timeout'),
       history: [],
@@ -849,14 +849,14 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     );
     bridge.attachGeminiSession(fakeGemini, 'gemini-live-test', 'Charon');
 
-    // 1. Start slow send ("send 2 SUI to @david")
+    // 1. Start slow compound send so mock planner spawns t_slow ("check SUI price and then send 2 SUI to @david")
     const slowCallPromise = bridge.handleGeminiServerMessage({
       toolCall: {
         functionCalls: [
           {
             id: 'fc-send-2',
             name: 'execute_iwallet_action',
-            args: { request: 'Send 2 SUI to @david' },
+            args: { request: 'Check SUI price and then send 2 SUI to @david' },
           },
         ],
       },
@@ -1269,8 +1269,8 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     assert.equal(compactXlmTask?.kind, 'commit');
 
     const solSendTask = detectDirectSingleCommitFastLane('send 1 sol to @test2');
-    assert.equal(solSendTask?.specialist, 'solana');
-    assert.equal(solSendTask?.capability, 'solana_prepare_zk_transfer');
+    assert.equal(solSendTask?.specialist, 'wallet');
+    assert.equal(solSendTask?.capability, 'near_intents_prepare_swap');
     assert.equal(solSendTask?.kind, 'commit');
 
     const xlmSwapTask = detectDirectSingleCommitFastLane('swap 5 xlm to usdc');

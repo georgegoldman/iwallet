@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AuthController, isSecureRequest } from './auth.controller.js';
-import { AuthService, USER_SESSION_SECONDS } from './auth.service.js';
+import { AuthService, USER_SESSION_SECONDS, type Session } from './auth.service.js';
 import { createExecutionContext, runWithExecutionContext } from './user-context.js';
 
 function createMockRes() {
@@ -137,7 +137,7 @@ test('1,000 concurrent sign-ins stay isolated and logouts never affect other use
   const totalUsers = 1000;
   const logoutCount = 200;
 
-  const sessions = await Promise.all(
+  const rawResults = await Promise.all(
     Array.from({ length: totalUsers }, (_, idx) =>
       auth.loginWithGoogle(`tok-${idx}`, {
         expectedNonce: `nonce-${idx}`,
@@ -158,6 +158,10 @@ test('1,000 concurrent sign-ins stay isolated and logouts never affect other use
       })
     )
   );
+  const sessions: Session[] = rawResults.map((r) => {
+    assert.ok('token' in r, 'existing user login must return a Session');
+    return r;
+  });
 
   assert.equal(sessions.length, totalUsers);
   const uniqueJtis = new Set(sessions.map((s) => s.jti));

@@ -97,10 +97,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --hig-label-tertiary: #86868b;
             --hig-separator: rgba(60, 60, 67, 0.12);
             --hig-separator-opaque: #d2d2d7;
-            --hig-tint: #d42b00;
-            --hig-tint-soft: rgba(212, 43, 0, 0.1);
-            --hig-tint-border: rgba(212, 43, 0, 0.34);
+            --hig-tint: #18181b;
+            --hig-tint-fg: #ffffff;
+            --hig-tint-hover: #27272a;
+            --hig-tint-soft: rgba(24, 24, 27, 0.08);
+            --hig-tint-border: rgba(24, 24, 27, 0.24);
+            --hig-tint-ring: rgba(24, 24, 27, 0.16);
+            --hig-tint-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
             --hig-green: #248a3d;
+            --hig-green-btn: #248a3d;
             --hig-green-soft: rgba(36, 138, 61, 0.1);
             --hig-green-border: rgba(36, 138, 61, 0.3);
             --hig-orange: #b25000;
@@ -115,16 +120,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --hig-radius-pill: 9999px;
             --hig-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
 
-            /* Canonical iWallet Vermilion P-Scale derived from logo #fb3401 */
-            --iw-p50: #ffefe9;
-            --iw-p75: #ffd6c7;
-            --iw-p100: #ffa88c;
-            --iw-p200: #ff6d42;
-            --iw-p300: #fb3401;
-            --iw-p400: #d42b00;
-            --iw-p500: #9e2000;
-            --iw-p600: #330a00;
-            --iw-p700: #1c0600;
+            /* Signature logo mark orange reserved strictly for the iw emblem; Obsidian Slate for UI accents */
+            --iw-logo-orange: #fb3401;
+            --iw-p50: #f4f4f5;
+            --iw-p75: #e4e4e7;
+            --iw-p100: #d4d4d8;
+            --iw-p200: #52525b;
+            --iw-p300: #18181b;
+            --iw-p400: #111113;
+            --iw-p500: #09090b;
+            --iw-p600: #09090b;
+            --iw-p700: #000000;
             /* Semantic aliases */
             --iw-brand-50: var(--iw-p50);
             --iw-brand-100: var(--iw-p75);
@@ -137,11 +143,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --iw-brand-800: var(--iw-p600);
             --iw-brand-900: var(--iw-p700);
             --iw-brand-950: var(--iw-p700);
-            --iw-brand-surface: rgba(251, 52, 1, 0.1);
-            --iw-brand-surface-strong: rgba(251, 52, 1, 0.18);
-            --iw-brand-border: rgba(251, 52, 1, 0.3);
-            --iw-brand-border-strong: rgba(251, 52, 1, 0.5);
-            --iw-brand-glow: rgba(251, 52, 1, 0.22);
+            --iw-brand-surface: rgba(24, 24, 27, 0.08);
+            --iw-brand-surface-strong: rgba(24, 24, 27, 0.14);
+            --iw-brand-border: rgba(24, 24, 27, 0.22);
+            --iw-brand-border-strong: rgba(24, 24, 27, 0.42);
+            --iw-brand-glow: rgba(15, 23, 42, 0.16);
             /* System-wide Apple HIG Light aliases */
             --iw-bg: var(--hig-bg);
             --iw-surface: var(--hig-surface-secondary);
@@ -163,8 +169,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --iw-bubble-out-border: var(--hig-separator);
             --iw-shimmer-base: rgba(118, 118, 128, 0.10);
             --iw-shimmer-hi: rgba(255, 255, 255, 0.80);
-            --iw-shimmer-accent-base: rgba(212, 43, 0, 0.12);
-            --iw-shimmer-accent-hi: rgba(212, 43, 0, 0.24);
+            --iw-shimmer-accent-base: rgba(24, 24, 27, 0.09);
+            --iw-shimmer-accent-hi: rgba(24, 24, 27, 0.18);
           }
           html[data-theme="dark"] {
             /* Refined Graphite Slate Dark Mode — Elevated Charcoal Depth (Zero Pitch-Black Void) */
@@ -180,10 +186,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --hig-label-tertiary: #7d8699;
             --hig-separator: rgba(255, 255, 255, 0.09);
             --hig-separator-opaque: #2f3646;
-            --hig-tint: #fb3401;
-            --hig-tint-soft: rgba(251, 52, 1, 0.16);
-            --hig-tint-border: rgba(251, 52, 1, 0.44);
+            --hig-tint: #f3f5f9;
+            --hig-tint-fg: #0f1117;
+            --hig-tint-hover: #ffffff;
+            --hig-tint-soft: rgba(243, 245, 249, 0.12);
+            --hig-tint-border: rgba(243, 245, 249, 0.28);
+            --hig-tint-ring: rgba(243, 245, 249, 0.20);
+            --hig-tint-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
             --hig-green: #34d399;
+            --hig-green-btn: #16a34a;
             --hig-green-soft: rgba(52, 211, 153, 0.14);
             --hig-green-border: rgba(52, 211, 153, 0.34);
             --hig-orange: #fbbf24;
@@ -191,6 +202,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --hig-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
             --hig-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
             --hig-shadow-sheet: 0 24px 64px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+            --iw-p50: rgba(243, 245, 249, 0.08);
+            --iw-p75: rgba(243, 245, 249, 0.14);
+            --iw-p100: #cbd5e1;
+            --iw-p200: #e2e8f0;
+            --iw-p300: #f3f5f9;
+            --iw-p400: #ffffff;
+            --iw-p500: #e2e8f0;
+            --iw-brand-surface: rgba(243, 245, 249, 0.10);
+            --iw-brand-surface-strong: rgba(243, 245, 249, 0.16);
+            --iw-brand-border: rgba(243, 245, 249, 0.24);
+            --iw-brand-border-strong: rgba(243, 245, 249, 0.42);
+            --iw-brand-glow: rgba(0, 0, 0, 0.34);
 
             --iw-bg: var(--hig-bg);
             --iw-surface: var(--hig-surface);
@@ -212,11 +236,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --iw-bubble-out-border: var(--hig-separator);
             --iw-shimmer-base: rgba(148, 163, 184, 0.14);
             --iw-shimmer-hi: rgba(255, 255, 255, 0.12);
-            --iw-shimmer-accent-base: rgba(251, 52, 1, 0.16);
-            --iw-shimmer-accent-hi: rgba(251, 52, 1, 0.30);
+            --iw-shimmer-accent-base: rgba(243, 245, 249, 0.10);
+            --iw-shimmer-accent-hi: rgba(243, 245, 249, 0.20);
           }
           ::selection {
-            background: rgba(212, 43, 0, 0.18);
+            background: var(--hig-tint-soft);
             color: var(--hig-label);
           }
           :where(a, button, select):focus-visible {
@@ -238,9 +262,255 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             -webkit-appearance: none;
             margin: 0;
           }
-          /* Apple HIG subtle tactile feedback & smooth font rendering platform-wide */
+          /* Hide native browser search clear icon so custom Apple HIG clear controls never duplicate */
+          input[type="search"]::-webkit-search-decoration,
+          input[type="search"]::-webkit-search-cancel-button,
+          input[type="search"]::-webkit-search-results-button,
+          input[type="search"]::-webkit-search-results-decoration {
+            -webkit-appearance: none;
+            appearance: none;
+            display: none;
+          }
+          /* Apple HIG subtle tactile feedback, optical typography & mobile polish platform-wide */
+          html,
+          body {
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            text-rendering: optimizeLegibility;
+            -webkit-tap-highlight-color: transparent;
+          }
           button:not(:disabled):active {
             transform: scale(0.985);
+          }
+          /* Apple HIG Standard Button & Control System (Platform-Wide Consistency) */
+          .iw-hig-btn-primary {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            min-height: 44px;
+            padding: 0 20px;
+            border-radius: 9999px;
+            border: none;
+            background: var(--hig-tint);
+            color: var(--hig-tint-fg);
+            font-family: var(--iw-font-sans);
+            font-size: 14px;
+            font-weight: 600;
+            letter-spacing: -0.012em;
+            line-height: 1.2;
+            white-space: nowrap;
+            text-decoration: none;
+            box-shadow: var(--hig-tint-shadow);
+            cursor: pointer;
+            transition: transform 0.14s var(--hig-ease), filter 0.16s ease, background 0.16s ease, color 0.16s ease;
+          }
+          .iw-hig-btn-primary:hover:not(:disabled) {
+            filter: brightness(1.07);
+          }
+          .iw-hig-btn-primary:active:not(:disabled) {
+            transform: scale(0.98);
+          }
+          .iw-hig-btn-primary:disabled {
+            background: var(--hig-fill-secondary);
+            color: var(--hig-label-tertiary);
+            box-shadow: none;
+            cursor: not-allowed;
+          }
+          .iw-hig-btn-fiat {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            min-height: 44px;
+            padding: 0 20px;
+            border-radius: 9999px;
+            border: none;
+            background: var(--hig-green-btn, #248a3d);
+            color: #ffffff;
+            font-family: var(--iw-font-sans);
+            font-size: 14px;
+            font-weight: 600;
+            letter-spacing: -0.012em;
+            line-height: 1.2;
+            white-space: nowrap;
+            text-decoration: none;
+            box-shadow: 0 4px 16px rgba(36, 138, 61, 0.24);
+            cursor: pointer;
+            transition: transform 0.14s var(--hig-ease), filter 0.16s ease, background 0.16s ease;
+          }
+          .iw-hig-btn-fiat:hover:not(:disabled) {
+            filter: brightness(1.06);
+          }
+          .iw-hig-btn-fiat:active:not(:disabled) {
+            transform: scale(0.98);
+          }
+          .iw-hig-btn-fiat:disabled {
+            background: var(--hig-fill-secondary);
+            color: var(--hig-label-tertiary);
+            box-shadow: none;
+            cursor: not-allowed;
+          }
+          .iw-hig-btn-secondary {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-height: 36px;
+            padding: 0 15px;
+            border-radius: 9999px;
+            border: 1px solid var(--hig-separator);
+            background: var(--hig-fill-tertiary);
+            color: var(--hig-label);
+            font-family: var(--iw-font-sans);
+            font-size: 13px;
+            font-weight: 580;
+            letter-spacing: -0.01em;
+            line-height: 1.2;
+            white-space: nowrap;
+            text-decoration: none;
+            cursor: pointer;
+            transition: transform 0.14s var(--hig-ease), background 0.15s ease, border-color 0.15s ease;
+          }
+          .iw-hig-btn-secondary:hover:not(:disabled) {
+            background: var(--hig-fill-secondary);
+          }
+          .iw-hig-btn-secondary:active:not(:disabled) {
+            transform: scale(0.97);
+          }
+          .iw-hig-btn-secondary:disabled {
+            opacity: 0.48;
+            cursor: not-allowed;
+          }
+          .iw-hig-btn-destructive {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-height: 34px;
+            padding: 0 14px;
+            border-radius: 9999px;
+            border: 1px solid rgba(215, 0, 21, 0.24);
+            background: rgba(215, 0, 21, 0.08);
+            color: var(--hig-red);
+            font-family: var(--iw-font-sans);
+            font-size: 12.5px;
+            font-weight: 600;
+            letter-spacing: -0.01em;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: transform 0.14s var(--hig-ease), background 0.15s ease;
+          }
+          .iw-hig-btn-destructive:hover:not(:disabled) {
+            background: rgba(215, 0, 21, 0.14);
+          }
+          .iw-hig-btn-destructive:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+          }
+          .iw-hig-chip {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            min-height: 30px;
+            padding: 0 12px;
+            border-radius: 9999px;
+            border: 1px solid var(--hig-separator);
+            background: var(--hig-fill-tertiary);
+            color: var(--hig-label);
+            font-family: var(--iw-font-sans);
+            font-size: 12px;
+            font-weight: 560;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: transform 0.12s var(--hig-ease), background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+          }
+          .iw-hig-chip:hover:not(:disabled) {
+            background: var(--hig-fill-secondary);
+          }
+          .iw-hig-chip[data-active="true"] {
+            background: var(--hig-tint);
+            border-color: var(--hig-tint);
+            color: var(--hig-tint-fg);
+            font-weight: 620;
+          }
+          .iw-hig-chip:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+          }
+          .iw-hig-stepper-btn {
+            width: 36px;
+            height: 36px;
+            border-radius: 9999px;
+            border: 1px solid var(--hig-separator);
+            background: var(--hig-fill-tertiary);
+            color: var(--hig-label);
+            font-family: var(--iw-font-sans);
+            font-size: 17px;
+            font-weight: 500;
+            line-height: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            cursor: pointer;
+            transition: transform 0.12s var(--hig-ease), background 0.14s ease;
+          }
+          .iw-hig-stepper-btn:hover:not(:disabled) {
+            background: var(--hig-fill-secondary);
+          }
+          .iw-hig-stepper-btn:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+          }
+          .iw-hig-segmented {
+            display: inline-flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 3px;
+            padding: 3px;
+            border-radius: 9999px;
+            background: var(--hig-fill-secondary);
+          }
+          .iw-hig-segmented-item {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-height: 34px;
+            padding: 0 14px;
+            border-radius: 9999px;
+            border: none;
+            background: transparent;
+            color: var(--hig-label-secondary);
+            font-family: var(--iw-font-sans);
+            font-size: 13px;
+            font-weight: 560;
+            letter-spacing: -0.01em;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background 150ms var(--hig-ease), color 150ms ease, box-shadow 150ms ease;
+          }
+          .iw-hig-segmented-item:hover:not(:disabled) {
+            color: var(--hig-label);
+          }
+          .iw-hig-segmented-item[data-active="true"] {
+            background: var(--hig-surface);
+            color: var(--hig-label);
+            font-weight: 640;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+          }
+          .iw-hig-segmented-item:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+          }
+          @media (max-width: 600px) {
+            input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+            textarea {
+              font-size: max(16px, 1em);
+            }
           }
           ::-webkit-scrollbar {
             width: 7px;
@@ -450,14 +720,20 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               grid-template-columns: 1fr !important;
             }
             .luma-composer {
-              padding: 14px 14px 12px !important;
-              border-radius: 24px !important;
-              gap: 12px !important;
+              padding: 6px 8px !important;
+              border-radius: 26px !important;
+              gap: 6px !important;
             }
             .luma-header-actions {
-              gap: 6px !important;
-              flex-shrink: 1 !important;
+              gap: 4px !important;
+              flex-shrink: 0 !important;
               min-width: 0 !important;
+            }
+            .spatial-scroll-stream {
+              scrollbar-width: none;
+            }
+            .spatial-scroll-stream::-webkit-scrollbar {
+              display: none;
             }
             .luma-docs-pill {
               padding: 7px 11px !important;

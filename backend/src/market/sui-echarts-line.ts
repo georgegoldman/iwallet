@@ -72,6 +72,7 @@ export interface EChartsMarkLineItem {
   label: string;
   yValue: number;
   color: string;
+  labelPosition?: 'insideStartTop' | 'insideStartBottom' | 'insideEndTop' | 'insideEndBottom';
 }
 
 export interface EChartsLineChartSpec {
@@ -517,6 +518,7 @@ export function buildApacheEChartsOption(params: {
         data: markLines.map((ml) => ({
           name: ml.label,
           yAxis: ml.yValue,
+          ...(ml.labelPosition ? { label: { position: ml.labelPosition } } : {}),
           lineStyle: {
             color: ml.color,
             type: 'dashed',
@@ -794,6 +796,7 @@ export function buildApacheEChartsOption(params: {
         data: markLines.map((ml) => ({
           name: ml.label,
           yAxis: ml.yValue,
+          ...(ml.labelPosition ? { label: { position: ml.labelPosition } } : {}),
           lineStyle: {
             color: ml.color,
             type: 'dashed',
@@ -981,6 +984,7 @@ export async function buildOnChainEChartsLineSpec(
         label: `Spot ($${roundChartVal(overlay.spotPriceUsd)})`,
         yValue: roundChartVal(overlay.spotPriceUsd),
         color: 'rgba(248, 250, 252, 0.45)',
+        labelPosition: 'insideStartTop',
       },
     ];
     if (overlay.resistanceUsd && overlay.resistanceUsd > 0) {
@@ -988,6 +992,7 @@ export async function buildOnChainEChartsLineSpec(
         label: `R1 ($${roundChartVal(overlay.resistanceUsd)})`,
         yValue: roundChartVal(overlay.resistanceUsd),
         color: '#34d399',
+        labelPosition: 'insideEndTop',
       });
     }
     if (overlay.supportUsd && overlay.supportUsd > 0) {
@@ -995,6 +1000,7 @@ export async function buildOnChainEChartsLineSpec(
         label: `S1 ($${roundChartVal(overlay.supportUsd)})`,
         yValue: roundChartVal(overlay.supportUsd),
         color: '#38bdf8',
+        labelPosition: 'insideStartBottom',
       });
     }
     if (overlay.invalidationUsd && overlay.invalidationUsd > 0) {
@@ -1002,6 +1008,7 @@ export async function buildOnChainEChartsLineSpec(
         label: `Invalidation ($${roundChartVal(overlay.invalidationUsd)})`,
         yValue: roundChartVal(overlay.invalidationUsd),
         color: '#fb7185',
+        labelPosition: 'insideEndBottom',
       });
     }
 

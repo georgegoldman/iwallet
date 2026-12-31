@@ -1,6 +1,5 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Keypair, Transaction } from '@solana/web3.js';
 import {
   CANONICAL_ZERO_DEPLOY_EVM_CONTRACTS,
   EVM_CHAINS,
@@ -14,11 +13,6 @@ import {
   toChecksumEvmAddress,
 } from './evm-chains.js';
 import { EvmRailService } from './evm-rail.service.js';
-import {
-  SQUADS_V4_MAINNET_PROGRAM_ID,
-  SolanaVaultService,
-} from '../solana/solana-vault.service.js';
-import { CoinGeckoAnalystService } from '../solana/coingecko-analyst.service.js';
 
 const USER_EVM_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
 const SUI_32_BYTE_ADDR = '0x' + 'ab'.repeat(32);
@@ -210,51 +204,5 @@ describe('$0-Deployment Mainnet EVM Rail (Polygon, Base, BNB Chain, Arbitrum)', 
     assert.ok(hit);
     assert.equal(hit.txHash, mockTxHash);
     assert.equal(hit.paidAmount, 50);
-  });
-});
-
-describe('$0-Deployment Solana Mainnet Rail (Zero Custom Program Rent)', () => {
-  it('exposes $0-deploy Mainnet status with Squads v4 and prepares unsigned SOL & USDC transfers without custom program ID', async () => {
-    const solSvc = new SolanaVaultService(new CoinGeckoAnalystService());
-    const status = await solSvc.getZeroDeployStatus({ cluster: 'mainnet-beta' });
-    assert.equal(status.deploymentMode, 'zero_deploy_mainnet');
-    assert.equal(status.deploymentCostUsd, 0);
-    assert.equal(status.customProgramRequired, false);
-    assert.equal(status.preDeployedInfrastructure.squadsV4ProgramId, SQUADS_V4_MAINNET_PROGRAM_ID);
-
-    const sender = Keypair.generate().publicKey.toBase58();
-    const recipient = Keypair.generate().publicKey.toBase58();
-    const fakeBlockhash = Keypair.generate().publicKey.toBase58();
-
-    // Native SOL transfer on mainnet-beta (zero custom program required)
-    const solTx = await solSvc.prepareZeroDeployTransfer({
-      fromAddress: sender,
-      recipient,
-      amount: 1.25,
-      asset: 'SOL',
-      cluster: 'mainnet-beta',
-      blockhashOverride: { blockhash: fakeBlockhash, lastValidBlockHeight: 123456 },
-    });
-    assert.equal(solTx.deploymentMode, 'zero_deploy_mainnet');
-    assert.equal(solTx.deploymentCostUsd, 0);
-    assert.equal(solTx.asset, 'SOL');
-    assert.equal(solTx.decimals, 9);
-    const decodedSol = Transaction.from(Buffer.from(solTx.unsignedTxBase64, 'base64'));
-    assert.ok(decodedSol.instructions.length >= 1);
-
-    // SPL USDC transfer on mainnet-beta (creates dest ATA idempotently + TransferChecked)
-    const usdcTx = await solSvc.prepareZeroDeployTransfer({
-      fromAddress: sender,
-      recipient,
-      amount: 50,
-      asset: 'USDC',
-      cluster: 'mainnet-beta',
-      blockhashOverride: { blockhash: fakeBlockhash, lastValidBlockHeight: 123456 },
-    });
-    assert.equal(usdcTx.asset, 'USDC');
-    assert.equal(usdcTx.decimals, 6);
-    assert.equal(usdcTx.mint, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
-    const decodedUsdc = Transaction.from(Buffer.from(usdcTx.unsignedTxBase64, 'base64'));
-    assert.ok(decodedUsdc.instructions.length >= 2);
   });
 });

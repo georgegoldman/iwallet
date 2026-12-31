@@ -61,6 +61,7 @@ import {
   getUserRecordByAddressOrEmail,
   saveBulkPayoutDraftToDb,
   saveUserAgentVoiceIdentity,
+  saveUserRecordToDb,
 } from '../user_data.js';
 import {
   IWALLET_PACKAGE_ID,
@@ -99,6 +100,7 @@ import {
 } from './account-lifecycle.js';
 import { AuthService, USER_SESSION_SECONDS } from '../auth/auth.service.js';
 import { buildSessionCookieHeader, isSecureRequest } from '../auth/auth.controller.js';
+import { dispatchNewAccountWelcomeEmail } from '../auth/email-delivery.service.js';
 import { currentUser, getAuthPrincipalKey, requireUser } from '../auth/user-context.js';
 import {
   buildUserSponsoredTransaction,
@@ -479,6 +481,21 @@ export class AccountController {
         );
       }
 
+      // Inspect existing user record before onboarding so we only send the welcome email once
+      // when a brand-new account is created (never on repeated setups or re-links).
+      const preExistingUserRec = await getUserRecordByAddressOrEmail(user.gmail).catch(() => null);
+      let existingWelcomeEmailSentAt: string | null = null;
+      if (preExistingUserRec?.preferences_json) {
+        try {
+          const parsedPrefs = JSON.parse(preExistingUserRec.preferences_json);
+          if (typeof parsedPrefs?.welcomeEmailSentAt === 'string' && parsedPrefs.welcomeEmailSentAt) {
+            existingWelcomeEmailSentAt = parsedPrefs.welcomeEmailSentAt;
+          }
+        } catch {
+          // ignore malformed prefs
+        }
+      }
+
       const budgetCapMist = BigInt(Math.floor(Number(budgetCapSui || 0.5) * 1_000_000_000));
       const onboarded = await onboardGooglePasskeyUser({
         gmail: user.gmail,
@@ -536,6 +553,26 @@ export class AccountController {
         .toLowerCase()
         .replace(/\.iwallet\.sui$/i, '')
         .replace(/\.sui$/i, '');
+
+      // Send a one-time welcome email asynchronously once the new account is created
+      // (non-blocking — never delays or fails onboarding if email delivery is slow/offline).
+      if (!existingWelcomeEmailSentAt && onboarded.gmail) {
+        void dispatchNewAccountWelcomeEmail({
+          to: onboarded.gmail,
+          displayName: user.name || cleanCallName || null,
+          handle: claimedLabel || onboarded.iwalletSuinsSubname || onboarded.iwalletAgentName || cleanCallName || null,
+          suinsName: onboarded.iwalletSuinsName || null,
+          authMethod: user.method === 'email' ? 'email' : 'google',
+          alreadySentAt: existingWelcomeEmailSentAt,
+          markSent: async (sentAtIso) => {
+            await saveUserRecordToDb({
+              userAddress: onboarded.passkeyAddress,
+              gmailEmail: onboarded.gmail,
+              preferencesJson: JSON.stringify({ welcomeEmailSentAt: sentAtIso }),
+            });
+          },
+        });
+      }
       if (claimedLabel && onboarded.iwalletIdentityId) {
         try {
           await sb
@@ -1449,7 +1486,7 @@ export class AccountController {
       }
 
       const chainLower = String(rawChain || 'sui').trim().toLowerCase();
-      if (chainLower === 'stellar' || chainLower === 'solana') {
+      if (chainLower === 'stellar') {
         const xc = await resolveCrossChainRecipient({
           rawRecipient: q,
           chain: chainLower,

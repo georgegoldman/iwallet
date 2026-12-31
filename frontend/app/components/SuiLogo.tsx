@@ -1,19 +1,61 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
+
+const SUI_OFFICIAL_ICON_URL =
+  'https://cdn.jsdelivr.net/gh/0xa3k5/web3icons@main/packages/core/src/svgs/networks/background/sui.svg';
 
 export interface SuiLogoProps {
-  /** Rendered height in px (aspect ratio preserved at official sui.io 25.7862 : 32.9607) */
+  /** Rendered diameter/height in px */
   size?: number;
-  /** 'brand' = official Sui Blue (#4DA2FF), 'white' = #ffffff, 'dark' = #0f1117, 'current' = currentColor */
+  /** 'brand' = official international circular Sui badge, 'white' = #ffffff, 'dark' = #0f1117, 'current' = currentColor */
   variant?: 'brand' | 'white' | 'dark' | 'current';
 }
 
 /**
- * Official Sui Foundation water-droplet brand mark from https://www.sui.io/
- * (exact canonical vector geometry from logo-sui.svg, viewBox 0 0 25.79 32.97).
+ * Official international Sui network icon (`@web3icons/core` official full-bleed circular SVG
+ * for brand mode, with exact Sui Foundation vector mark fallback and monochrome variants).
  */
 export default function SuiLogo({ size = 18, variant = 'brand' }: SuiLogoProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (variant === 'brand' && !imgFailed) {
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: size,
+          height: size,
+          borderRadius: '50%',
+          overflow: 'hidden',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+          background: '#4DA2FF',
+        }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={SUI_OFFICIAL_ICON_URL}
+          alt=""
+          width={size}
+          height={size}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+          }}
+        />
+      </span>
+    );
+  }
+
   const height = size;
   const width = Number((size * (25.7862 / 32.9607)).toFixed(2));
   const fill =

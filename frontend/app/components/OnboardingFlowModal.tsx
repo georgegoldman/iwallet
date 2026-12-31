@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudioTheme } from '../providers';
 import { backendFetch } from '../lib/backendFetch';
@@ -25,10 +25,16 @@ import {
 } from '../lib/crossChainRefund';
 import IWalletLogo from './IWalletLogo';
 import NairaOfframpCard, { type QuickVaultSendPayload } from './NairaOfframpCard';
-import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 import { TokenLogo } from './TokenLogo';
+import {
+  CryptoAssetEmblem,
+  CryptoAssetPickerSheet,
+  FALLBACK_CRYPTO_OPTIONS,
+  useSupportedCryptoCatalog,
+  type SupportedCryptoOption,
+} from './CryptoAssetPickerSheet';
 
 export type OnboardingStep = 'terms' | 'deposit';
 
@@ -90,15 +96,13 @@ export interface OnboardingFlowModalProps {
   stellarOwnerAddress?: string | null;
   stellarNetworkLabel?: string;
   stellarComingSoon?: boolean;
-  solanaDepositAddress?: string | null;
-  solanaClusterLabel?: string;
-  solanaComingSoon?: boolean;
   payHandle?: string | null;
   evmDepositAddress?: string | null;
   cardanoDepositAddress?: string | null;
   onOpenMultiChainBind?: () => void;
-  onOpenSolanaBind?: () => void;
   onOpenCardanoBind?: () => void;
+  onOpenKycSettings?: () => void;
+  onBack?: () => void;
   onQuickVaultSend?: (payload: QuickVaultSendPayload) => void;
   initialMarketEmailsOptIn?: boolean;
   initialCashWaitlist?: boolean;
@@ -130,15 +134,13 @@ export default function OnboardingFlowModal({
   stellarOwnerAddress,
   stellarNetworkLabel = 'Stellar Mainnet',
   stellarComingSoon = false,
-  solanaDepositAddress,
-  solanaClusterLabel = 'Solana Mainnet',
-  solanaComingSoon = false,
   payHandle,
   evmDepositAddress,
   cardanoDepositAddress,
   onOpenMultiChainBind,
-  onOpenSolanaBind,
   onOpenCardanoBind,
+  onOpenKycSettings,
+  onBack,
   onQuickVaultSend,
   initialMarketEmailsOptIn = true,
   initialCashWaitlist = false,
@@ -163,6 +165,9 @@ export default function OnboardingFlowModal({
   const [cashWaitlistJoined, setCashWaitlistJoined] = useState(initialCashWaitlist);
 
   // Inbound Other Chains -> Sui or Stellar Vault via NEAR Intents 1Click (zero Connect Wallet!)
+  const { tokens: allNearIntentsTokens, chainCount: supportedChainCount } =
+    useSupportedCryptoCatalog();
+  const [niPickerOpen, setNiPickerOpen] = useState(false);
   const [niOriginKey, setNiOriginKey] = useState<string>('sol:SOL');
   const [niDestVault, setNiDestVault] = useState<'sui' | 'stellar'>('sui');
   const [niAmount, setNiAmount] = useState<string>('0.5');
@@ -336,19 +341,18 @@ export default function OnboardingFlowModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step]);
 
-  const OTHER_CHAIN_ORIGINS = [
-    { key: 'sol:SOL', asset: 'SOL', chain: 'sol', label: 'SOL · Solana', defaultAmt: '0.5' },
-    { key: 'bsc:BNB', asset: 'BNB', chain: 'bsc', label: 'BNB · BNB Chain', defaultAmt: '0.1' },
-    { key: 'base:USDC', asset: 'USDC', chain: 'base', label: 'USDC · Base', defaultAmt: '25' },
-    { key: 'pol:USDC', asset: 'USDC', chain: 'pol', label: 'USDC · Polygon', defaultAmt: '25' },
-    { key: 'arb:USDC', asset: 'USDC', chain: 'arb', label: 'USDC · Arbitrum', defaultAmt: '25' },
-    { key: 'eth:ETH', asset: 'ETH', chain: 'eth', label: 'ETH · Ethereum', defaultAmt: '0.05' },
-    { key: 'btc:BTC', asset: 'BTC', chain: 'btc', label: 'BTC · Bitcoin', defaultAmt: '0.001' },
-    { key: 'cardano:ADA', asset: 'ADA', chain: 'cardano', label: 'ADA · Cardano', defaultAmt: '50' },
-  ] as const;
+  const externalChainOrigins = useMemo<SupportedCryptoOption[]>(
+    () =>
+      allNearIntentsTokens.filter(
+        (t) => t.chain !== 'sui' && t.chain !== 'stellar' && !t.viaDexFallback
+      ),
+    [allNearIntentsTokens]
+  );
 
-  const activeNiOrigin =
-    OTHER_CHAIN_ORIGINS.find((o) => o.key === niOriginKey) || OTHER_CHAIN_ORIGINS[0]!;
+  const activeNiOrigin: SupportedCryptoOption =
+    externalChainOrigins.find((o) => o.id === niOriginKey) ||
+    externalChainOrigins[0] ||
+    FALLBACK_CRYPTO_OPTIONS.find((o) => o.id === 'sol:SOL')!;
 
   useEffect(() => {
     if (!open) return;
@@ -370,13 +374,6 @@ export default function OnboardingFlowModal({
         return evmDepositAddress;
       }
       if (
-        activeNiOrigin.chain === 'sol' &&
-        solanaDepositAddress &&
-        isValidCrossChainRefundAddress('sol', solanaDepositAddress)
-      ) {
-        return solanaDepositAddress;
-      }
-      if (
         activeNiOrigin.chain === 'cardano' &&
         cardanoDepositAddress &&
         isValidCrossChainRefundAddress('cardano', cardanoDepositAddress)
@@ -385,7 +382,7 @@ export default function OnboardingFlowModal({
       }
       return '';
     });
-  }, [open, activeNiOrigin.chain, evmDepositAddress, solanaDepositAddress, cardanoDepositAddress]);
+  }, [open, activeNiOrigin.chain, evmDepositAddress, cardanoDepositAddress]);
 
   if (!open || typeof document === 'undefined') return null;
 
@@ -396,10 +393,10 @@ export default function OnboardingFlowModal({
   const rowBorder = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
   const textPrimary = isDark ? '#f4f4f5' : '#0f1117';
   const textSecondary = isDark ? '#a1a1aa' : '#52525b';
-  const brandAccent = '#fb3401';
-  const brandAccentText = isDark ? '#ff8d69' : '#d42b00';
-  const brandAccentSoft = isDark ? 'rgba(251, 52, 1, 0.14)' : '#ffefe9';
-  const brandAccentBorder = isDark ? 'rgba(251, 52, 1, 0.45)' : 'rgba(251, 52, 1, 0.42)';
+  const brandAccent = 'var(--hig-tint)';
+  const brandAccentText = 'var(--hig-tint)';
+  const brandAccentSoft = 'var(--hig-tint-soft)';
+  const brandAccentBorder = 'var(--hig-tint-border)';
 
   const activeDepositComingSoon = depositChain === 'stellar' && stellarComingSoon;
   const activeDepositAddr =
@@ -421,7 +418,7 @@ export default function OnboardingFlowModal({
     const chosen = activeNiOrigin;
     const amt = Number(niAmount);
     if (!Number.isFinite(amt) || amt <= 0) {
-      setNiError(`Enter a valid ${chosen.asset} amount to receive.`);
+      setNiError(`Enter a valid ${chosen.symbol} amount to receive.`);
       return;
     }
     const cleanRefund = niRefundAddr.trim();
@@ -452,7 +449,7 @@ export default function OnboardingFlowModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          originAsset: chosen.asset,
+          originAsset: chosen.assetId || chosen.symbol,
           originChain: chosen.chain,
           destinationAsset: 'USDC',
           destinationChain: niDestVault,
@@ -471,15 +468,15 @@ export default function OnboardingFlowModal({
         throw new Error(
           json?.error ||
             json?.message ||
-            `Provide a valid ${chosen.chain.toUpperCase()} refund address (your sending wallet) so NEAR Intents can generate a deposit address.`
+            `Provide a valid ${chosen.chainLabel} refund address (your sending wallet) so NEAR Intents can generate a deposit address.`
         );
       }
       setNiDeposit({
         depositAddress: String(q.depositAddress),
         depositMemo: q.depositMemo || null,
         amountInFormatted: String(q.amountInFormatted || amt),
-        originSymbol: chosen.asset,
-        originChain: chosen.chain.toUpperCase(),
+        originSymbol: chosen.symbol,
+        originChain: chosen.chainLabel,
         amountOutFormatted: String(q.amountOutFormatted || ''),
         destSymbol: 'USDC',
         destChain: niDestVault === 'stellar' ? 'Stellar Vault' : 'Sui Vault',
@@ -541,26 +538,9 @@ export default function OnboardingFlowModal({
       );
       return;
     }
-    const needKycPayload = cashNeedsKyc || !cashCustomerVerified;
-    const cleanNin = cashNin.replace(/\D/g, '');
-    const cleanPhoneDigits = cashPhone.replace(/\D/g, '');
-    if (needKycPayload) {
-      if (!cashFirstName.trim() || !cashLastName.trim()) {
-        setCashError('Enter your legal first name and last name for one-time NIN verification.');
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cashEmail.trim())) {
-        setCashError('Enter a real email address for Linq verification.');
-        return;
-      }
-      if (cleanPhoneDigits.length < 10 || cleanPhoneDigits.length > 15) {
-        setCashError('Enter your Nigerian phone number (e.g. 08012345678).');
-        return;
-      }
-      if (!/^\d{11}$/.test(cleanNin)) {
-        setCashError('Enter your 11-digit Nigerian NIN to unlock Naira virtual accounts.');
-        return;
-      }
+    if (!cashCustomerVerified || cashNeedsKyc) {
+      setCashError('Complete your one-time Identity & KYC verification in Settings before generating a ₦ Naira virtual account.');
+      return;
     }
 
     setCashBusy(true);
@@ -572,15 +552,6 @@ export default function OnboardingFlowModal({
           asset: cashAsset,
           amountStableCoin: amt,
           walletAddress: cashTargetWalletAddress,
-          ...(needKycPayload
-            ? {
-                firstName: cashFirstName.trim(),
-                lastName: cashLastName.trim(),
-                email: cashEmail.trim().toLowerCase(),
-                phone: cashPhone.trim(),
-                nin: cleanNin,
-              }
-            : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -590,7 +561,7 @@ export default function OnboardingFlowModal({
         setCashError(
           String(
             json?.error ||
-              'One-time Nigerian NIN verification is required by Linq before generating a Naira bank account.'
+              'Complete your one-time Identity & KYC verification in Settings before generating a ₦ Naira bank account.'
           )
         );
         return;
@@ -600,7 +571,6 @@ export default function OnboardingFlowModal({
       }
       setCashCustomerVerified(true);
       setCashNeedsKyc(false);
-      setCashNin('');
       setCashOrder(json.order as LinqCashOrderState);
     } catch (err) {
       setCashError(err instanceof Error ? err.message : 'Unable to generate Naira bank account.');
@@ -1175,8 +1145,36 @@ export default function OnboardingFlowModal({
            * STEP 2: Unified Apple HIG Receive Sheet (Pay Link | Crypto | Cash)
            * ============================================================= */
           <>
-            {/* Centered Header + Subtle Circular Dismiss */}
+            {/* Centered Header + Subtle Back & Circular Dismiss */}
             <div style={{ position: 'relative', textAlign: 'center', paddingTop: 2 }}>
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  title="Back to Portfolio"
+                  aria-label="Back to Portfolio"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    width: 32,
+                    height: 32,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'var(--hig-fill-secondary)',
+                    color: 'var(--hig-label)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="19" y1="12" x2="5" y2="12" />
+                    <polyline points="12 19 5 12 12 5" />
+                  </svg>
+                </button>
+              )}
               <h2
                 style={{
                   margin: 0,
@@ -1352,7 +1350,7 @@ export default function OnboardingFlowModal({
                       borderRadius: 'var(--hig-radius-pill, 9999px)',
                       border: 'none',
                       background: 'var(--hig-tint)',
-                      color: '#ffffff',
+                      color: 'var(--hig-tint-fg, #ffffff)',
                       fontSize: 15,
                       fontWeight: 600,
                       letterSpacing: '-0.01em',
@@ -1438,6 +1436,7 @@ export default function OnboardingFlowModal({
                     userEmail={userEmail}
                     userDisplayName={userDisplayName}
                     isMobile={isMobile}
+                    onOpenKycSettings={onOpenKycSettings}
                     onQuickVaultSend={onQuickVaultSend}
                   />
                 ) : cashConfigured === false ? (
@@ -1496,7 +1495,7 @@ export default function OnboardingFlowModal({
                           borderRadius: 'var(--hig-radius-pill, 9999px)',
                           border: 'none',
                           background: 'var(--hig-tint)',
-                          color: '#ffffff',
+                          color: 'var(--hig-tint-fg, #ffffff)',
                           fontSize: 13,
                           fontWeight: 600,
                           cursor: 'pointer',
@@ -1805,7 +1804,7 @@ export default function OnboardingFlowModal({
                               borderRadius: 'var(--hig-radius-pill, 9999px)',
                               border: 'none',
                               background: 'var(--hig-tint)',
-                              color: '#ffffff',
+                              color: 'var(--hig-tint-fg, #ffffff)',
                               fontSize: 13.5,
                               fontWeight: 620,
                               cursor: cashCheckingStatus ? 'wait' : 'pointer',
@@ -1976,6 +1975,71 @@ export default function OnboardingFlowModal({
                           );
                         })}
                       </div>
+                    ) : !cashLoadingMeta && (!cashCustomerVerified || cashNeedsKyc) ? (
+                      <div
+                        style={{
+                          padding: '20px 18px',
+                          borderRadius: 16,
+                          background: 'var(--hig-surface)',
+                          border: '1px solid var(--hig-separator)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          textAlign: 'center',
+                          gap: 12,
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 44,
+                            height: 44,
+                            borderRadius: 14,
+                            background: 'var(--hig-fill-secondary)',
+                            color: 'var(--hig-label)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="2" y="5" width="20" height="14" rx="2.5" />
+                            <circle cx="8.5" cy="11.5" r="2.2" />
+                            <path d="M5.5 16c.8-1.4 2-2 3-2s2.2.6 3 2" />
+                            <line x1="14.5" y1="10" x2="19" y2="10" />
+                            <line x1="14.5" y1="14" x2="18" y2="14" />
+                          </svg>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <div style={{ fontSize: 16, fontWeight: 650, color: 'var(--hig-label)', letterSpacing: '-0.02em' }}>
+                            Identity Verification Required
+                          </div>
+                          <div style={{ fontSize: 13, color: 'var(--hig-label-secondary)', lineHeight: 1.5, maxWidth: 340 }}>
+                            Complete your one-time Nigerian NIN verification in Settings to unlock instant ₦ Naira bank deposits and cash-outs.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="iw-hig-btn-primary"
+                          onClick={() => {
+                            if (onOpenKycSettings) {
+                              onOpenKycSettings();
+                            } else if (typeof window !== 'undefined') {
+                              window.location.assign('/settings?tab=kyc');
+                            }
+                          }}
+                          style={{
+                            width: '100%',
+                            minHeight: 46,
+                            fontSize: 14.5,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Verify Identity in Settings →
+                        </button>
+                        <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>
+                          Direct crypto deposits (Sui, Stellar &amp; 39+ networks) never require KYC.
+                        </div>
+                      </div>
                     ) : (
                     <>
 
@@ -2048,16 +2112,15 @@ export default function OnboardingFlowModal({
                         >
                           <SuiLogo size={14} variant="brand" />
                           <span>Sui Vault</span>
+                          <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>USDC</span>
                         </button>
                         <button
                           type="button"
                           role="radio"
                           aria-checked={cashAsset !== 'sui'}
                           onClick={() => {
-                            if (cashAsset === 'sui') {
-                              setCashAsset('stellar');
-                              setCashAmount('10');
-                            }
+                            setCashAsset('stellar');
+                            setCashAmount('10');
                             setCashError(null);
                           }}
                           style={{
@@ -2078,51 +2141,9 @@ export default function OnboardingFlowModal({
                         >
                           <StellarLogo size={14} variant="brand" />
                           <span>Stellar Vault</span>
+                          <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>USDC</span>
                         </button>
                       </div>
-
-                      {cashAsset !== 'sui' && (
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                            gap: 6,
-                          }}
-                        >
-                          {(
-                            [
-                              { id: 'stellar' as const, label: 'Receive USDC', defaultAmt: '10' },
-                              { id: 'xlm' as const, label: 'Receive XLM', defaultAmt: '25' },
-                            ] as const
-                          ).map((opt) => {
-                            const active = cashAsset === opt.id;
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  setCashAsset(opt.id);
-                                  setCashAmount(opt.defaultAmt);
-                                  setCashError(null);
-                                }}
-                                style={{
-                                  minHeight: isMobile ? 38 : 32,
-                                  padding: '0 8px',
-                                  borderRadius: 9,
-                                  border: `1px solid ${active ? 'var(--hig-tint-border)' : 'var(--hig-separator)'}`,
-                                  background: active ? 'var(--hig-tint-soft)' : 'var(--hig-surface)',
-                                  color: 'var(--hig-label)',
-                                  fontSize: 12,
-                                  fontWeight: active ? 620 : 520,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
                     </div>
 
                     {/* Amount Input + Live NGN Estimate */}
@@ -2245,140 +2266,6 @@ export default function OnboardingFlowModal({
                       </div>
                     )}
 
-                    {/* One-Time Nigerian NIN Verification Form (Apple HIG Inset-Grouped Form) */}
-                    {(cashNeedsKyc || !cashCustomerVerified) && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'baseline',
-                            justifyContent: 'space-between',
-                            flexWrap: 'wrap',
-                            gap: 6,
-                          }}
-                        >
-                          <span style={{ fontSize: 13, fontWeight: 650, color: 'var(--hig-label)' }}>
-                            One-Time NIN Verification
-                          </span>
-                          <span style={{ fontSize: 12, color: 'var(--hig-label-secondary)' }}>
-                            Smile ID (no OTP) · Never stored
-                          </span>
-                        </div>
-
-                        <div className="iw-onb-kyc-group">
-                          <div className="iw-onb-kyc-row-2">
-                            <div className="iw-onb-kyc-cell">
-                              <label htmlFor="iw-cash-kyc-first" className="iw-onb-kyc-label">
-                                First name
-                              </label>
-                              <input
-                                id="iw-cash-kyc-first"
-                                type="text"
-                                className="iw-onb-kyc-input"
-                                value={cashFirstName}
-                                onChange={(e) => setCashFirstName(e.target.value)}
-                                placeholder="Ada"
-                                autoComplete="given-name"
-                                spellCheck={false}
-                              />
-                            </div>
-                            <div className="iw-onb-kyc-cell">
-                              <label htmlFor="iw-cash-kyc-last" className="iw-onb-kyc-label">
-                                Last name
-                              </label>
-                              <input
-                                id="iw-cash-kyc-last"
-                                type="text"
-                                className="iw-onb-kyc-input"
-                                value={cashLastName}
-                                onChange={(e) => setCashLastName(e.target.value)}
-                                placeholder="Okafor"
-                                autoComplete="family-name"
-                                spellCheck={false}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="iw-onb-kyc-row-2">
-                            <div className="iw-onb-kyc-cell">
-                              <label htmlFor="iw-cash-kyc-email" className="iw-onb-kyc-label">
-                                Email
-                              </label>
-                              <input
-                                id="iw-cash-kyc-email"
-                                type="email"
-                                className="iw-onb-kyc-input"
-                                value={cashEmail}
-                                onChange={(e) => setCashEmail(e.target.value)}
-                                placeholder="ada@gmail.com"
-                                autoComplete="email"
-                                spellCheck={false}
-                              />
-                            </div>
-                            <div className="iw-onb-kyc-cell">
-                              <label htmlFor="iw-cash-kyc-phone" className="iw-onb-kyc-label">
-                                Phone number
-                              </label>
-                              <input
-                                id="iw-cash-kyc-phone"
-                                type="tel"
-                                className="iw-onb-kyc-input"
-                                value={cashPhone}
-                                onChange={(e) => setCashPhone(e.target.value)}
-                                placeholder="08012345678"
-                                autoComplete="tel"
-                                spellCheck={false}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="iw-onb-kyc-cell">
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: 8,
-                              }}
-                            >
-                              <label htmlFor="iw-cash-kyc-nin" className="iw-onb-kyc-label">
-                                Nigerian NIN (11 digits)
-                              </label>
-                              <span
-                                style={{
-                                  fontSize: 12,
-                                  fontWeight: 600,
-                                  fontVariantNumeric: 'tabular-nums',
-                                  color:
-                                    cashNin.length === 11
-                                      ? 'var(--hig-green)'
-                                      : 'var(--hig-label-tertiary)',
-                                }}
-                              >
-                                {cashNin.length}/11{cashNin.length === 11 ? ' ✓' : ''}
-                              </span>
-                            </div>
-                            <input
-                              id="iw-cash-kyc-nin"
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={11}
-                              className="iw-onb-kyc-input"
-                              style={{
-                                fontFamily: 'var(--iw-font-mono)',
-                                letterSpacing: '0.05em',
-                              }}
-                              value={cashNin}
-                              onChange={(e) => setCashNin(e.target.value.replace(/\D/g, '').slice(0, 11))}
-                              placeholder="12345678901"
-                              autoComplete="off"
-                              spellCheck={false}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
                     {cashError && (
                       <div
                         role="alert"
@@ -2398,28 +2285,17 @@ export default function OnboardingFlowModal({
 
                     <button
                       type="button"
+                      className="iw-hig-btn-fiat"
                       disabled={cashBusy}
                       onClick={() => void handleGenerateNairaAccount()}
                       style={{
                         width: '100%',
                         minHeight: 46,
-                        borderRadius: 'var(--hig-radius-pill, 9999px)',
-                        border: 'none',
-                        background: 'var(--hig-green)',
-                        color: '#ffffff',
                         fontSize: 14.5,
-                        fontWeight: 620,
-                        letterSpacing: '-0.01em',
                         cursor: cashBusy ? 'wait' : 'pointer',
                       }}
                     >
-                      {cashBusy
-                        ? cashNeedsKyc || !cashCustomerVerified
-                          ? 'Verifying NIN & Generating Account…'
-                          : 'Generating ₦ Naira Account…'
-                        : cashNeedsKyc || !cashCustomerVerified
-                          ? 'Verify NIN & Generate ₦ Account'
-                          : 'Generate ₦ Naira Bank Account'}
+                      {cashBusy ? 'Generating ₦ Naira Account…' : 'Generate ₦ Naira Bank Account'}
                     </button>
                     </>
                     )}
@@ -2593,21 +2469,17 @@ export default function OnboardingFlowModal({
                     ) : (
                       <>
                         <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
-                          Receive SOL, BNB, ETH, BTC, Base/Polygon/Arbitrum USDC, or ADA via NEAR Intents — settles directly into your Sui or Stellar Vault with zero wallet extensions.
+                          Receive from any of {supportedChainCount}+ supported chains (Solana, Ethereum, Base, Arbitrum, BNB, BTC, TON &amp; more) — settles directly into your Sui or Stellar Vault with zero wallet extensions.
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-                          <div>
-                            <label htmlFor="iw-ni-origin" style={{ display: 'block', fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 0.85fr)', gap: 8 }}>
+                          <div style={{ minWidth: 0 }}>
+                            <span style={{ display: 'block', fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
                               Send from
-                            </label>
-                            <select
-                              id="iw-ni-origin"
-                              value={niOriginKey}
-                              onChange={(e) => {
-                                setNiOriginKey(e.target.value);
-                                const found = OTHER_CHAIN_ORIGINS.find((o) => o.key === e.target.value);
-                                if (found) setNiAmount(found.defaultAmt);
-                              }}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setNiPickerOpen(true)}
+                              aria-haspopup="dialog"
                               style={{
                                 width: '100%',
                                 minHeight: isMobile ? 44 : 38,
@@ -2616,17 +2488,45 @@ export default function OnboardingFlowModal({
                                 border: '1px solid var(--hig-separator)',
                                 background: 'var(--hig-surface)',
                                 color: 'var(--hig-label)',
-                                fontSize: isMobile ? 16 : 13,
+                                fontSize: 13,
+                                fontWeight: 600,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                                cursor: 'pointer',
                               }}
                             >
-                              {OTHER_CHAIN_ORIGINS.map((o) => (
-                                <option key={o.key} value={o.key}>
-                                  {o.label}
-                                </option>
-                              ))}
-                            </select>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                                <CryptoAssetEmblem
+                                  symbol={activeNiOrigin.symbol}
+                                  chain={activeNiOrigin.chain}
+                                  iconUrl={activeNiOrigin.iconUrl}
+                                  size={20}
+                                  showChainBadge={false}
+                                />
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {activeNiOrigin.symbol} · {activeNiOrigin.chainLabel}
+                                </span>
+                              </span>
+                              <svg
+                                width="13"
+                                height="13"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="var(--hig-label-tertiary)"
+                                strokeWidth="2.4"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                                style={{ flexShrink: 0 }}
+                              >
+                                <path d="m7 15 5 5 5-5" />
+                                <path d="m7 9 5-5 5 5" />
+                              </svg>
+                            </button>
                           </div>
-                          <div>
+                          <div style={{ minWidth: 0 }}>
                             <label htmlFor="iw-ni-amt" style={{ display: 'block', fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
                               Amount
                             </label>
@@ -2651,6 +2551,29 @@ export default function OnboardingFlowModal({
                             />
                           </div>
                         </div>
+                        <CryptoAssetPickerSheet
+                          open={niPickerOpen}
+                          onClose={() => setNiPickerOpen(false)}
+                          options={externalChainOrigins}
+                          selectedId={activeNiOrigin.id}
+                          onSelect={(opt) => {
+                            setNiOriginKey(opt.id);
+                            setNiError(null);
+                            if (opt.priceUsd && opt.priceUsd > 0) {
+                              const raw = 25 / opt.priceUsd;
+                              setNiAmount(
+                                raw >= 10
+                                  ? String(Math.round(raw))
+                                  : raw >= 1
+                                    ? Number(raw.toFixed(2)).toString()
+                                    : Number(raw.toPrecision(2)).toString()
+                              );
+                            } else {
+                              setNiAmount('25');
+                            }
+                          }}
+                          title="Receive From Network"
+                        />
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
                           {(['sui', 'stellar'] as const).map((dest) => {
                             const active = niDestVault === dest;
@@ -2731,7 +2654,7 @@ export default function OnboardingFlowModal({
                             borderRadius: 'var(--hig-radius-pill, 9999px)',
                             border: 'none',
                             background: 'var(--hig-tint)',
-                            color: '#ffffff',
+                            color: 'var(--hig-tint-fg, #ffffff)',
                             fontSize: 14,
                             fontWeight: 620,
                             cursor: niBusy ? 'wait' : 'pointer',

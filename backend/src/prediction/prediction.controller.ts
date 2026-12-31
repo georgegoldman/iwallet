@@ -27,7 +27,7 @@ export class PredictionIntelController {
     @Query('limit') limitRaw?: string
   ) {
     const cleanVenue: 'all' | PredictionChainVenue =
-      venue === 'sui' || venue === 'solana' || venue === 'polymarket' ? venue : 'all';
+      venue === 'sui' || venue === 'stellar' || venue === 'polymarket' ? venue : 'all';
     const cleanSort =
       sortBy === 'volume24h' ||
       sortBy === 'volume' ||
@@ -112,7 +112,7 @@ export class PredictionIntelController {
     @Query('limit') limitRaw?: string
   ) {
     const cleanChain =
-      chain === 'sui' || chain === 'solana' || chain === 'hyperliquid' ? chain : 'all';
+      chain === 'sui' || chain === 'stellar' || chain === 'hyperliquid' ? chain : 'all';
     const limit = limitRaw && Number.isFinite(Number(limitRaw)) ? Number(limitRaw) : 12;
     const markets = await this.intel.getLiveMultiChainPerps({
       symbol,

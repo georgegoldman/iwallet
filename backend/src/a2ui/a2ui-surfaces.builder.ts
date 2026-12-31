@@ -1245,7 +1245,7 @@ export function buildPredictionMarketBoardA2UISurface(
 
 /**
  * Deterministic inline A2UI v1.0 Multi-Chain Perps Desk (`iwallet:PerpsTradeBoard`).
- * Displays live Sui (Bluefin/Aftermath) & Solana (Drift/Jupiter) perpetual markets with real-time
+ * Displays live Sui (Bluefin/Aftermath) & Stellar (XLM/USDC) perpetual markets with real-time
  * mark prices, funding rates, trader grades, and an inline RiskGuard liquidation calculator.
  */
 export function buildPerpsTradeBoardA2UISurface(
@@ -1267,9 +1267,9 @@ export function buildPerpsTradeBoardA2UISurface(
     kind: 'a2ui_surface',
     surfaceId,
     catalogId: A2UI_CATALOG_ID,
-    title: String(board.title || 'Live Multi-Chain Perps & Funding'),
+    title: String(board.title || 'Live Sui & Stellar Perps'),
     subtitle: String(
-      board.subtitle || 'Live mark prices, 8h/APR funding carry & deterministic RiskGuard protection'
+      board.subtitle || 'Sui (Bluefin · Aftermath) & Stellar (XLM · USDC) · RiskGuard 5x protected'
     ),
     presentation: 'inline',
     deterministic: true,

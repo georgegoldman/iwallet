@@ -162,7 +162,7 @@ export const SUI_CANONICAL_TOKENS: Record<string, SuiCanonicalTokenMeta> = {
   LOFI: {
     symbol: 'LOFI',
     name: 'Lofi the Yeti',
-    coinType: '0xf22da9a24ad027cccb5f2d496cbe91de953d363513db08a3a734d361c7417508::LOFI::LOFI',
+    coinType: '0xf22da9a24ad027cccb5f2d496cbe91de953d363513db08a3a734d361c7c17503::LOFI::LOFI',
     coingeckoId: 'lofi-2',
     decimals: 9,
   },

@@ -95,6 +95,10 @@ export class PayController {
         amount: Number(body?.amount ?? 0),
         inputCurrency:
           typeof body?.inputCurrency === 'string' ? body.inputCurrency : undefined,
+        inputChain:
+          typeof body?.inputChain === 'string' ? body.inputChain : undefined,
+        inputAssetId:
+          typeof body?.inputAssetId === 'string' ? body.inputAssetId : undefined,
         asset: typeof body?.asset === 'string' ? body.asset : undefined,
         settlementChain:
           typeof body?.settlementChain === 'string'

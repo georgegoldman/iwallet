@@ -710,15 +710,14 @@ test('ContextEngine routes all visualization prompts cleanly, supports Solana ch
   assert.equal(vizToolDef.readOnly, true);
   assert.equal(vizToolDef.risk, 'R');
 
-  const solChartPrompt = 'Show a rug risk gauge meter for BONK on Solana';
-  const solChartDomains = classifyTurnDomains(solChartPrompt);
-  assert.equal(solChartDomains.has('solana_rail'), true);
-  assert.equal(solChartDomains.has('chart_viz'), true);
-  const solChartTools = selectScopedToolsForTurn(fullOpenAiTools, solChartDomains, solChartPrompt);
-  const solChartNames = solChartTools.map((t) => (t.type === 'function' ? t.function.name : ''));
-  assert.ok(solChartNames.includes('render_data_visualization'));
-  assert.ok(solChartNames.includes('solana_coingecko_due_diligence'));
-  assert.equal(solChartNames.includes('render_onchain_line_chart'), false); // Sui-only tool stays excluded
+  const stellarChartPrompt = 'Show a price comparison chart for XLM on Stellar';
+  const stellarChartDomains = classifyTurnDomains(stellarChartPrompt);
+  assert.equal(stellarChartDomains.has('stellar_rail'), true);
+  assert.equal(stellarChartDomains.has('chart_viz'), true);
+  const stellarChartTools = selectScopedToolsForTurn(fullOpenAiTools, stellarChartDomains, stellarChartPrompt);
+  const stellarChartNames = stellarChartTools.map((t) => (t.type === 'function' ? t.function.name : ''));
+  assert.ok(stellarChartNames.includes('render_data_visualization'));
+  assert.equal(stellarChartNames.includes('render_onchain_line_chart'), false); // Sui-only tool stays excluded
 
   // 4. Context packet stays compact and includes Apache ECharts 6 guidance when chart_viz is active
   const persona = normalizeUserVoicePersona({});
@@ -883,19 +882,19 @@ test('autoSynthesizeVisualizationsFromSteps autonomously creates comprehensive m
     ['FACTOR RADAR', 'SIGNAL GAUGES', 'SLIPPAGE CURVE']
   );
 
-  // 4. Natural "Check BONK due diligence on Solana" -> Risk Gauges + Audit Radar + Top Pools + Holders + Comparables
+  // 4. Natural "Check DEEP due diligence on Sui" -> Risk Gauges + Audit Radar + Top Pools + Holders + Comparables
   const ddCharts = autoSynthesizeVisualizationsFromSteps(
     [
       {
-        tool: 'solana_coingecko_due_diligence',
-        args: { query: 'BONK' },
+        tool: 'sui_token_due_diligence',
+        args: { query: 'DEEP' },
         result: JSON.stringify({
           ok: true,
           verdict: 'ALLOW',
           riskScore: 18,
           token: {
-            symbol: 'BONK',
-            priceUsd: 0.000024,
+            symbol: 'DEEP',
+            priceUsd: 0.14,
             priceChange24hPct: 7.5,
             totalReserveUsd: 14_000_000,
             volume24hUsd: 82_000_000,
@@ -903,17 +902,17 @@ test('autoSynthesizeVisualizationsFromSteps autonomously creates comprehensive m
             top10HolderPct: 24,
             ohlcvVolatilityPct24h: 12,
             topPools: [
-              { dex: 'raydium', name: 'BONK/SOL', reserveUsd: 9_000_000, volume24hUsd: 52_000_000, buys24h: 4000, sells24h: 3200 },
-              { dex: 'orca', name: 'BONK/USDC', reserveUsd: 5_000_000, volume24hUsd: 30_000_000, buys24h: 2400, sells24h: 2100 },
+              { dex: 'cetus', name: 'DEEP/SUI', reserveUsd: 9_000_000, volume24hUsd: 52_000_000, buys24h: 4000, sells24h: 3200 },
+              { dex: 'deepbook', name: 'DEEP/USDC', reserveUsd: 5_000_000, volume24hUsd: 30_000_000, buys24h: 2400, sells24h: 2100 },
             ],
             topHolders: [
               { rank: 1, address: 'AAA111', label: 'Binance', percentage: 11.4 },
-              { rank: 2, address: 'BBB222', label: 'Raydium Vault', percentage: 6.2 },
+              { rank: 2, address: 'BBB222', label: 'Cetus Vault', percentage: 6.2 },
             ],
             categoryComparables: {
               peers: [
-                { symbol: 'WIF', priceChange24hPct: 4.1 },
-                { symbol: 'POPCAT', priceChange24hPct: -1.8 },
+                { symbol: 'WAL', priceChange24hPct: 4.1 },
+                { symbol: 'CETUS', priceChange24hPct: -1.8 },
               ],
             },
           },
@@ -921,7 +920,7 @@ test('autoSynthesizeVisualizationsFromSteps autonomously creates comprehensive m
       },
     ],
     [],
-    'Check BONK due diligence on Solana'
+    'Check DEEP due diligence on Sui'
   );
   assert.equal(ddCharts.length, 1);
   assert.equal(ddCharts[0]!.chartType, 'gauge');
@@ -930,27 +929,27 @@ test('autoSynthesizeVisualizationsFromSteps autonomously creates comprehensive m
     ['RISK GAUGES', 'AUDIT RADAR', 'TOP POOLS', 'HOLDERS', 'COMPARABLES']
   );
 
-  // 5. Natural "Check price sanity for swapping 1 SOL to JUP" -> Spread Gauge + Benchmark vs Quote Bar
+  // 5. Natural "Check price sanity for swapping 1 SUI to DEEP" -> Spread Gauge + Benchmark vs Quote Bar
   const guardCharts = autoSynthesizeVisualizationsFromSteps(
     [
       {
-        tool: 'solana_coingecko_price_guard',
-        args: { inputToken: 'SOL', outputToken: 'JUP', amountIn: 1 },
+        tool: 'sui_price_guard',
+        args: { inputToken: 'SUI', outputToken: 'DEEP', amountIn: 1 },
         result: JSON.stringify({
           ok: true,
           verdict: 'BLOCK',
-          inputSymbol: 'SOL',
-          outputSymbol: 'JUP',
+          inputSymbol: 'SUI',
+          outputSymbol: 'DEEP',
           expectedOutputAtCoingecko: 185.2,
           quotedOutputAmount: 170.4,
-          quoteSource: 'Jupiter',
+          quoteSource: 'Cetus',
           deviationBps: -800,
           maxAllowedDeviationBps: 150,
         }),
       },
     ],
     [],
-    'Check price sanity for swapping 1 SOL to JUP with 8% bad quote'
+    'Check price sanity for swapping 1 SUI to DEEP with 8% bad quote'
   );
   assert.equal(guardCharts.length, 1);
   assert.equal(guardCharts[0]!.chartType, 'gauge');

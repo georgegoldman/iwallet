@@ -1,4 +1,3 @@
-import { PublicKey } from '@solana/web3.js';
 import { sb } from '../supabase.js';
 import type { AuthUser } from '../auth/user-context.js';
 import {
@@ -11,15 +10,11 @@ import {
   type SuiNSResolveResultLike,
 } from '../suins_match.js';
 import {
-  getSolanaCluster,
-  getSolanaVaultProgramId,
   getStellarEnvironmentConfig,
   getStellarNetwork,
   isValidStellarAccountId,
   isValidStellarContractId,
-  normalizeSolanaCluster,
   normalizeStellarNetwork,
-  type SolanaClusterId,
   type StellarNetworkId,
 } from '../utils/constants.js';
 import {
@@ -35,14 +30,13 @@ import {
 export type CrossChainId =
   | 'sui'
   | 'stellar'
-  | 'solana'
   | 'polygon'
   | 'base'
   | 'bnb'
   | 'arbitrum'
   | 'evm'
   | 'cardano';
-export type SecondaryChainId = 'stellar' | 'solana' | 'evm' | 'cardano';
+export type SecondaryChainId = 'stellar' | 'evm' | 'cardano';
 
 export interface CrossChainBindingRow {
   id: string;
@@ -182,17 +176,40 @@ export function clearInMemoryCrossChainBindingsForTest(): void {
   inMemoryBindingsByKey.clear();
 }
 
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/**
+ * Pure zero-dependency base58 32-byte check (used only to detect pasted external
+ * Solana addresses or validate NEAR Intents external SOL refund/destination addresses).
+ */
 export function isValidSolanaBase58Address(raw: string | null | undefined): boolean {
   const clean = String(raw || '').trim();
   if (!clean || clean.startsWith('0x') || clean.startsWith('@') || clean.includes('.')) {
     return false;
   }
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean)) return false;
-  try {
-    return new PublicKey(clean).toBytes().length === 32;
-  } catch {
-    return false;
+  const bytes: number[] = [0];
+  for (const ch of clean) {
+    const val = BASE58_ALPHABET.indexOf(ch);
+    if (val < 0) return false;
+    let carry = val;
+    for (let j = 0; j < bytes.length; j++) {
+      carry += bytes[j]! * 58;
+      bytes[j] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
   }
+  let leadingZeros = 0;
+  for (const ch of clean) {
+    if (ch === '1') leadingZeros++;
+    else break;
+  }
+  const totalBytes = leadingZeros + (bytes.length === 1 && bytes[0] === 0 ? 0 : bytes.length);
+  return totalBytes === 32;
 }
 
 export function shortCrossChainAddress(addr: string): string {
@@ -208,10 +225,7 @@ export function normalizeSecondaryNetwork(
   if (chain === 'stellar') {
     return normalizeStellarNetwork(rawNetwork || undefined, getStellarNetwork());
   }
-  if (chain === 'evm' || chain === 'cardano') {
-    return 'mainnet';
-  }
-  return normalizeSolanaCluster(rawNetwork || undefined, getSolanaCluster());
+  return 'mainnet';
 }
 
 function normalizeHandleFromDomain(domain?: string | null, fallbackName?: string | null): {
@@ -458,44 +472,6 @@ export async function bindStellarVaultForAuthenticatedUser(params: {
     network,
     ownerAddress: params.ownerAddress.trim(),
     vaultAddress,
-    user: params.user,
-  });
-}
-
-/**
- * Convenience helper: derives the deterministic Solana Vault & Treasury PDAs for
- * `(ownerAddress, cluster)` from the configured Vault Program ID and persists to D1.
- */
-export async function bindSolanaVaultForAuthenticatedUser(params: {
-  ownerAddress: string;
-  cluster?: string | null;
-  user: UpsertCrossChainBindingInput['user'];
-}): Promise<CrossChainBindingRow | null> {
-  const cluster = normalizeSolanaCluster(params.cluster || undefined, getSolanaCluster());
-  if (!isValidSolanaBase58Address(params.ownerAddress)) {
-    return null;
-  }
-  const ownerPk = new PublicKey(params.ownerAddress.trim());
-  const programId = getSolanaVaultProgramId(cluster);
-  if (!programId) {
-    // $0-Deployment Solana Mainnet mode: bind the user's non-custodial base58 account directly
-    return upsertCrossChainVaultBinding({
-      chain: 'solana',
-      network: cluster,
-      ownerAddress: ownerPk.toBase58(),
-      vaultAddress: ownerPk.toBase58(),
-      vaultPda: null,
-      user: params.user,
-    });
-  }
-  const { deriveSolanaVaultPdas } = await import('../solana/solana-vault.service.js');
-  const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, ownerPk);
-  return upsertCrossChainVaultBinding({
-    chain: 'solana',
-    network: cluster,
-    ownerAddress: ownerPk.toBase58(),
-    vaultAddress: treasuryPda.toBase58(),
-    vaultPda: vaultPda.toBase58(),
     user: params.user,
   });
 }
@@ -789,31 +765,6 @@ async function defaultFindBindingForRecipient(params: {
         vault_pda: null,
       };
     }
-  } else if (params.chain === 'solana') {
-    const {
-      resolveBoundSolanaOwnerForUser,
-      deriveSolanaVaultPdas,
-    } = await import('../solana/solana-vault.service.js');
-    const owner = resolveBoundSolanaOwnerForUser(keys);
-    const programId = getSolanaVaultProgramId(params.network as SolanaClusterId);
-    if (owner && programId && isValidSolanaBase58Address(owner)) {
-      const ownerPk = new PublicKey(owner);
-      const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, ownerPk);
-      return {
-        id: `solana:${params.network}:tmp:${params.handle}`,
-        chain: 'solana',
-        network: params.network,
-        principal_key: params.gmailEmail ? `gmail:${params.gmailEmail}` : `handle:${params.handle}`,
-        gmail_email: params.gmailEmail || null,
-        sui_address: params.suiAddress || null,
-        sui_vault_id: params.suiVaultId || null,
-        suins_name: params.domain,
-        handle: params.handle,
-        owner_address: ownerPk.toBase58(),
-        vault_address: treasuryPda.toBase58(),
-        vault_pda: vaultPda.toBase58(),
-      };
-    }
   }
 
   return null;
@@ -925,24 +876,22 @@ export async function resolveCrossChainRecipient(params: {
 
   const evmKind = chain === 'evm' ? 'evm' : normalizeEvmChainId(chain);
   const storageChain: SecondaryChainId =
-    evmKind !== null ? 'evm' : (chain as 'stellar' | 'solana' | 'cardano');
+    evmKind !== null ? 'evm' : (chain as 'stellar' | 'cardano');
   const network = normalizeSecondaryNetwork(storageChain, params.network);
   const chainLabel =
     chain === 'stellar'
       ? 'Stellar'
-      : chain === 'solana'
-        ? 'Solana'
-        : chain === 'cardano'
-          ? 'Cardano'
-          : chain === 'polygon'
-            ? 'Polygon'
-            : chain === 'base'
-              ? 'Base'
-              : chain === 'bnb'
-                ? 'BNB Chain'
-                : chain === 'arbitrum'
-                  ? 'Arbitrum'
-                  : 'EVM';
+      : chain === 'cardano'
+        ? 'Cardano'
+        : chain === 'polygon'
+          ? 'Polygon'
+          : chain === 'base'
+            ? 'Base'
+            : chain === 'bnb'
+              ? 'BNB Chain'
+              : chain === 'arbitrum'
+                ? 'Arbitrum'
+                : 'EVM';
 
   if (!raw) {
     return {
@@ -1090,38 +1039,6 @@ export async function resolveCrossChainRecipient(params: {
           'That looks like a Solana address, not a Stellar address. Enter a @username (e.g. @david) or a Stellar G.../C... address.',
       };
     }
-  } else if (chain === 'solana') {
-    if (isValidSolanaBase58Address(raw)) {
-      const canonical = new PublicKey(raw).toBase58();
-      const short = shortCrossChainAddress(canonical);
-      return {
-        status: 'raw_address',
-        chain: 'solana',
-        network,
-        isPlatformUser: false,
-        targetAddress: canonical,
-        shortAddress: short,
-        displayLabel: short,
-      };
-    }
-    if (/^0x[0-9a-fA-F]{16,}$/.test(raw)) {
-      return {
-        status: 'invalid',
-        chain: 'solana',
-        network,
-        message:
-          'That is a 0x Sui address, not a Solana address. Enter a @username (e.g. @david or david.iwallet.sui) or a base58 Solana address.',
-      };
-    }
-    if (isValidStellarAccountId(raw) || isValidStellarContractId(raw)) {
-      return {
-        status: 'invalid',
-        chain: 'solana',
-        network,
-        message:
-          'That is a Stellar address, not a Solana address. Enter a @username (e.g. @david) or a base58 Solana address.',
-      };
-    }
   }
 
   // 2. Optional saved contact alias resolution (e.g. "my brother" -> "@david")
@@ -1165,19 +1082,6 @@ export async function resolveCrossChainRecipient(params: {
           return {
             status: 'raw_address',
             chain,
-            network,
-            isPlatformUser: false,
-            targetAddress: canonical,
-            shortAddress: short,
-            displayLabel: `${matchedAlias} (${short})`,
-          };
-        }
-        if (chain === 'solana' && isValidSolanaBase58Address(candidate)) {
-          const canonical = new PublicKey(candidate).toBase58();
-          const short = shortCrossChainAddress(canonical);
-          return {
-            status: 'raw_address',
-            chain: 'solana',
             network,
             isPlatformUser: false,
             targetAddress: canonical,
@@ -1291,9 +1195,7 @@ export async function resolveCrossChainRecipient(params: {
       ? isValidEvmAddress(targetAddress)
       : storageChain === 'cardano'
         ? isValidCardanoMainnetAddress(targetAddress)
-        : storageChain === 'stellar'
-          ? isValidStellarContractId(targetAddress) || isValidStellarAccountId(targetAddress)
-          : isValidSolanaBase58Address(targetAddress);
+        : isValidStellarContractId(targetAddress) || isValidStellarAccountId(targetAddress);
 
   if (!validTarget) {
     return {

@@ -579,25 +579,25 @@ describe('Vault Bag Event Listener, Staging Worker & /ws/vault-events Gateway', 
       waitForWsMessage(bobWs, (m) => m.type === 'system_alert'),
       (async () => {
         const count = gateway.broadcastSystemAlert({
-          id: 'spike-JUP-test',
-          source: 'solana_bg_cron',
+          id: 'spike-SUI-test',
+          source: 'sui_bg_cron',
           kind: 'spike_alert',
           severity: 'high',
-          title: 'iWallet Solana Spike Alert: JUP +11.20% (24h)',
-          summary: 'JUP moved +11.20% with DEX category +2.4%.',
-          body: 'Why Did Jupiter (JUP) Move? Spot [$0.22](https://www.coingecko.com/en/coins/jupiter-exchange-solana).',
+          title: 'iWallet Sui Spike Alert: SUI +11.20% (24h)',
+          summary: 'SUI moved +11.20% with DEX category +2.4%.',
+          body: 'Why Did Sui (SUI) Move? Spot [$1.22](https://www.coingecko.com/en/coins/sui).',
           createdAt: new Date().toISOString(),
-          symbol: 'JUP',
+          symbol: 'SUI',
           change24hPct: 11.2,
-          primaryUrl: 'https://www.coingecko.com/en/coins/jupiter-exchange-solana',
+          primaryUrl: 'https://www.coingecko.com/en/coins/sui',
         });
         assert.equal(count, 2);
       })(),
     ]);
-    assert.equal(aliceAlert.alert.id, 'spike-JUP-test');
-    assert.equal(aliceAlert.alert.source, 'solana_bg_cron');
+    assert.equal(aliceAlert.alert.id, 'spike-SUI-test');
+    assert.equal(aliceAlert.alert.source, 'sui_bg_cron');
     assert.equal(aliceAlert.alert.deliveries.wsClients, 2);
-    assert.equal(bobAlert.alert.title, 'iWallet Solana Spike Alert: JUP +11.20% (24h)');
+    assert.equal(bobAlert.alert.title, 'iWallet Sui Spike Alert: SUI +11.20% (24h)');
   });
 
   it('routes triggerAutoStageVaultIncoming to registered hook, ignores non-Sui addresses, and supports follow-up re-check', async () => {

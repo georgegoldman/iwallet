@@ -3,7 +3,7 @@ import type {
   VaultEventsGateway,
 } from '../vault-worker/vault-events.gateway.js';
 
-export type AlertChain = 'sui' | 'solana' | 'stellar';
+export type AlertChain = 'sui' | 'stellar';
 
 /**
  * Watcher notifications are ephemeral on-chain signals: auto-expire after 72 hours
@@ -32,9 +32,6 @@ const EPHEMERAL_WATCHER_SOURCES = new Set([
   'sui_bg_cron',
   'sui_ai_agent',
   'sui_manual',
-  'solana_bg_cron',
-  'solana_ai_agent',
-  'solana_manual',
   'stellar_bg_cron',
   'stellar_ai_agent',
   'stellar_manual',

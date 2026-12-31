@@ -1,24 +1,66 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { useStudioTheme } from '../providers';
 
+const STELLAR_OFFICIAL_ICON_URL =
+  'https://cdn.jsdelivr.net/gh/0xa3k5/web3icons@main/packages/core/src/svgs/networks/background/stellar.svg';
+
 export interface StellarLogoProps {
-  /** Rendered width in px (preserves official Stellar Foundation 31.32 : 26 aspect ratio) */
+  /** Rendered diameter/width in px */
   size?: number;
   /**
-   * "brand" (default) = adapts automatically to studio theme (#0F0F0F on light, #FFFFFF on dark);
-   * "dark" = official Stellar #0F0F0F ink; "light" = pure #FFFFFF.
+   * "brand" (default) = official international circular Stellar network icon;
+   * "dark" = monochrome Stellar #0F0F0F ink; "light" = pure #FFFFFF.
    */
   variant?: 'brand' | 'dark' | 'light';
 }
 
 /**
- * Official canonical Stellar Development Foundation brand mark SVG sourced verbatim
- * from https://stellar.org/ (viewBox 0 0 31.32 26).
+ * Official international Stellar network icon (`@web3icons/core` full-bleed circular SVG
+ * for brand mode, with exact Stellar Development Foundation vector mark fallback and monochrome variants).
  */
 export default function StellarLogo({ size = 18, variant = 'brand' }: StellarLogoProps) {
   const { theme } = useStudioTheme();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (variant === 'brand' && !imgFailed) {
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: size,
+          height: size,
+          borderRadius: '50%',
+          overflow: 'hidden',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+          background: '#0F172A',
+        }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={STELLAR_OFFICIAL_ICON_URL}
+          alt=""
+          width={size}
+          height={size}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+          }}
+        />
+      </span>
+    );
+  }
+
   const height = Math.round(size * (26 / 31.32));
   const fill =
     variant === 'dark'

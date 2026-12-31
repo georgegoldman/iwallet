@@ -30,17 +30,17 @@ export class PlatformFeeController {
     const amount = Number(amountRaw || 0);
     const chainClean = String(chainRaw || 'sui').trim().toLowerCase();
     const chain: PlatformFeeChain =
-      chainClean === 'solana' ||
       chainClean === 'stellar' ||
       chainClean === 'polygon' ||
+      chainClean === 'cardano' ||
       chainClean === 'hyperliquid'
         ? chainClean
         : 'sui';
     const defaultAsset =
-      chain === 'solana'
-        ? 'SOL'
-        : chain === 'stellar'
-          ? 'XLM'
+      chain === 'stellar'
+        ? 'XLM'
+        : chain === 'cardano'
+          ? 'ADA'
           : chain === 'polygon' || chain === 'hyperliquid'
             ? 'USDC'
             : 'SUI';

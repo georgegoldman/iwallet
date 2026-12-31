@@ -146,8 +146,8 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           font-variant-numeric: tabular-nums;
           font-size: 13px;
           font-weight: 500;
-          color: var(--iw-brand-400, #ff5c2b);
-          text-shadow: 0 0 12px rgba(251, 52, 1, 0.45);
+          color: var(--hig-tint, #18181b);
+          text-shadow: 0 0 12px var(--hig-tint-border);
           transition: margin-left 210ms cubic-bezier(0.2, 0.6, 0.15, 1), opacity 240ms ease;
         }
         .doc-container {
@@ -232,7 +232,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           border-radius: var(--hig-radius-pill, 9999px);
           background: var(--hig-tint);
           border: none;
-          color: #ffffff;
+          color: var(--hig-tint-fg, #ffffff);
           text-decoration: none;
           font-size: 13px;
           font-weight: 600;
@@ -261,7 +261,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         .doc-scroll-progress-bar {
           width: 100%;
           height: 100%;
-          background: var(--iw-p300, #fb3401);
+          background: var(--hig-tint, #18181b);
           transform-origin: left center;
           transform: scaleX(0);
           will-change: transform;
@@ -341,7 +341,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           left: 0;
           width: 1px;
           height: 12px;
-          background: var(--iw-p300, #fb3401);
+          background: var(--hig-tint, #18181b);
           animation: docScrollTick 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
         }
         @keyframes docScrollTick {
@@ -409,7 +409,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           justify-content: center;
           background: var(--hig-tint);
           border: none;
-          color: #ffffff;
+          color: var(--hig-tint-fg, #ffffff);
           text-decoration: none;
           font-size: 14px;
           font-weight: 600;
@@ -829,7 +829,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           left: 0;
           right: 0;
           height: 1px;
-          background: linear-gradient(90deg, rgba(251, 52, 1, 0.62) 0%, rgba(255, 109, 66, 0.2) 16%, rgba(255, 255, 255, 0.08) 42%, rgba(255, 255, 255, 0) 100%);
+          background: var(--hig-tint-soft) 0%, rgba(255, 109, 66, 0.2) 16%, rgba(255, 255, 255, 0.08) 42%, rgba(255, 255, 255, 0) 100%);
           transform-origin: left center;
           transform: scaleX(0);
           opacity: 0;
@@ -895,7 +895,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           left: 0;
           right: 0;
           height: 1px;
-          background: linear-gradient(90deg, rgba(251, 52, 1, 0.55) 0%, rgba(255, 109, 66, 0.22) 12%, #222222 28%, #1a1a1a 100%);
+          background: var(--hig-tint-soft) 0%, rgba(255, 109, 66, 0.22) 12%, #222222 28%, #1a1a1a 100%);
           transform-origin: left center;
           transform: scaleX(0);
           opacity: 0.35;
@@ -1160,10 +1160,10 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           color: #6b7280;
         }
         html[data-theme="light"] [data-doc-scroll-ready="true"] .doc-hero-split::before {
-          background: linear-gradient(90deg, rgba(212, 43, 0, 0.55) 0%, rgba(212, 43, 0, 0.16) 16%, #e5e7eb 42%, rgba(229, 231, 235, 0) 100%);
+          background: var(--hig-tint-soft) 0%, var(--hig-tint-soft) 16%, #e5e7eb 42%, rgba(229, 231, 235, 0) 100%);
         }
         html[data-theme="light"] [data-doc-scroll-ready="true"] .doc-section::before {
-          background: linear-gradient(90deg, rgba(212, 43, 0, 0.5) 0%, rgba(212, 43, 0, 0.16) 12%, #e5e7eb 28%, #eceef2 100%);
+          background: var(--hig-tint-soft) 0%, var(--hig-tint-soft) 12%, #e5e7eb 28%, #eceef2 100%);
         }
         html[data-theme="light"] .doc-brand,
         html[data-theme="light"] .doc-section-title,
@@ -1192,7 +1192,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         html[data-theme="light"] .doc-prompt-row:hover .doc-prompt-cmd,
         html[data-theme="light"] .doc-hairline-footer a:hover,
         html[data-theme="light"] .doc-bottom-footer a:hover {
-          color: #d42b00;
+          color: var(--hig-tint);
         }
         html[data-theme="light"] .doc-brand-tag,
         html[data-theme="light"] .doc-matrix-heading,
@@ -1224,7 +1224,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           border-radius: 6px;
           padding: 12px 18px;
           color: #374151;
-          border-left-color: #d42b00;
+          border-left-color: var(--hig-tint);
         }
         html[data-theme="light"] .doc-callout-warn {
           border-left-color: #ea580c;

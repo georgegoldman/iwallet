@@ -22,6 +22,7 @@ import NftArtStudioCard from './NftArtStudioCard';
 import { ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
 import NftAvatarDeckModal from './NftAvatarDeckModal';
 import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
+import AppleOptionPicker from './AppleOptionPicker';
 
 type StudioSubTab = 'kiosk' | 'marketplace' | 'launch' | 'pulse';
 
@@ -116,7 +117,7 @@ function custodyBadge(state: string): { label: string; bg: string; color: string
         label: '🔒 Kiosk Locked',
         bg: 'var(--hig-tint-soft)',
         color: 'var(--hig-tint)',
-        border: 'rgba(251, 52, 1, 0.48)',
+        border: 'var(--hig-tint-border)',
       };
     case 'KIOSK_PLACED':
       return {
@@ -135,9 +136,9 @@ function custodyBadge(state: string): { label: string; bg: string; color: string
     case 'EXCLUSIVE_LISTED':
       return {
         label: '🎟️ Exclusive Offer',
-        bg: 'rgba(179, 35, 0, 0.2)',
+        bg: 'var(--hig-tint-soft)',
         color: 'var(--hig-tint)',
-        border: 'rgba(251, 52, 1, 0.44)',
+        border: 'var(--hig-tint-border)',
       };
     default:
       return {
@@ -619,8 +620,8 @@ export default function NftKioskStudioPanel({
               )
             }
             style={smallBtnStyle(
-              'linear-gradient(135deg, rgba(251, 52, 1, 0.26), rgba(179, 35, 0, 0.24))',
-              'rgba(251, 52, 1, 0.56)',
+              'var(--hig-tint-soft)',
+              'var(--hig-tint-border)',
               '#fff1ec'
             )}
           >
@@ -677,7 +678,7 @@ export default function NftKioskStudioPanel({
             }}
           >
             <div>
-              <div style={{ fontSize: 12, fontWeight: 800, color: '#fff1ec' }}>
+              <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--hig-label)' }}>
                 Personal Sui Kiosk {portfolio?.kiosk?.kioskId ? `(${shortHex(portfolio.kiosk.kioskId)})` : '(Auto-created on first launch/mint)'}
               </div>
               <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.65)', marginTop: 2 }}>
@@ -690,7 +691,7 @@ export default function NftKioskStudioPanel({
               <button
                 type="button"
                 onClick={() => dispatchToAgent('Inspect my Sui Kiosk, NFTs, and withdrawable royalties')}
-                style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
+                style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffddd1')}
               >
                 Ask Agent to Inspect
               </button>
@@ -724,7 +725,7 @@ export default function NftKioskStudioPanel({
                 <button
                   type="button"
                   onClick={() => setSubTab('launch')}
-                  style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
+                  style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffddd1')}
                 >
                   + Launch Another
                 </button>
@@ -1084,7 +1085,7 @@ export default function NftKioskStudioPanel({
                           }}
                           disabled={!normalizeClientProjectUrl(editingCollLinkUrl)}
                           style={{
-                            ...smallBtnStyle('#d42b00', '#d42b00', '#ffffff'),
+                            ...smallBtnStyle('var(--hig-tint)', 'var(--hig-tint)', '#ffffff'),
                             opacity: normalizeClientProjectUrl(editingCollLinkUrl) ? 1 : 0.45,
                             cursor: normalizeClientProjectUrl(editingCollLinkUrl) ? 'pointer' : 'not-allowed',
                           }}
@@ -1292,7 +1293,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Lock my NFT "${nft.name}" (${nft.nft_id}) inside my personal Sui Kiosk`)}
-                          style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#fff1ec')}
+                          style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#fff1ec')}
                         >
                           🔒 Lock in Kiosk
                         </button>
@@ -1331,7 +1332,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Delist my NFT "${nft.name}" (${nft.nft_id}) from my Sui Kiosk`)}
-                          style={smallBtnStyle('rgba(179, 35, 0, 0.2)', 'rgba(251, 52, 1, 0.44)', '#ffb9a1')}
+                          style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffb9a1')}
                         >
                           ✕ Delist
                         </button>
@@ -1345,7 +1346,7 @@ export default function NftKioskStudioPanel({
                               setActiveAction(isExpanded && activeAction === 'manipulate' ? null : 'manipulate');
                               setEditTier(nft.tier || '');
                             }}
-                            style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
+                            style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffddd1')}
                           >
                             ✨ Manipulate
                           </button>
@@ -1356,7 +1357,7 @@ export default function NftKioskStudioPanel({
                               setActiveAction(isExpanded && activeAction === 'domain' ? null : 'domain');
                               setDomainParam('');
                             }}
-                            style={smallBtnStyle('rgba(220, 44, 0, 0.18)', 'rgba(251, 52, 1, 0.46)', '#ffb9a1')}
+                            style={smallBtnStyle('rgba(220, 44, 0, 0.18)', 'var(--hig-tint-border)', '#ffb9a1')}
                           >
                             ⚡ Contract Action
                           </button>
@@ -1424,7 +1425,7 @@ export default function NftKioskStudioPanel({
                         <input style={inputStyle} value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="Accessory Name (e.g. Plasma Blade)" />
                         <button
                           type="button"
-                          style={{ ...smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.56)', '#fff1ec'), gridColumn: '1 / -1' }}
+                          style={{ ...smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#fff1ec'), gridColumn: '1 / -1' }}
                           onClick={() =>
                             dispatchToAgent(
                               `Manipulate my NFT "${nft.name}" (${nft.nft_id}):${editTier ? ` set tier="${editTier}"` : ''}${
@@ -1443,19 +1444,19 @@ export default function NftKioskStudioPanel({
                         {kind === 'event_ticket' && (
                           <>
                             <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute check_in_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>✅ Check In Ticket</button>
-                            <button type="button" style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#fff1ec')} onClick={() => dispatchToAgent(`Execute redeem_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>🎟️ Redeem Ticket</button>
+                            <button type="button" style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#fff1ec')} onClick={() => dispatchToAgent(`Execute redeem_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>🎟️ Redeem Ticket</button>
                           </>
                         )}
                         {kind === 'membership_pass' && (
                           <>
                             <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute renew_pass on "${nft.name}" (${nft.nft_id}) for 30 more days`)}>🔄 Renew Pass (+30d)</button>
-                            <button type="button" style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#ffddd1')} onClick={() => dispatchToAgent(`Execute award_points (+100 points) on "${nft.name}" (${nft.nft_id})`)}>⭐ Award +100 Pts</button>
+                            <button type="button" style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffddd1')} onClick={() => dispatchToAgent(`Execute award_points (+100 points) on "${nft.name}" (${nft.nft_id})`)}>⭐ Award +100 Pts</button>
                           </>
                         )}
                         {kind === 'gaming_asset' && (
                           <>
                             <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute level_up (+1 level, +20 power) on "${nft.name}" (${nft.nft_id})`)}>⬆️ Level Up</button>
-                            <button type="button" style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#ffddd1')} onClick={() => dispatchToAgent(`Execute grant_xp (+250 XP) on "${nft.name}" (${nft.nft_id})`)}>✨ Grant +250 XP</button>
+                            <button type="button" style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffddd1')} onClick={() => dispatchToAgent(`Execute grant_xp (+250 XP) on "${nft.name}" (${nft.nft_id})`)}>✨ Grant +250 XP</button>
                           </>
                         )}
                         {kind === 'soulbound_badge' && (
@@ -1469,7 +1470,7 @@ export default function NftKioskStudioPanel({
                         />
                         <button
                           type="button"
-                          style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.56)', '#fff1ec')}
+                          style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#fff1ec')}
                           onClick={() =>
                             dispatchToAgent(
                               `Execute emit_custom_event on "${nft.name}" (${nft.nft_id}) with eventKind="CUSTOM_EVENT" and payload="${domainParam || 'verified'}"`
@@ -1492,7 +1493,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Transfer my NFT "${nft.name}" (${nft.nft_id}) to ${transferTo.trim()}`)}
-                          style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.56)', '#fff1ec')}
+                          style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#fff1ec')}
                         >
                           Send via Agent →
                         </button>
@@ -1534,7 +1535,7 @@ export default function NftKioskStudioPanel({
               <button
                 type="button"
                 onClick={() => setSubTab('launch')}
-                style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.52)', '#fff1ec')}
+                style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#fff1ec')}
               >
                 + Launch Your Collection
               </button>
@@ -1675,7 +1676,7 @@ export default function NftKioskStudioPanel({
                             <span>{templateLabel(c.templateKind || c.template_kind)}</span>
                             <span>
                               · by{' '}
-                              <strong style={{ color: isMine ? '#ff8d69' : '#ffb9a1' }}>
+                              <strong style={{ color: isMine ? 'var(--hig-tint)' : '#ffb9a1' }}>
                                 {isMine ? 'You' : c.creatorHandle || shortHex(c.creator_identity_id)}
                               </strong>
                             </span>
@@ -1784,7 +1785,7 @@ export default function NftKioskStudioPanel({
                                 borderRadius: 999,
                                 background: c.soldOut
                                   ? '#737373'
-                                  : 'linear-gradient(90deg, #10b981 0%, #fb3401 100%)',
+                                  : 'var(--hig-tint)',
                               }}
                             />
                           </div>
@@ -1846,7 +1847,7 @@ export default function NftKioskStudioPanel({
                           style={{
                             ...smallBtnStyle(
                               'var(--hig-tint-soft)',
-                              'rgba(251, 52, 1, 0.44)',
+                              'var(--hig-tint-border)',
                               '#ffddd1'
                             ),
                             whiteSpace: 'nowrap',
@@ -1879,7 +1880,7 @@ export default function NftKioskStudioPanel({
                           style={{
                             ...smallBtnStyle(
                               canMint ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.04)',
-                              canMint ? 'rgba(251, 52, 1, 0.56)' : 'rgba(255,255,255,0.1)',
+                              canMint ? 'var(--hig-tint-border)' : 'rgba(255,255,255,0.1)',
                               canMint ? '#fff1ec' : '#64748b'
                             ),
                             opacity: canMint ? 1 : 0.6,
@@ -1980,8 +1981,8 @@ export default function NftKioskStudioPanel({
                                 setLaunchpadArtworkSelection(null);
                               }}
                               style={smallBtnStyle(
-                                launchpadCustomArtMode === 'collection' ? 'rgba(251, 52, 1, 0.26)' : 'rgba(255,255,255,0.05)',
-                                launchpadCustomArtMode === 'collection' ? 'rgba(251, 52, 1, 0.56)' : 'rgba(255,255,255,0.12)',
+                                launchpadCustomArtMode === 'collection' ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.05)',
+                                launchpadCustomArtMode === 'collection' ? 'var(--hig-tint-border)' : 'rgba(255,255,255,0.12)',
                                 launchpadCustomArtMode === 'collection' ? '#fff1ec' : '#cbd5e1'
                               )}
                             >
@@ -1997,7 +1998,7 @@ export default function NftKioskStudioPanel({
                                     : 'var(--hig-tint-soft)',
                                   launchpadCollectionUnitPicks.filter(Boolean).length > 0
                                     ? 'rgba(52,211,153,0.55)'
-                                    : 'rgba(251, 52, 1, 0.5)',
+                                    : 'var(--hig-tint-border)',
                                   launchpadCollectionUnitPicks.filter(Boolean).length > 0
                                     ? '#a7f3d0'
                                     : '#ffddd1'
@@ -2013,8 +2014,8 @@ export default function NftKioskStudioPanel({
                               type="button"
                               onClick={() => setLaunchpadCustomArtMode('custom')}
                               style={smallBtnStyle(
-                                launchpadCustomArtMode === 'custom' ? 'rgba(251, 52, 1, 0.26)' : 'rgba(255,255,255,0.05)',
-                                launchpadCustomArtMode === 'custom' ? 'rgba(251, 52, 1, 0.56)' : 'rgba(255,255,255,0.12)',
+                                launchpadCustomArtMode === 'custom' ? 'var(--hig-tint-soft)' : 'rgba(255,255,255,0.05)',
+                                launchpadCustomArtMode === 'custom' ? 'var(--hig-tint-border)' : 'rgba(255,255,255,0.12)',
                                 launchpadCustomArtMode === 'custom' ? '#fff1ec' : '#cbd5e1'
                               )}
                             >
@@ -2322,14 +2323,24 @@ export default function NftKioskStudioPanel({
               {!isSoulboundSelected && (
                 <input style={inputStyle} value={collRoyaltyPct} onChange={(e) => setCollRoyaltyPct(e.target.value)} placeholder="Kiosk Royalty % (0-25)" />
               )}
-              <select
-                style={inputStyle}
+              <AppleOptionPicker
+                title="Deployment Mode"
+                ariaLabel="Move contract deployment mode"
                 value={deploymentMode}
-                onChange={(e) => setDeploymentMode(e.target.value as 'dedicated_contract' | 'shared_fast')}
-              >
-                <option value="dedicated_contract">Dedicated Move 2024 Package (Unique Type)</option>
-                <option value="shared_fast">Shared Fast Mode (nft-protocol)</option>
-              </select>
+                onChange={(val) => setDeploymentMode(val as 'dedicated_contract' | 'shared_fast')}
+                options={[
+                  {
+                    value: 'dedicated_contract',
+                    label: 'Dedicated Move 2024 Package',
+                    subtitle: 'Unique on-chain type per collection',
+                  },
+                  {
+                    value: 'shared_fast',
+                    label: 'Shared Fast Mode',
+                    subtitle: 'Instant launch via nft-protocol',
+                  },
+                ]}
+              />
             </div>
 
             {/* Archetype-Specific Fields */}
@@ -2366,20 +2377,22 @@ export default function NftKioskStudioPanel({
                       }}
                       placeholder="field_name"
                     />
-                    <select
-                      style={inputStyle}
+                    <AppleOptionPicker
+                      title="Field Type"
+                      ariaLabel="Move field type"
                       value={cf.type}
-                      onChange={(e) => {
+                      onChange={(val) => {
                         const copy = [...customFields];
-                        copy[idx] = { ...copy[idx]!, type: e.target.value as any };
+                        copy[idx] = { ...copy[idx]!, type: val as any };
                         setCustomFields(copy);
                       }}
-                    >
-                      <option value="string">string</option>
-                      <option value="u64">u64</option>
-                      <option value="bool">bool</option>
-                      <option value="address">address</option>
-                    </select>
+                      options={[
+                        { value: 'string', label: 'string' },
+                        { value: 'u64', label: 'u64' },
+                        { value: 'bool', label: 'bool' },
+                        { value: 'address', label: 'address' },
+                      ]}
+                    />
                     <input
                       style={inputStyle}
                       value={cf.defaultValue}
@@ -2559,16 +2572,27 @@ export default function NftKioskStudioPanel({
                 <div style={{ fontSize: 11, fontWeight: 800, color: 'var(--hig-tint)' }}>
                   🚀 TradePort Drop Mechanics (Metadata Lock · Multi-Phase · Blind Reveal)
                 </div>
-                <select
-                  style={{ ...inputStyle, width: 'auto', minWidth: 210 }}
+                <AppleOptionPicker
+                  title="Metadata Policy"
+                  ariaLabel="Collection metadata mode"
                   value={collMetadataMode}
-                  onChange={(e) =>
-                    setCollMetadataMode(e.target.value as 'minter_customizable' | 'official_locked')
+                  onChange={(val) =>
+                    setCollMetadataMode(val as 'minter_customizable' | 'official_locked')
                   }
-                >
-                  <option value="minter_customizable">Minter Customizable Art &amp; Traits</option>
-                  <option value="official_locked">Official Locked Drop (Anti-Spoof)</option>
-                </select>
+                  style={{ width: 'auto', minWidth: 210 }}
+                  options={[
+                    {
+                      value: 'minter_customizable',
+                      label: 'Minter Customizable Art & Traits',
+                      subtitle: 'Holders customize art on mint',
+                    },
+                    {
+                      value: 'official_locked',
+                      label: 'Official Locked Drop',
+                      subtitle: 'Anti-spoof creator-verified metadata',
+                    },
+                  ]}
+                />
               </div>
 
               <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 10.5, color: 'var(--hig-label)' }}>
@@ -2763,7 +2787,7 @@ export default function NftKioskStudioPanel({
                 onClick={() =>
                   dispatchToAgent(`Preview and dry-run compile this Move 2024 NFT contract: ${buildContractSpecText()}`)
                 }
-                style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
+                style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', '#ffddd1')}
               >
                 🔍 Preview Move Contract (MCP)
               </button>
@@ -2772,7 +2796,7 @@ export default function NftKioskStudioPanel({
                 onClick={() =>
                   dispatchToAgent(`Launch this Move 2024 NFT collection contract on Sui: ${buildContractSpecText()}`)
                 }
-                style={smallBtnStyle('var(--hig-tint-soft)', 'rgba(251, 52, 1, 0.45)', '#ffefe9')}
+                style={smallBtnStyle('var(--hig-tint-soft)', 'var(--hig-tint-border)', 'var(--hig-tint-soft)')}
               >
                 🚀 Launch Contract via Agent (MCP)
               </button>
@@ -2831,37 +2855,30 @@ export default function NftKioskStudioPanel({
               )}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <select
-                style={inputStyle}
+              <AppleOptionPicker
+                title="Select Launched Collection"
+                ariaLabel="Choose launched collection to mint"
+                placeholder="Choose a launched collection"
+                searchable
+                searchPlaceholder="Search collections…"
                 value={mintCollectionRef}
-                onChange={(e) => setMintCollectionRef(e.target.value)}
-              >
-                <option value="">-- Choose Any Launched Collection --</option>
-                {Array.isArray(portfolio?.collections) && portfolio.collections.length > 0 && (
-                  <optgroup label="My Launched Collections">
-                    {portfolio.collections.map((c: any) => (
-                      <option key={`mine-${c.collection_id}`} value={c.collection_id}>
-                        {c.name} ({c.symbol}) ·{' '}
-                        {c.mintAccess === 'private'
-                          ? 'Private'
-                          : c.mintAccess === 'policy_gated'
-                            ? 'Policy-Gated'
-                            : 'Community'}{' '}
-                        · Free (Creator)
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {Array.isArray(marketplace?.collections) &&
-                  marketplace.collections.some(
-                    (c: any) =>
-                      (c.publicMintOpen || c.policyGatedOpen) &&
-                      (!portfolio?.identityId ||
-                        String(c.creator_identity_id || '').toLowerCase() !==
-                          String(portfolio.identityId).toLowerCase())
-                  ) && (
-                    <optgroup label="Community & Policy-Gated Launchpad">
-                      {marketplace.collections
+                onChange={(val) => setMintCollectionRef(val)}
+                options={[
+                  ...(Array.isArray(portfolio?.collections)
+                    ? portfolio.collections.map((c: any) => ({
+                        value: String(c.collection_id),
+                        label: `${c.name} (${c.symbol})`,
+                        subtitle: `My Collection · ${
+                          c.mintAccess === 'private'
+                            ? 'Private'
+                            : c.mintAccess === 'policy_gated'
+                              ? 'Policy-Gated'
+                              : 'Community'
+                        } · Free`,
+                      }))
+                    : []),
+                  ...(Array.isArray(marketplace?.collections)
+                    ? marketplace.collections
                         .filter(
                           (c: any) =>
                             (c.publicMintOpen || c.policyGatedOpen) &&
@@ -2869,17 +2886,16 @@ export default function NftKioskStudioPanel({
                               String(c.creator_identity_id || '').toLowerCase() !==
                                 String(portfolio.identityId).toLowerCase())
                         )
-                        .map((c: any) => (
-                          <option key={`pub-${c.collection_id}`} value={c.collection_id}>
-                            {c.mintAccess === 'policy_gated' ? '🛡️ ' : '🌐 '}
-                            {c.name} ({c.symbol}) by {c.creatorHandle || shortHex(c.creator_identity_id)} ·{' '}
-                            {c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'}
-                            {c.mintPolicy?.requiresInviteCode ? ' · Code Required' : ''}
-                          </option>
-                        ))}
-                    </optgroup>
-                  )}
-              </select>
+                        .map((c: any) => ({
+                          value: String(c.collection_id),
+                          label: `${c.name} (${c.symbol})`,
+                          subtitle: `Community by ${c.creatorHandle || shortHex(c.creator_identity_id)} · ${
+                            c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'
+                          }${c.mintPolicy?.requiresInviteCode ? ' · Code Required' : ''}`,
+                        }))
+                    : []),
+                ]}
+              />
               <input style={inputStyle} value={mintCollectionRef} onChange={(e) => setMintCollectionRef(e.target.value)} placeholder="Or type collection name, symbol, or 0x ID" />
               <input style={inputStyle} value={mintName} onChange={(e) => setMintName(e.target.value)} placeholder="Custom NFT Name (e.g. VIP Ticket #1)" />
               <input style={inputStyle} value={mintTier} onChange={(e) => setMintTier(e.target.value)} placeholder="Tier / Rarity" />

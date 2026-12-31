@@ -521,24 +521,14 @@ export default function BudgetCalibrationFader({
         </div>
 
         {/* Fine Calibration Controls (- / Exact Input / +) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
+            className="iw-hig-stepper-btn"
             disabled={disabled || safeValue <= scale.floorSui}
             onClick={() => handleNudge(-stepAmount)}
-            style={{
-              width: 34,
-              height: 36,
-              borderRadius: 10,
-              border: '1px solid var(--hig-separator)',
-              background: 'var(--hig-surface-secondary)',
-              color: 'var(--hig-label)',
-              fontSize: 15,
-              fontWeight: 600,
-              cursor: disabled || safeValue <= scale.floorSui ? 'not-allowed' : 'pointer',
-              opacity: disabled || safeValue <= scale.floorSui ? 0.45 : 1,
-            }}
             title={`Decrease by ${stepAmount} ${sym} (min ${scale.floorSui} ${sym})`}
+            aria-label={`Decrease ${sym} limit`}
           >
             −
           </button>
@@ -558,25 +548,26 @@ export default function BudgetCalibrationFader({
               }}
               style={{
                 width: '100%',
+                minHeight: 38,
                 boxSizing: 'border-box',
                 background: 'var(--hig-surface)',
                 border: '1px solid var(--hig-separator-opaque)',
-                borderRadius: 10,
-                padding: '7px 54px 7px 10px',
+                borderRadius: 12,
+                padding: '7px 54px 7px 12px',
                 color: 'var(--hig-label)',
                 fontFamily: 'var(--iw-font-mono)',
-                fontSize: 12.5,
-                fontWeight: 700,
+                fontSize: 13.5,
+                fontWeight: 650,
                 outline: 'none',
               }}
             />
             <span
               style={{
                 position: 'absolute',
-                right: 9,
+                right: 11,
                 top: '50%',
                 transform: 'translateY(-50%)',
-                fontSize: 10.5,
+                fontSize: 11,
                 color: 'var(--hig-label-secondary)',
                 fontFamily: 'var(--iw-font-mono)',
                 pointerEvents: 'none',
@@ -587,21 +578,11 @@ export default function BudgetCalibrationFader({
           </div>
           <button
             type="button"
+            className="iw-hig-stepper-btn"
             disabled={disabled || safeValue >= maxEditableLimit}
             onClick={() => handleNudge(stepAmount)}
-            style={{
-              width: 34,
-              height: 36,
-              borderRadius: 10,
-              border: '1px solid var(--hig-separator)',
-              background: 'var(--hig-surface-secondary)',
-              color: 'var(--hig-label)',
-              fontSize: 15,
-              fontWeight: 600,
-              cursor: disabled || safeValue >= maxEditableLimit ? 'not-allowed' : 'pointer',
-              opacity: disabled || safeValue >= maxEditableLimit ? 0.45 : 1,
-            }}
             title={`Increase by ${stepAmount} ${sym}`}
+            aria-label={`Increase ${sym} limit`}
           >
             +
           </button>
@@ -619,23 +600,11 @@ export default function BudgetCalibrationFader({
                 <button
                   key={`preset-${preset}`}
                   type="button"
+                  className="iw-hig-chip"
+                  data-active={isActive ? 'true' : 'false'}
                   disabled={disabled}
                   onClick={() => onChange(preset)}
-                  style={{
-                    background: isActive
-                      ? 'var(--hig-green-soft)'
-                      : 'var(--hig-fill-tertiary)',
-                    border: isActive
-                      ? '1px solid var(--hig-green-border)'
-                      : '1px solid var(--hig-separator)',
-                    color: isActive ? 'var(--hig-green)' : 'var(--hig-label)',
-                    borderRadius: 8,
-                    padding: '4px 9px',
-                    fontSize: 10.5,
-                    fontFamily: 'var(--iw-font-mono)',
-                    fontWeight: 600,
-                    cursor: disabled ? 'not-allowed' : 'pointer',
-                  }}
+                  style={{ fontFamily: 'var(--iw-font-mono)' }}
                 >
                   {isVaultMatch
                     ? `Vault (${formatCalibrationTickLabel(preset)} ${sym})`

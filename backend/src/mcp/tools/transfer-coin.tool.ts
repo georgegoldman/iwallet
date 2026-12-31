@@ -26,9 +26,6 @@ import { listAgentFactsFromDb } from '../../memory/memory.store.js';
 import { extractTargetFromFactValue } from '../../agent/entity-extract.js';
 import {
   SUI_USDC_MAINNET_TYPE,
-  getSolanaCluster,
-  getSolanaEnvironmentConfig,
-  getSolanaUsdcMint,
   getStellarEnvironmentConfig,
   getStellarNetwork,
   getSuiNetwork,
@@ -36,7 +33,6 @@ import {
   isValidStellarContractId,
 } from '../../utils/constants.js';
 import {
-  isValidSolanaBase58Address,
   lookupCrossChainBindingForUser,
   resolveCrossChainRecipient,
 } from '../../cross-chain/cross-chain-directory.js';
@@ -46,11 +42,7 @@ import {
   resolveBoundStellarDeviceOwnerForUser,
   resolveBoundStellarOwnerForUser,
 } from '../../stellar/stellar-vault.service.js';
-import {
-  SolanaVaultService,
-  resolveBoundSolanaOwnerForUser,
-} from '../../solana/solana-vault.service.js';
-import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../../coingecko/coingecko-analyst.service.js';
 import { nearIntentsServiceSingleton } from '../../near-intents/near-intents.service.js';
 import { spotProtocolRouterSingleton } from '../../router/spot-router.service.js';
 import { executeStellarPrepareZkTransfer } from './stellar.tool.js';
@@ -62,14 +54,6 @@ function getTransferStellarSvc(): StellarVaultService {
     cachedTransferStellarSvc = new StellarVaultService(new CoinGeckoAnalystService());
   }
   return cachedTransferStellarSvc;
-}
-
-let cachedTransferSolanaSvc: SolanaVaultService | null = null;
-function getTransferSolanaSvc(): SolanaVaultService {
-  if (!cachedTransferSolanaSvc) {
-    cachedTransferSolanaSvc = new SolanaVaultService(new CoinGeckoAnalystService());
-  }
-  return cachedTransferSolanaSvc;
 }
 
 export const transferCoinSchema = {
@@ -556,87 +540,6 @@ export async function executeTransferCoin(
                   },
                   guidedReply: `Sending ${numericAmount} USDC to ${finalHandle} from your Stellar AI Vault (0 gas, no bridge needed)…`,
                 });
-              }
-            }
-
-            // 1B. Check Solana AI Vault for ready USDC balance
-            const solCluster = getSolanaCluster();
-            const solCfg = getSolanaEnvironmentConfig(solCluster);
-            if (solCluster === 'mainnet-beta' && solCfg.vaultConfigured) {
-              let solOwner = resolveBoundSolanaOwnerForUser(keys);
-              if (!solOwner) {
-                const solD1 = await lookupCrossChainBindingForUser({
-                  chain: 'solana',
-                  network: solCluster,
-                  keys,
-                }).catch(() => null);
-                if (solD1?.owner_address && isValidSolanaBase58Address(solD1.owner_address)) {
-                  solOwner = solD1.owner_address;
-                }
-              }
-              if (solOwner && isValidSolanaBase58Address(solOwner)) {
-                const solSnap = await getTransferSolanaSvc()
-                  .getVaultByOwner(solOwner, solCluster)
-                  .catch(() => null);
-                const usdcMint = getSolanaUsdcMint(solCluster);
-                const solUsdcRow = solSnap?.tokens?.find(
-                  (t) => !t.isNative && (t.mint === usdcMint || t.symbol.toUpperCase() === 'USDC')
-                );
-                const solSplPol = solUsdcRow?.splPolicy;
-                const solPolicyOk = Boolean(
-                  solSplPol?.exists &&
-                    !solSplPol.paused &&
-                    numericAmount <= solSplPol.maxTx &&
-                    numericAmount <= solSplPol.remainingDaily
-                );
-                if (
-                  solSnap?.exists &&
-                  solSnap.vault &&
-                  !solSnap.vault.paused &&
-                  solSnap.vaultPda &&
-                  solSnap.treasuryPda &&
-                  solUsdcRow &&
-                  solUsdcRow.amount + 1e-7 >= numericAmount &&
-                  solPolicyOk
-                ) {
-                  const solRecipient = await resolveCrossChainRecipient({
-                    rawRecipient: finalHandle,
-                    chain: 'solana',
-                    network: solCluster,
-                    user,
-                  }).catch(() => null);
-                  if (solRecipient && solRecipient.status === 'resolved') {
-                    const decimals = solUsdcRow.decimals ?? 6;
-                    const amountBaseUnits = BigInt(
-                      Math.max(1, Math.round(numericAmount * 10 ** decimals))
-                    );
-                    return asText({
-                      status: 'REQUIRES_CLIENT_SOLANA_ZK_PROOF',
-                      executed: false,
-                      pendingSolanaZkIntent: {
-                        intentId: `sol-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                        ownerAddress: solOwner,
-                        vaultPda: solSnap.vaultPda,
-                        treasuryPda: solSnap.treasuryPda,
-                        recipientAddress: solRecipient.targetAddress,
-                        recipientHandle: solRecipient.handle,
-                        ...(solRecipient.domain ? { recipientDomain: solRecipient.domain } : {}),
-                        shortRecipient: solRecipient.displayLabel,
-                        isNative: false,
-                        mintAddress: solUsdcRow.mint,
-                        tokenProgramId: solUsdcRow.tokenProgramId || null,
-                        symbol: 'USDC',
-                        decimals,
-                        amountUi: numericAmount,
-                        amountBaseUnits: amountBaseUnits.toString(),
-                        cluster: solCluster,
-                        explorerVaultUrl: solSnap.vault?.explorerVaultUrl || null,
-                        createdAt: Date.now(),
-                      },
-                      guidedReply: `Sending ${numericAmount} USDC to ${finalHandle} from your Solana AI Vault (0 gas, no bridge needed)…`,
-                    });
-                  }
-                }
               }
             }
           }

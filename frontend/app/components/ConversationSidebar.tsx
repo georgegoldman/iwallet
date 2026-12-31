@@ -41,6 +41,7 @@ export type SidebarSettingsTabId =
   | 'profile'
   | 'voice'
   | 'vault'
+  | 'kyc'
   | 'watchers'
   | 'treasury'
   | 'memory'
@@ -150,7 +151,7 @@ function renderHighlightedText(text: string, query: string, isDark: boolean): Re
       <mark
         key={idx}
         style={{
-          background: isDark ? 'rgba(251, 52, 1, 0.24)' : 'rgba(251, 52, 1, 0.14)',
+          background: isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
           color: isDark ? '#ff9d7e' : '#c92a00',
           borderRadius: 4,
           padding: '0 2px',
@@ -172,7 +173,7 @@ function searchReceiptToneStyle(
   switch (tone) {
     case 'send':
       return {
-        bg: isDark ? 'rgba(251, 52, 1, 0.18)' : 'rgba(251, 52, 1, 0.12)',
+        bg: isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
         color: isDark ? '#ff9878' : '#c92a00',
       };
     case 'receive':
@@ -516,6 +517,11 @@ export default function ConversationSidebar({
       subtitle: 'Spending caps & trusted allowlist',
     },
     {
+      id: 'kyc',
+      title: 'Identity & KYC',
+      subtitle: 'Verification for ₦ onramp & offramp',
+    },
+    {
       id: 'watchers',
       title: 'Always Watching',
       subtitle: 'Background monitors, watchlist & alerts',
@@ -523,7 +529,7 @@ export default function ConversationSidebar({
     {
       id: 'treasury',
       title: 'Treasury & MultiSig',
-      subtitle: 'Sui MultiSig & Solana Squads V4',
+      subtitle: 'Sui MultiSig Treasury Policies',
     },
     {
       id: 'memory',
@@ -574,6 +580,17 @@ export default function ConversationSidebar({
         <svg {...common}>
           <rect x="2" y="5" width="20" height="14" rx="2.5" />
           <line x1="2" y1="10" x2="22" y2="10" />
+        </svg>
+      );
+    }
+    if (id === 'kyc') {
+      return (
+        <svg {...common}>
+          <rect x="2" y="5" width="20" height="14" rx="2.5" />
+          <circle cx="8.5" cy="11.5" r="2" />
+          <path d="M5.5 16c.8-1.3 1.9-1.8 3-1.8s2.2.5 3 1.8" />
+          <line x1="14.5" y1="10" x2="19" y2="10" />
+          <line x1="14.5" y1="14" x2="18" y2="14" />
         </svg>
       );
     }
@@ -869,7 +886,7 @@ export default function ConversationSidebar({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {formattedHandle || userEmail || 'Sui & Solana Vault'}
+                  {formattedHandle || userEmail || 'Sui & Stellar Vault'}
                 </span>
               </div>
             </div>
@@ -1288,8 +1305,8 @@ export default function ConversationSidebar({
                   }`,
                   boxShadow: isInlineSearchOpen
                     ? theme.isDark
-                      ? '0 0 0 3px rgba(251, 52, 1, 0.16)'
-                      : '0 0 0 3px rgba(251, 52, 1, 0.10)'
+                      ? '0 0 0 3px var(--hig-tint-soft)'
+                      : '0 0 0 3px var(--hig-tint-soft)'
                     : 'none',
                   display: 'flex',
                   alignItems: 'center',
@@ -1440,6 +1457,59 @@ export default function ConversationSidebar({
                   </span>
                 ) : null}
               </div>
+            )}
+
+            {/* Apple HIG Collapse Chat List Button (slides sidebar closed smoothly) */}
+            {!isInlineSearchOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHamburgerOpen(false);
+                  onClose();
+                }}
+                title={isMobile ? 'Return to chat' : 'Collapse chat list (⌘\\)'}
+                aria-label={isMobile ? 'Return to chat' : 'Collapse chat list'}
+                onMouseEnter={() => setHoveredNavId('__collapse_sidebar__')}
+                onMouseLeave={() =>
+                  setHoveredNavId((p) => (p === '__collapse_sidebar__' ? null : p))
+                }
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: '50%',
+                  border: 'none',
+                  background:
+                    hoveredNavId === '__collapse_sidebar__'
+                      ? theme.sidebarHoverBg
+                      : 'transparent',
+                  color:
+                    hoveredNavId === '__collapse_sidebar__'
+                      ? theme.textPrimary
+                      : theme.textSecondary,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  transition: 'background-color 0.16s ease, color 0.16s ease',
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.95"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <line x1="9" y1="4" x2="9" y2="20" />
+                  <polyline points="15 9.5 12.5 12 15 14.5" />
+                </svg>
+              </button>
             )}
           </div>
 
@@ -1969,8 +2039,8 @@ export default function ConversationSidebar({
                           border: 'none',
                           background: active
                             ? theme.isDark
-                              ? 'rgba(251, 52, 1, 0.18)'
-                              : 'rgba(251, 52, 1, 0.11)'
+                              ? 'var(--hig-tint-soft)'
+                              : 'var(--hig-tint-soft)'
                             : 'transparent',
                           color: active ? theme.tgAccent : theme.textSecondary,
                           fontSize: 13,
@@ -2604,9 +2674,10 @@ export default function ConversationSidebar({
           })()}
           </div>
 
-          {/* Telegram Floating Circular Compose ("New Chat") FAB */}
+          {/* Apple HIG Floating Circular Compose ("New Chat") FAB */}
           <button
             type="button"
+            className="iw-hig-btn-primary"
             onClick={() => {
               onCreateNew();
               if (isMobile) onClose();
@@ -2622,28 +2693,12 @@ export default function ConversationSidebar({
               width: isMobile ? 52 : 46,
               height: isMobile ? 52 : 46,
               borderRadius: '50%',
-              border: `1px solid ${theme.isDark ? 'rgba(244, 152, 128, 0.34)' : 'rgba(224, 109, 83, 0.26)'}`,
-              background:
-                hoveredNavId === '__fab__'
-                  ? theme.isDark
-                    ? 'rgba(244, 152, 128, 0.32)'
-                    : '#ffc7b5'
-                  : theme.isDark
-                    ? 'rgba(244, 152, 128, 0.22)'
-                    : '#ffd9cc',
-              color: theme.isDark ? '#ffe0d6' : '#6e1e08',
+              padding: 0,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              boxShadow:
-                hoveredNavId === '__fab__'
-                  ? theme.isDark
-                    ? '0 8px 24px rgba(0, 0, 0, 0.45)'
-                    : '0 8px 22px rgba(224, 109, 83, 0.24)'
-                  : theme.isDark
-                    ? '0 6px 18px rgba(0, 0, 0, 0.36)'
-                    : '0 6px 18px rgba(224, 109, 83, 0.16)',
+              boxShadow: 'var(--hig-shadow-sheet)',
               opacity: isInlineSearchOpen ? 0 : 1,
               pointerEvents: isInlineSearchOpen ? 'none' : 'auto',
               transform: isInlineSearchOpen
@@ -2652,7 +2707,7 @@ export default function ConversationSidebar({
                   ? 'translateY(-1px) scale(1.04)'
                   : 'scale(1)',
               transition:
-                'background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                'opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
               zIndex: 15,
             }}
           >
@@ -2782,22 +2837,9 @@ export default function ConversationSidebar({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {displayAccountName}
+                  {formattedHandle || displayAccountName}
                 </span>
               </span>
-              {totalBalanceLabel && (
-                <span
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 700,
-                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    color: theme.tgAccent,
-                    flexShrink: 0,
-                  }}
-                >
-                  {totalBalanceLabel}
-                </span>
-              )}
             </button>
 
             <div style={{ height: 1, background: theme.tgHeaderBorder, margin: '4px 8px' }} />
@@ -3134,7 +3176,7 @@ export default function ConversationSidebar({
                   </span>
                 </button>
                 <div style={{ padding: '6px 10px 4px', textAlign: 'center', fontSize: 11.5, color: theme.textMuted, userSelect: 'none' }}>
-                  iWallet Web · Sui &amp; Solana
+                  iWallet Web · Sui &amp; Stellar
                 </div>
               </div>
             )}
@@ -3332,7 +3374,7 @@ export default function ConversationSidebar({
                   userSelect: 'none',
                 }}
               >
-                iWallet Web · Sui &amp; Solana
+                iWallet Web · Sui &amp; Stellar
               </div>
             </div>
           )}

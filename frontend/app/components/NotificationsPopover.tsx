@@ -6,7 +6,6 @@ import { getBackendBaseUrl } from '../lib/googleAuth';
 import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 import { useStudioTheme } from '../providers';
 import { ShimmerBar } from './ShimmerSkeleton';
-import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
@@ -36,7 +35,7 @@ type InboxFilter = 'all' | 'spike_alert' | 'daily_brief' | 'treasury_alert' | 's
 
 function formatCompactHeadline(title: string): string {
   const cleaned = String(title || '')
-    .replace(/^iWallet\s+(?:Solana|Sui|Stellar)\s+(?:Spike Alert|Breaking Headline):\s*/i, '')
+    .replace(/^iWallet\s+(?:Sui|Stellar)\s+(?:Spike Alert|Breaking Headline):\s*/i, '')
     .trim();
   return cleaned || title;
 }
@@ -69,9 +68,6 @@ export default function NotificationsPopover({
     setWatchersLoading(true);
     void Promise.allSettled([
       fetch(`${getBackendBaseUrl()}/api/sui/guard/watchers/status`).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetch(`${getBackendBaseUrl()}/api/solana/watchers/status`).then((r) =>
         r.ok ? r.json() : null
       ),
       fetch(`${getBackendBaseUrl()}/api/stellar/watchers/status`).then((r) =>
@@ -215,8 +211,8 @@ export default function NotificationsPopover({
                   fontWeight: 700,
                   padding: '1px 6px',
                   borderRadius: 999,
-                  background: '#fb3401',
-                  color: '#ffffff',
+                  background: 'var(--hig-tint)',
+                  color: 'var(--hig-tint-fg, #ffffff)',
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                 }}
               >
@@ -446,13 +442,9 @@ export default function NotificationsPopover({
                   item.id.startsWith('naira-settled-') ||
                   item.id.startsWith('naira-offramp-'));
               const isHovered = hoveredId === item.id;
-              const itemChain: 'sui' | 'solana' | 'stellar' =
+              const itemChain: 'sui' | 'stellar' =
                 item.chain ||
-                (String(item.source || '').startsWith('stellar_')
-                  ? 'stellar'
-                  : String(item.source || '').startsWith('sui_') || isVault
-                    ? 'sui'
-                    : 'solana');
+                (String(item.source || '').startsWith('stellar_') ? 'stellar' : 'sui');
               const kindLabel = item.id.startsWith('naira-offramp-')
                 ? 'PAYOUT'
                 : isPaymentNotice
@@ -535,17 +527,15 @@ export default function NotificationsPopover({
                             width: 5,
                             height: 5,
                             borderRadius: '50%',
-                            background: '#fb3401',
+                            background: 'var(--hig-tint)',
                             flexShrink: 0,
                           }}
                         />
                       )}
                       {itemChain === 'sui' ? (
                         <SuiLogo size={10} variant="brand" />
-                      ) : itemChain === 'stellar' ? (
-                        <StellarLogo size={10} variant="brand" />
                       ) : (
-                        <SolanaLogo width={10} variant="gradient" />
+                        <StellarLogo size={10} variant="brand" />
                       )}
                       <span
                         style={{
@@ -666,7 +656,7 @@ export default function NotificationsPopover({
                   width: 5.5,
                   height: 5.5,
                   borderRadius: '50%',
-                  background: watchersAnyActive ? '#fb3401' : theme.textMuted,
+                  background: watchersAnyActive ? 'var(--hig-tint)' : theme.textMuted,
                 }}
               />
               <span>{watchersAnyActive ? 'Watching 24/7 · 72h auto-clear' : 'Watchers paused · 72h auto-clear'}</span>

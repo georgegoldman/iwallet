@@ -41,7 +41,6 @@ import {
   isDirectWalletBalanceQuery,
   isPlatformBuyDiscoveryQuery,
   isPureLiveBalanceFastPathEligible,
-  isStandaloneSolanaBase58Address,
   parseBrowseNftMarketplaceFastPath,
   parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
@@ -49,7 +48,6 @@ import {
   parsePureSuiPriceFastPath,
   detectCrossChainFundingClarification,
   isCrossChainClarificationFollowup,
-  selectSolanaSubIntentTools,
 } from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
 import { buildTradePlanA2UISurface } from '../a2ui/a2ui-surfaces.builder.js';
@@ -95,13 +93,11 @@ import {
   type OrchestratorPushNotification,
 } from '../orchestrator/orchestrator.service.js';
 import { runWithServerConfirmedTransfer } from '../mcp/tools/transfer-coin.tool.js';
-import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import {
   bindStellarDeviceOwnerForUser,
   bindStellarOwnerForUser,
 } from '../stellar/stellar-vault.service.js';
 import {
-  bindSolanaVaultForAuthenticatedUser,
   bindStellarVaultForAuthenticatedUser,
   lookupCrossChainBindingForUser,
 } from '../cross-chain/cross-chain-directory.js';
@@ -629,34 +625,6 @@ export function matchesDeterministicFastPath(
  * Guarantees Gemini Live renders the exact same interactive screen UI and executes the exact
  * same flow as text `/api/chat` without degrading into plain-text Q&A.
  */
-export function resolveStandaloneSolanaAddressFollowup(
-  rawText: string,
-  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
-): string {
-  const clean = String(rawText || '').trim();
-  if (!isStandaloneSolanaBase58Address(clean)) return clean;
-  const recentUsers = (recentHistory || [])
-    .filter((m) => m.role === 'user' && m.content && !isStandaloneSolanaBase58Address(m.content))
-    .slice(-3)
-    .map((m) => normalizeVoiceAsrTranscript(m.content))
-    .filter(Boolean);
-  const lastIntent = recentUsers[recentUsers.length - 1] || '';
-  if (lastIntent) {
-    if (
-      /\b(?:treasury|squads|runway|wallet\s+audit|audit\s+(?:this\s+|my\s+|solana\s+)?(?:wallet|treasury))\b/i.test(
-        lastIntent
-      )
-    ) {
-      return `Audit Solana treasury ${clean} (${lastIntent})`;
-    }
-    if (/\b(?:zk\s*vault|vault\s+pda|spending\s+limit|daily\s+cap)\b/i.test(lastIntent)) {
-      return `Inspect Solana ZK vault ${clean} (${lastIntent})`;
-    }
-    return `Write a CoinGecko due-diligence memo on Solana token ${clean} fulfilling the user request: ${lastIntent}`;
-  }
-  return `Write a CoinGecko due-diligence memo on Solana token ${clean} with price history, liquidity, holder concentration, security flags, and same-category comparables`;
-}
-
 export function isSkippedActionableLiveVoiceTurn(
   userText?: string | null,
   agentText?: string | null,
@@ -668,9 +636,6 @@ export function isSkippedActionableLiveVoiceTurn(
 ): boolean {
   const cleanUser = normalizeVoiceAsrTranscript(userText);
   if (!cleanUser) return false;
-  if (isStandaloneSolanaBase58Address(cleanUser)) {
-    return true;
-  }
   const cleanAgent = String(agentText || '').trim();
   const turnDomains = classifyTurnDomains(cleanUser, opts?.recentHistory);
   if (turnDomains.has('naira_onramp') || turnDomains.has('naira_offramp')) {
@@ -708,8 +673,7 @@ export function isSkippedActionableLiveVoiceTurn(
   }
   if (
     cleanAgent &&
-    (turnDomains.has('solana_rail') ||
-      turnDomains.has('stellar_rail') ||
+    (turnDomains.has('stellar_rail') ||
       turnDomains.has('near_intents') ||
       turnDomains.has('naira_onramp') ||
       turnDomains.has('naira_offramp')) &&
@@ -1688,9 +1652,6 @@ export class LiveVoiceSessionBridge {
         ...(art.pendingTrustedRecipient
           ? { pendingTrustedRecipient: art.pendingTrustedRecipient }
           : {}),
-        ...(art.pendingSolanaPtbPolicy
-          ? { pendingSolanaPtbPolicy: art.pendingSolanaPtbPolicy }
-          : {}),
         pendingZkIntents,
         updatedVoicePersona: null,
       });
@@ -1982,28 +1943,6 @@ export class LiveVoiceSessionBridge {
         this.user.sub,
         this.sessionCtx.vaultId,
       ];
-      if (
-        typeof msg.solanaOwnerAddress === 'string' &&
-        /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(msg.solanaOwnerAddress.trim())
-      ) {
-        const cleanSolOwner = msg.solanaOwnerAddress.trim();
-        void lookupCrossChainBindingForUser({
-          chain: 'solana',
-          keys: userKeys,
-        })
-          .then((existing) => {
-            if (existing?.owner_address && existing.owner_address !== cleanSolOwner) {
-              bindSolanaOwnerForUser(userKeys, existing.owner_address);
-              return;
-            }
-            bindSolanaOwnerForUser(userKeys, cleanSolOwner);
-            return bindSolanaVaultForAuthenticatedUser({
-              ownerAddress: cleanSolOwner,
-              user: { ...this.user, vaultId: this.sessionCtx.vaultId },
-            });
-          })
-          .catch(() => {});
-      }
       const cleanStellarDeviceG =
         typeof msg.stellarDeviceOwnerAddress === 'string' &&
         isValidStellarAccountId(msg.stellarDeviceOwnerAddress.trim())
@@ -2177,10 +2116,7 @@ export class LiveVoiceSessionBridge {
       ) {
         this.pendingTypedUserText = '';
         this.turnHandledToolCall = true;
-        const resolvedText = isStandaloneSolanaBase58Address(text)
-          ? resolveStandaloneSolanaAddressFollowup(text, this.conversationHistory)
-          : text;
-        void this.recoverStalledVoiceTurn(resolvedText, { skipEmitUserTranscript: true });
+        void this.recoverStalledVoiceTurn(text, { skipEmitUserTranscript: true });
         return;
       }
 
@@ -2807,7 +2743,6 @@ export class LiveVoiceSessionBridge {
       !isExplicitCurveAction &&
       Boolean(this.marketResearch) &&
       (domains.has('market_forecast') || domains.has('market_intel')) &&
-      !domains.has('solana_rail') &&
       !domains.has('stellar_rail') &&
       !domains.has('near_intents') &&
       !domains.has('nft') &&
@@ -2892,9 +2827,7 @@ export class LiveVoiceSessionBridge {
       let pendingDeposit: any = null;
       let pendingOwnerSend: any = null;
       let pendingTrustedRecipient: any = null;
-      let pendingSolanaPtbPolicy: any = null;
       let pendingStellarZkIntent: any = null;
-      let pendingSolanaZkIntent: any = null;
       let pendingNearIntentsSwap: any = null;
       let pendingZkIntents: any[] = [];
       let updatedVoicePersona: any = null;
@@ -2935,9 +2868,7 @@ export class LiveVoiceSessionBridge {
         pendingDeposit = turnRes.pendingDeposit || null;
         pendingOwnerSend = turnRes.pendingOwnerSend || null;
         pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
-        pendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy || null;
         pendingStellarZkIntent = turnRes.pendingStellarZkIntent || null;
-        pendingSolanaZkIntent = turnRes.pendingSolanaZkIntent || null;
         pendingNearIntentsSwap = turnRes.pendingNearIntentsSwap || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
         updatedVoicePersona = turnRes.updatedVoicePersona || null;
@@ -3008,9 +2939,7 @@ export class LiveVoiceSessionBridge {
         pendingConfirmation: this.pendingConfirmation,
         ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
         ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
-        ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
         ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
-        ...(pendingSolanaZkIntent ? { pendingSolanaZkIntent } : {}),
         ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
         pendingZkIntents,
         updatedVoicePersona,
@@ -3282,9 +3211,7 @@ export class LiveVoiceSessionBridge {
     let batchPendingConfirmation: PendingConfirmationState | null = this.pendingConfirmation;
     let batchPendingOwnerSend: any = null;
     let batchPendingTrustedRecipient: any = null;
-    let batchPendingSolanaPtbPolicy: any = null;
     let batchPendingStellarZkIntent: any = null;
-    let batchPendingSolanaZkIntent: any = null;
     let batchPendingNearIntentsSwap: any = null;
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
@@ -3477,9 +3404,6 @@ export class LiveVoiceSessionBridge {
                 if (out.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = out.pendingTrustedRecipient;
                 }
-                if (out.pendingSolanaPtbPolicy) {
-                  batchPendingSolanaPtbPolicy = out.pendingSolanaPtbPolicy;
-                }
                 if (out.updatedVoicePersona) batchUpdatedVoicePersona = out.updatedVoicePersona;
                 if (out.historyPanel) batchHistoryPanel = out.historyPanel;
                 if (out.selectedHistoryRow !== undefined) {
@@ -3541,14 +3465,8 @@ export class LiveVoiceSessionBridge {
                 if (turnRes.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
                 }
-                if (turnRes.pendingSolanaPtbPolicy) {
-                  batchPendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy;
-                }
                 if (turnRes.pendingStellarZkIntent) {
                   batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
-                }
-                if (turnRes.pendingSolanaZkIntent) {
-                  batchPendingSolanaZkIntent = turnRes.pendingSolanaZkIntent;
                 }
                 if (turnRes.pendingNearIntentsSwap) {
                   batchPendingNearIntentsSwap = turnRes.pendingNearIntentsSwap;
@@ -3564,8 +3482,7 @@ export class LiveVoiceSessionBridge {
                   (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
                 const hasPendingPasskeyOnly =
                   (turnRes.pendingOwnerSend?.mode === 'prepared' ||
-                    Boolean(turnRes.pendingTrustedRecipient) ||
-                    Boolean(turnRes.pendingSolanaPtbPolicy)) &&
+                    Boolean(turnRes.pendingTrustedRecipient)) &&
                   (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
                 this.awaitingClientZkProof = hasPendingZkOnly;
                 const fallbackSpoken =
@@ -3658,28 +3575,6 @@ export class LiveVoiceSessionBridge {
         // base58 Solana mints, 0x Sui addresses, or stress-test flags. Also preserve spoken
         // Solana/CoinGecko sub-intents whenever Gemini's paraphrase drops ANY mounted Solana tool
         // (e.g. dropping why-moved or due-diligence memo from a compound 3-part prompt).
-        const spokenSolTools =
-          spokenPrefix && classifyTurnDomains(spokenPrefix).has('solana_rail')
-            ? selectSolanaSubIntentTools(spokenPrefix)
-            : [];
-        const argSolTools = new Set(
-          rawArgsRequest && classifyTurnDomains(rawArgsRequest).has('solana_rail')
-            ? selectSolanaSubIntentTools(rawArgsRequest)
-            : []
-        );
-        const droppedSolanaSubIntent =
-          spokenSolTools.length > 0 && spokenSolTools.some((t) => !argSolTools.has(t));
-        const droppedSolanaCue =
-          Boolean(spokenPrefix) &&
-          (droppedSolanaSubIntent ||
-            (/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana|bonk|jup|wif|popcat|jitosol|orca|raydium|token[- ]?2022)\b/i.test(
-              spokenPrefix
-            ) &&
-              !/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana)\b/i.test(
-                rawArgsRequest
-              )) ||
-            (/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(spokenPrefix) &&
-              !/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(rawArgsRequest)));
         const droppedStellarCue =
           Boolean(spokenPrefix) &&
           (/(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|stellar\s*expert|near\s*intents?)\b|\b[GC][A-Z2-7]{55}\b)/i.test(
@@ -3694,18 +3589,14 @@ export class LiveVoiceSessionBridge {
           detectCrossChainFundingClarification(rawArgsRequest, this.conversationHistory) === null;
         const preserveExactUtterance =
           Boolean(typedPrefix) ||
-          droppedSolanaCue ||
           droppedStellarCue ||
           fabricatedCrossChainParams ||
           (Boolean(spokenPrefix) &&
             matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
             !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork));
-        const rawResolvedRequest = preserveExactUtterance
+        const requestText = preserveExactUtterance
           ? spokenPrefix
           : rawArgsRequest || spokenPrefix;
-        const requestText = isStandaloneSolanaBase58Address(rawResolvedRequest)
-          ? resolveStandaloneSolanaAddressFollowup(rawResolvedRequest, this.conversationHistory)
-          : rawResolvedRequest;
 
         if (!requestText) {
           functionResponses.push({
@@ -3723,20 +3614,16 @@ export class LiveVoiceSessionBridge {
         }
 
         const requestDomains = classifyTurnDomains(requestText, this.conversationHistory);
-        const isPureSolanaRail = requestDomains.size === 1 && requestDomains.has('solana_rail');
         const isPureStellarRail = requestDomains.size === 1 && requestDomains.has('stellar_rail');
         const isPureNearIntents = requestDomains.size === 1 && requestDomains.has('near_intents');
         // Never allow Gemini Live's Sui-only `delegate_market_research` call to hijack a pure
-        // Solana, Stellar, or NEAR Intents cross-chain turn.
+        // Stellar or NEAR Intents cross-chain turn.
         const isMarketCall =
           name === 'delegate_market_research' &&
-          !isPureSolanaRail &&
           !isPureStellarRail &&
           !isPureNearIntents;
         const effectiveToolArgs =
-          isPureSolanaRail || isPureStellarRail || isPureNearIntents
-            ? { request: requestText }
-            : args;
+          isPureStellarRail || isPureNearIntents ? { request: requestText } : args;
         const intent = buildWorkerIntentKey(isMarketCall ? 'market' : 'wallet', requestText);
 
         // Invalidate any speculative read snapshot as soon as a non-matching or mutating action runs
@@ -4020,14 +3907,8 @@ export class LiveVoiceSessionBridge {
                 if (orchOutcome.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = orchOutcome.pendingTrustedRecipient;
                 }
-                if (orchOutcome.pendingSolanaPtbPolicy) {
-                  batchPendingSolanaPtbPolicy = orchOutcome.pendingSolanaPtbPolicy;
-                }
                 if (orchOutcome.pendingStellarZkIntent) {
                   batchPendingStellarZkIntent = orchOutcome.pendingStellarZkIntent;
-                }
-                if (orchOutcome.pendingSolanaZkIntent) {
-                  batchPendingSolanaZkIntent = orchOutcome.pendingSolanaZkIntent;
                 }
                 if (orchOutcome.pendingNearIntentsSwap) {
                   batchPendingNearIntentsSwap = orchOutcome.pendingNearIntentsSwap;
@@ -4288,14 +4169,8 @@ export class LiveVoiceSessionBridge {
             if (turnRes.pendingTrustedRecipient) {
               batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
             }
-            if (turnRes.pendingSolanaPtbPolicy) {
-              batchPendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy;
-            }
             if (turnRes.pendingStellarZkIntent) {
               batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
-            }
-            if (turnRes.pendingSolanaZkIntent) {
-              batchPendingSolanaZkIntent = turnRes.pendingSolanaZkIntent;
             }
             if (turnRes.pendingNearIntentsSwap) {
               batchPendingNearIntentsSwap = turnRes.pendingNearIntentsSwap;
@@ -4308,7 +4183,6 @@ export class LiveVoiceSessionBridge {
             const hasPendingZkOnly =
               ((Array.isArray(turnRes.pendingZkIntents) && turnRes.pendingZkIntents.length > 0) ||
                 Boolean(turnRes.pendingStellarZkIntent) ||
-                Boolean(turnRes.pendingSolanaZkIntent) ||
                 Boolean(turnRes.pendingNearIntentsSwap)) &&
               (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
             const hasPendingPasskeySendOnly =
@@ -4479,14 +4353,8 @@ export class LiveVoiceSessionBridge {
           ...(batchPendingTrustedRecipient
             ? { pendingTrustedRecipient: batchPendingTrustedRecipient }
             : {}),
-          ...(batchPendingSolanaPtbPolicy
-            ? { pendingSolanaPtbPolicy: batchPendingSolanaPtbPolicy }
-            : {}),
           ...(batchPendingStellarZkIntent
             ? { pendingStellarZkIntent: batchPendingStellarZkIntent }
-            : {}),
-          ...(batchPendingSolanaZkIntent
-            ? { pendingSolanaZkIntent: batchPendingSolanaZkIntent }
             : {}),
           ...(batchPendingNearIntentsSwap
             ? { pendingNearIntentsSwap: batchPendingNearIntentsSwap }

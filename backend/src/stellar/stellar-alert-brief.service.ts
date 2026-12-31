@@ -9,7 +9,7 @@ import {
   WATCHER_NOTIFICATION_TTL_MS,
   type SharedChannelDeliveryStatus,
 } from '../shared/alert-delivery.engine.js';
-import { CoinGeckoAnalystService } from '../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../coingecko/coingecko-analyst.service.js';
 import {
   getStellarExplorerBaseUrl,
   getStellarHorizonUrl,

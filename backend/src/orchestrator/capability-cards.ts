@@ -35,7 +35,6 @@ const FUND_MOVING_CAPABILITIES = new Set<string>([
   'sell_to_curve',
   'purchase_kiosk_nft',
   'stellar_prepare_zk_transfer',
-  'solana_prepare_zk_transfer',
   'near_intents_prepare_swap',
   'naira_offramp_create',
 ]);

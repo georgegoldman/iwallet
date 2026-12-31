@@ -30,8 +30,26 @@ import {
   type LinqOfframpChain,
   type LinqOfframpCoin,
 } from './linq-offramp.service.js';
-import { extractLinqClientAuditFromRequest } from './linq-compliance-db.js';
+import {
+  extractLinqClientAuditFromRequest,
+  getLinqKycCustomerByRef,
+  type LinqKycCustomerRow,
+} from './linq-compliance-db.js';
 import { readEnvBool } from '../utils/constants.js';
+
+function toPublicKycProfile(row: LinqKycCustomerRow | null) {
+  if (!row) return null;
+  return {
+    firstName: row.first_name || '',
+    lastName: row.last_name || '',
+    fullName: row.full_name || [row.first_name, row.last_name].filter(Boolean).join(' '),
+    email: row.email || null,
+    phone: row.phone || null,
+    ninMasked: row.nin_masked || null,
+    kycProvider: row.kyc_provider || 'linq_smile_id',
+    verifiedAt: row.verified_at || row.updated_at || null,
+  };
+}
 
 function mapLinqError(err: unknown): never {
   if (err instanceof HttpException) throw err;
@@ -107,6 +125,18 @@ export class NairaController {
           ipAddress: clientAudit.ipAddress,
           userAgent: clientAudit.userAgent,
         });
+      } else if (this.linq.isConfigured()) {
+        const [st, dbKyc] = await Promise.all([
+          this.linq.getB2BCustomerStatus(customerRef).catch(() => null),
+          getLinqKycCustomerByRef(customerRef).catch(() => null),
+        ]);
+        if (!st?.verified && !dbKyc?.verified) {
+          throw new LinqValidationError(
+            'kyc_required',
+            'Complete your one-time Identity & KYC verification in Settings before cashing out to a ₦ Nigerian bank account.',
+            428
+          );
+        }
       }
 
       let refundAddress =
@@ -238,18 +268,28 @@ export class NairaController {
     const u = requireUser();
     try {
       const customerRef = deriveLinqCustomerRef(u.gmail || u.sub);
+      const dbKyc = await getLinqKycCustomerByRef(customerRef).catch(() => null);
       if (!this.linq.isConfigured()) {
         return {
           ok: true,
           configured: false,
           customerRef,
-          exists: false,
-          verified: false,
-          status: 'not_configured',
+          exists: Boolean(dbKyc),
+          verified: Boolean(dbKyc?.verified),
+          status: dbKyc?.verified ? 'verified' : 'not_configured',
+          kycProfile: toPublicKycProfile(dbKyc),
         };
       }
       const st = await this.linq.getB2BCustomerStatus(customerRef);
-      return { ok: true, configured: true, ...st };
+      const verified = Boolean(st.verified || dbKyc?.verified);
+      return {
+        ok: true,
+        configured: true,
+        ...st,
+        verified,
+        status: verified ? 'verified' : st.status,
+        kycProfile: toPublicKycProfile(dbKyc),
+      };
     } catch (err) {
       return mapLinqError(err);
     }
@@ -278,7 +318,8 @@ export class NairaController {
         ipAddress: clientAudit.ipAddress,
         userAgent: clientAudit.userAgent,
       });
-      return { ok: true, ...result };
+      const dbKyc = await getLinqKycCustomerByRef(customerRef).catch(() => null);
+      return { ok: true, ...result, kycProfile: toPublicKycProfile(dbKyc) };
     } catch (err) {
       return mapLinqError(err);
     }
@@ -318,6 +359,18 @@ export class NairaController {
           ipAddress: clientAudit.ipAddress,
           userAgent: clientAudit.userAgent,
         });
+      } else if (this.linq.isConfigured()) {
+        const [st, dbKyc] = await Promise.all([
+          this.linq.getB2BCustomerStatus(explicitCustomerRef).catch(() => null),
+          getLinqKycCustomerByRef(explicitCustomerRef).catch(() => null),
+        ]);
+        if (!st?.verified && !dbKyc?.verified) {
+          throw new LinqValidationError(
+            'kyc_required',
+            'Complete your one-time Identity & KYC verification in Settings before depositing via ₦ Naira bank transfer.',
+            428
+          );
+        }
       }
 
       const order = await this.linq.createB2BOnrampOrder({

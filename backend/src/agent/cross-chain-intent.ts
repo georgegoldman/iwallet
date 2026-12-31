@@ -51,6 +51,11 @@ const ASSET_TO_DEFAULT_CHAIN: Record<string, { symbol: string; chain: string }> 
   HASUI: { symbol: 'HASUI', chain: 'sui' },
   BUCK: { symbol: 'BUCK', chain: 'sui' },
   LOFI: { symbol: 'LOFI', chain: 'sui' },
+  BLUB: { symbol: 'BLUB', chain: 'sui' },
+  HIPPO: { symbol: 'HIPPO', chain: 'sui' },
+  FUD: { symbol: 'FUD', chain: 'sui' },
+  NS: { symbol: 'NS', chain: 'sui' },
+  TURBOS: { symbol: 'TURBOS', chain: 'sui' },
   DBUSDC: { symbol: 'DBUSDC', chain: 'sui' },
   XLM: { symbol: 'XLM', chain: 'stellar' },
   LUMEN: { symbol: 'XLM', chain: 'stellar' },
@@ -82,6 +87,24 @@ const ASSET_TO_DEFAULT_CHAIN: Record<string, { symbol: string; chain: string }> 
   TRX: { symbol: 'TRX', chain: 'tron' },
   TON: { symbol: 'TON', chain: 'ton' },
   APT: { symbol: 'APT', chain: 'aptos' },
+  XRP: { symbol: 'XRP', chain: 'xrp' },
+  RIPPLE: { symbol: 'XRP', chain: 'xrp' },
+  DOGE: { symbol: 'DOGE', chain: 'doge' },
+  DOGECOIN: { symbol: 'DOGE', chain: 'doge' },
+  LTC: { symbol: 'LTC', chain: 'ltc' },
+  LITECOIN: { symbol: 'LTC', chain: 'ltc' },
+  BCH: { symbol: 'BCH', chain: 'bch' },
+  ZEC: { symbol: 'ZEC', chain: 'zec' },
+  ZCASH: { symbol: 'ZEC', chain: 'zec' },
+  DASH: { symbol: 'DASH', chain: 'dash' },
+  STRK: { symbol: 'STRK', chain: 'starknet' },
+  XDAI: { symbol: 'XDAI', chain: 'gnosis' },
+  BERA: { symbol: 'BERA', chain: 'bera' },
+  MON: { symbol: 'MON', chain: 'monad' },
+  MOVE: { symbol: 'MOVE', chain: 'movement' },
+  ALEO: { symbol: 'ALEO', chain: 'aleo' },
+  HYPE: { symbol: 'HYPE', chain: 'hypercore' },
+  XPL: { symbol: 'XPL', chain: 'plasma' },
   USDC: { symbol: 'USDC', chain: '' },
   USDT: { symbol: 'USDT', chain: '' },
 };
@@ -119,6 +142,31 @@ const CHAIN_WORD_MAP: Record<string, string> = {
   toncoin: 'ton',
   aptos: 'aptos',
   apt: 'aptos',
+  xrp: 'xrp',
+  ripple: 'xrp',
+  doge: 'doge',
+  dogecoin: 'doge',
+  ltc: 'ltc',
+  litecoin: 'ltc',
+  bch: 'bch',
+  zec: 'zec',
+  zcash: 'zec',
+  dash: 'dash',
+  starknet: 'starknet',
+  strk: 'starknet',
+  gnosis: 'gnosis',
+  scroll: 'scroll',
+  bera: 'bera',
+  berachain: 'bera',
+  monad: 'monad',
+  mon: 'monad',
+  xlayer: 'xlayer',
+  abstract: 'abs',
+  abs: 'abs',
+  hypercore: 'hypercore',
+  movement: 'movement',
+  aleo: 'aleo',
+  plasma: 'plasma',
 };
 
 const SPOKEN_NUMBER_WORDS: Record<string, string> = {
@@ -135,10 +183,10 @@ const SPOKEN_NUMBER_WORDS: Record<string, string> = {
 };
 
 const KNOWN_ASSET_TOKEN_PATTERN =
-  'SUI|DEEP|WAL|CETUS|BLUE|NAVX|SCA|AFSUI|HASUI|BUCK|LOFI|XLM|LUMENS?|STELLAR|AQUA|SHX|SOL|SOLANA|JUP|BONK|WIF|JITOSOL|USDC|USDT|ETH|ETHEREUM|BNB|ADA|CARDANO|BTC|BITCOIN|NEAR|AVAX|POL|MATIC|ARB|OP|TRX|TON|APT';
+  'SUI|DEEP|WAL|CETUS|BLUE|NAVX|SCA|AFSUI|HASUI|BUCK|LOFI|BLUB|HIPPO|FUD|NS|TURBOS|XLM|LUMENS?|STELLAR|AQUA|SHX|SOL|SOLANA|JUP|BONK|WIF|JITOSOL|USDC|USDT|ETH|ETHEREUM|BNB|ADA|CARDANO|BTC|BITCOIN|NEAR|AVAX|POL|MATIC|ARB|OP|TRX|TON|APT|XRP|RIPPLE|DOGE|DOGECOIN|LTC|LITECOIN|BCH|ZEC|ZCASH|DASH|STRK|XDAI|BERA|MON|MOVE|ALEO|HYPE|XPL';
 
 const KNOWN_CHAIN_PATTERN =
-  'sui|stellar|sol|solana|eth|ethereum|bnb|bsc|cardano|ada|base|arb|arbitrum|op|optimism|pol|polygon|btc|bitcoin|near|avax|avalanche|tron|ton|aptos';
+  'sui|stellar|sol|solana|eth|ethereum|bnb|bsc|cardano|ada|base|arb|arbitrum|op|optimism|pol|polygon|btc|bitcoin|near|avax|avalanche|tron|ton|toncoin|aptos|xrp|ripple|doge|dogecoin|ltc|litecoin|bch|zec|zcash|dash|starknet|gnosis|scroll|bera|berachain|monad|xlayer|abstract|hypercore|movement|aleo|plasma';
 
 const COMPOUND_MULTI_ACTION_RE =
   /\b(?:and\s+then|then\b|after\s+that|also\b|remember\b|forget\b|if\b|when\b|plus\b|before\b|while\b|split\b|payroll|bulk)\b|(?:\band\b.*\b(?:send|transfer|swap|buy|sell|launch|mint|deposit|withdraw|check|show|remember|forget|plot|chart|predict|forecast)\b)/i;

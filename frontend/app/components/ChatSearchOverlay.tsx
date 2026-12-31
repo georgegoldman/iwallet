@@ -111,7 +111,7 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
           <mark
             key={i}
             style={{
-              background: 'rgba(251, 52, 1, 0.20)',
+              background: 'var(--hig-tint-soft)',
               color: 'inherit',
               fontWeight: 650,
               borderRadius: 4,
@@ -455,7 +455,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   width: 5,
                   height: 5,
                   borderRadius: '50%',
-                  background: '#fb3401',
+                  background: 'var(--hig-tint)',
                 }}
               />
             )}
@@ -723,7 +723,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                     width: 4,
                     height: 4,
                     borderRadius: '50%',
-                    background: '#fb3401',
+                    background: 'var(--hig-tint)',
                   }}
                 />
               )}
@@ -870,7 +870,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                         <span
                           style={{
                             fontSize: 10,
-                            color: '#fb3401',
+                            color: 'var(--hig-tint)',
                             fontWeight: 650,
                             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                             flexShrink: 0,
@@ -1108,7 +1108,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                       background: isSelected ? 'rgba(255, 255, 255, 0.055)' : 'transparent',
                       borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
                       borderLeft: isSelected
-                        ? '2px solid #fb3401'
+                        ? 'var(--hig-tint)'
                         : '2px solid transparent',
                       display: 'flex',
                       flexDirection: 'column',
@@ -1157,7 +1157,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                               color:
                                 item.role === 'user'
                                   ? 'rgba(255, 241, 236, 0.62)'
-                                  : '#ff8d69',
+                                  : 'var(--hig-tint)',
                               textTransform: 'uppercase',
                             }}
                           >
@@ -1172,8 +1172,8 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                               fontFamily: 'monospace',
                               padding: '1px 6px',
                               borderRadius: 999,
-                              background: 'rgba(251, 52, 1, 0.16)',
-                              border: '1px solid rgba(251, 52, 1, 0.38)',
+                              background: 'var(--hig-tint-soft)',
+                              border: '1px solid var(--hig-tint-border)',
                               color: '#ffb9a1',
                             }}
                           >
@@ -1240,8 +1240,8 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                               fontSize: 10.5,
                               fontFamily: 'monospace',
                               color: '#ffb9a1',
-                              background: 'rgba(251, 52, 1, 0.12)',
-                              border: '1px solid rgba(251, 52, 1, 0.3)',
+                              background: 'var(--hig-tint-soft)',
+                              border: '1px solid var(--hig-tint-soft)',
                               borderRadius: 8,
                               padding: '2px 7px',
                               maxWidth: '100%',

@@ -75,7 +75,6 @@ const hasAuthoritativeTool = (m: LiveChatMessage): boolean =>
     const tool = String(s?.tool || '');
     return (
       BALANCE_TOOLS.has(tool) ||
-      tool.startsWith('solana_') ||
       tool.startsWith('near_intents_')
     );
   });

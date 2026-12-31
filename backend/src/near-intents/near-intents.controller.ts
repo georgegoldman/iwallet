@@ -77,7 +77,6 @@ export class NearIntentsController {
       recipient?: string;
       refundTo?: string;
       stellarOwnerAddress?: string;
-      solanaOwnerAddress?: string;
     }
   ) {
     const user = requireUser();
@@ -102,7 +101,6 @@ export class NearIntentsController {
         user,
         suiVaultId: user.agentId || null,
         stellarOwnerAddress: body.stellarOwnerAddress || null,
-        solanaOwnerAddress: body.solanaOwnerAddress || null,
       });
     } catch (err) {
       throw new BadRequestException(err instanceof Error ? err.message : String(err));
@@ -125,7 +123,6 @@ export class NearIntentsController {
       recipient?: string;
       refundTo?: string;
       stellarOwnerAddress?: string;
-      solanaOwnerAddress?: string;
     }
   ) {
     const user = requireUser();
@@ -150,7 +147,6 @@ export class NearIntentsController {
         user,
         suiVaultId: user.agentId || null,
         stellarOwnerAddress: body.stellarOwnerAddress || null,
-        solanaOwnerAddress: body.solanaOwnerAddress || null,
       });
     } catch (err) {
       throw new BadRequestException(err instanceof Error ? err.message : String(err));

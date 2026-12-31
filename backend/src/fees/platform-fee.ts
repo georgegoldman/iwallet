@@ -1,21 +1,17 @@
 import fs from 'node:fs';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
 import type { Transaction, TransactionObjectArgument } from '@mysten/sui/transactions';
-import { PublicKey, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
 import {
   getCardanoFeeTreasuryAddress,
   getEvmFeeTreasuryAddress,
   getPlatformFeeConfig,
-  getSolanaCluster,
-  getSolanaFeeTreasuryPublicKey,
   getStellarFeeTreasuryAddress,
   getSuiFeeTreasuryAddress,
   getSuiNetwork,
-  type SolanaClusterId,
   type SuiNetworkId,
 } from '../utils/constants.js';
 
-export type PlatformFeeChain = 'sui' | 'solana' | 'stellar' | 'polygon' | 'cardano' | 'hyperliquid';
+export type PlatformFeeChain = 'sui' | 'stellar' | 'polygon' | 'cardano' | 'hyperliquid';
 
 export type PlatformFeeServiceKind =
   | 'spot_swap'
@@ -23,8 +19,6 @@ export type PlatformFeeServiceKind =
   | 'bulk_payout'
   | 'perps'
   | 'prediction'
-  | 'solana_ptb'
-  | 'solana_vault'
   | 'stellar_vault'
   | 'nft_trade'
   | 'naira_onramp'
@@ -651,112 +645,8 @@ export function appendSuiPlatformFeeSplit(
 }
 
 /**
- * Builds an atomic Solana `SystemProgram.transfer` instruction routing the effective
- * volume-tiered platform fee (0.10% base -> 0.01% whale) of `grossLamports` to the configured
- * Solana Fee Treasury (per-cluster `IWALLET_FEE_TREASURY_ADDRESS_SOLANA_<ENV>`).
- */
-export function buildSolanaPlatformFeeTransferIx(params: {
-  fromPubkey: PublicKey;
-  grossLamports: bigint;
-  notionalUsd?: number | null;
-  feePctOverride?: number;
-  treasuryPubkey?: PublicKey | string | null;
-  fallbackTreasuryPubkey?: PublicKey | string | null;
-  skipIfRecipientMatches?: PublicKey | string | null;
-  cluster?: SolanaClusterId;
-  service: PlatformFeeServiceKind;
-  reference?: string | null;
-}): {
-  instruction: TransactionInstruction | null;
-  receipt: PlatformFeeReceipt;
-  feeLamports: bigint;
-  netLamports: bigint;
-} {
-  const cluster = params.cluster ?? getSolanaCluster();
-  const calc = computePlatformFeeBigInt(params.grossLamports, {
-    notionalUsd: params.notionalUsd,
-    service: params.service,
-    feePctOverride: params.feePctOverride,
-  });
-
-  let treasury: PublicKey | null = null;
-  if (params.treasuryPubkey instanceof PublicKey) {
-    treasury = params.treasuryPubkey;
-  } else if (typeof params.treasuryPubkey === 'string' && params.treasuryPubkey.trim()) {
-    try {
-      treasury = new PublicKey(params.treasuryPubkey.trim());
-    } catch {
-      treasury = null;
-    }
-  }
-  if (!treasury) {
-    treasury = getSolanaFeeTreasuryPublicKey(cluster, params.fallbackTreasuryPubkey);
-  }
-
-  let recipientPubkey: PublicKey | null = null;
-  if (params.skipIfRecipientMatches instanceof PublicKey) {
-    recipientPubkey = params.skipIfRecipientMatches;
-  } else if (typeof params.skipIfRecipientMatches === 'string' && params.skipIfRecipientMatches.trim()) {
-    try {
-      recipientPubkey = new PublicKey(params.skipIfRecipientMatches.trim());
-    } catch {
-      recipientPubkey = null;
-    }
-  }
-
-  const isSelf =
-    Boolean(treasury && params.fromPubkey.equals(treasury)) ||
-    Boolean(treasury && recipientPubkey && recipientPubkey.equals(treasury));
-
-  let instruction: TransactionInstruction | null = null;
-  if (calc.enabled && calc.feeRaw > 0n && treasury && !isSelf && calc.feeRaw <= BigInt(Number.MAX_SAFE_INTEGER)) {
-    instruction = SystemProgram.transfer({
-      fromPubkey: params.fromPubkey,
-      toPubkey: treasury,
-      lamports: Number(calc.feeRaw),
-    });
-  }
-
-  const collectedOnChain = Boolean(instruction);
-  const effectiveFee = collectedOnChain ? calc.feeRaw : 0n;
-  const effectiveNet = calc.grossRaw - effectiveFee;
-
-  const receipt: PlatformFeeReceipt = {
-    enabled: calc.enabled,
-    tierId: calc.tierId,
-    notionalUsd: calc.notionalUsd,
-    ...(calc.cappedAtUsd !== null ? { cappedAtUsd: calc.cappedAtUsd } : {}),
-    ratePct: calc.ratePct,
-    rateBps: calc.rateBps,
-    ratePpm: Number(calc.ratePpm),
-    chain: 'solana',
-    environment: cluster,
-    service: params.service,
-    asset: 'SOL',
-    decimals: 9,
-    grossAmount: Number((Number(calc.grossRaw) / 1e9).toFixed(9)),
-    feeAmount: Number((Number(effectiveFee) / 1e9).toFixed(9)),
-    netAmount: Number((Number(effectiveNet) / 1e9).toFixed(9)),
-    grossRaw: calc.grossRaw.toString(),
-    feeRaw: effectiveFee.toString(),
-    netRaw: effectiveNet.toString(),
-    treasuryAddress: treasury ? treasury.toBase58() : null,
-    collectedOnChain,
-    reference: params.reference ?? null,
-    timestamp: new Date().toISOString(),
-  };
-
-  return {
-    instruction,
-    receipt,
-    feeLamports: effectiveFee,
-    netLamports: effectiveNet,
-  };
-}
-
-/**
  * Builds a structured fee receipt for quoted/off-chain-settled or USD-notional operations
- * (Perps positions, Polymarket cross-chain orders, SPL token swaps, Stellar vaults, etc.).
+ * (Perps positions, Polymarket cross-chain orders, Stellar vaults, etc.).
  */
 export function buildPlatformFeeReceipt(params: {
   chain: PlatformFeeChain;
@@ -789,13 +679,11 @@ export function buildPlatformFeeReceipt(params: {
     params.treasuryAddress ??
     (params.chain === 'sui'
       ? getSuiFeeTreasuryAddress()
-      : params.chain === 'solana'
-        ? getSolanaFeeTreasuryPublicKey()?.toBase58() ?? null
-        : params.chain === 'stellar'
-          ? getStellarFeeTreasuryAddress()
-          : params.chain === 'cardano'
-            ? getCardanoFeeTreasuryAddress()
-            : getEvmFeeTreasuryAddress());
+      : params.chain === 'stellar'
+        ? getStellarFeeTreasuryAddress()
+        : params.chain === 'cardano'
+          ? getCardanoFeeTreasuryAddress()
+          : getEvmFeeTreasuryAddress());
 
   return {
     enabled: calc.enabled,
@@ -846,7 +734,6 @@ export function recordPlatformFeeEvent(
 
 export function getPlatformFeeLedgerSummary(opts?: {
   suiFallbackTreasury?: string | null;
-  solanaFallbackTreasury?: PublicKey | string | null;
 }) {
   const cfg = getPlatformFeeConfig();
   const ledger = readLedger();
@@ -911,12 +798,6 @@ export function getPlatformFeeLedgerSummary(opts?: {
         devnet: getSuiFeeTreasuryAddress('devnet', opts?.suiFallbackTreasury),
         testnet: getSuiFeeTreasuryAddress('testnet', opts?.suiFallbackTreasury),
         mainnet: getSuiFeeTreasuryAddress('mainnet', opts?.suiFallbackTreasury),
-      },
-      solana: {
-        devnet: getSolanaFeeTreasuryPublicKey('devnet', opts?.solanaFallbackTreasury)?.toBase58() ?? null,
-        testnet: getSolanaFeeTreasuryPublicKey('testnet', opts?.solanaFallbackTreasury)?.toBase58() ?? null,
-        'mainnet-beta':
-          getSolanaFeeTreasuryPublicKey('mainnet-beta', opts?.solanaFallbackTreasury)?.toBase58() ?? null,
       },
       stellar: {
         testnet: getStellarFeeTreasuryAddress('testnet'),

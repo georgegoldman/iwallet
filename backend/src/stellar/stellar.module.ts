@@ -1,5 +1,5 @@
 import { Module, Optional, type OnModuleInit } from '@nestjs/common';
-import { SolanaModule } from '../solana/solana.module.js';
+import { CoinGeckoModule } from '../coingecko/coingecko.module.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import {
   StellarAlertBriefService,
@@ -10,7 +10,7 @@ import { StellarPasskeyService } from './stellar-passkey.service.js';
 import { StellarVaultService } from './stellar-vault.service.js';
 
 @Module({
-  imports: [SolanaModule],
+  imports: [CoinGeckoModule],
   controllers: [StellarController],
   providers: [
     StellarVaultService,

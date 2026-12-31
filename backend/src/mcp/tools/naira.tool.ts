@@ -7,7 +7,7 @@ import {
   lookupCrossChainBindingForUser,
   resolveCrossChainRecipient,
 } from '../../cross-chain/cross-chain-directory.js';
-import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../../coingecko/coingecko-analyst.service.js';
 import {
   StellarVaultService,
   resolveBoundStellarDeviceOwnerForUser,
@@ -860,7 +860,7 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
             code: 'kyc_required',
             openReceiveCash: true,
             message:
-              'One-time Nigerian NIN verification (via Linq / Smile ID, no OTP) is required before generating your virtual bank account. Open Receive → Cash to complete the 1-time NIN setup, or share your legal first name, last name, email, phone number, and 11-digit NIN here.',
+              'One-time Identity & KYC verification (via Linq / Smile ID, no OTP) is required before using ₦ Naira onramping. Go to Settings → Identity & KYC (/settings?tab=kyc) to complete your one-time Nigerian NIN verification.',
           });
         }
         return asError('naira_onramp_create failed', err);
@@ -1478,7 +1478,7 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
             kycRequired: true,
             code: 'kyc_required',
             message:
-              'One-time Nigerian NIN verification (via Linq / Smile ID, no OTP) is required before cashing out to a Nigerian bank account. Complete it in Receive → Cash or share your 11-digit NIN.',
+              'One-time Identity & KYC verification (via Linq / Smile ID, no OTP) is required before cashing out to a Nigerian bank account. Go to Settings → Identity & KYC (/settings?tab=kyc) to complete your one-time Nigerian NIN verification.',
           });
         }
         return asError('naira_offramp_create failed', err);

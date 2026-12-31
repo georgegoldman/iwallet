@@ -396,7 +396,7 @@ export default function SuiMarketIntelTerminal({
                         ev.eventKind === 'SALE'
                           ? 'rgba(52,211,153,0.18)'
                           : 'var(--hig-tint-soft)',
-                      color: ev.eventKind === 'SALE' ? '#34d399' : '#ff8d69',
+                      color: ev.eventKind === 'SALE' ? '#34d399' : 'var(--hig-tint)',
                     }}
                   >
                     {ev.eventKind}
@@ -766,9 +766,9 @@ export default function SuiMarketIntelTerminal({
                   )
                 }
                 style={{
-                  background: 'linear-gradient(135deg, var(--hig-tint-soft), rgba(179, 35, 0, 0.24))',
+                  background: 'var(--hig-tint-soft)',
                   border: '1px solid var(--hig-tint-border)',
-                  color: '#fff1ec',
+                  color: 'var(--hig-label)',
                   borderRadius: 9,
                   padding: '6px 10px',
                   fontSize: 11,
@@ -874,7 +874,7 @@ export default function SuiMarketIntelTerminal({
               {(
                 [
                   ['BULL', forecastData.scenarios.bull, '#34d399', 'rgba(52,211,153,0.12)'],
-                  ['BASE', forecastData.scenarios.base, '#ff8d69', 'var(--hig-tint-soft)'],
+                  ['BASE', forecastData.scenarios.base, 'var(--hig-tint)', 'var(--hig-tint-soft)'],
                   ['BEAR', forecastData.scenarios.bear, '#f87171', 'rgba(248,113,113,0.12)'],
                 ] as const
               ).map(([label, sc, color, bg]) => (
@@ -963,9 +963,9 @@ export default function SuiMarketIntelTerminal({
                   )
                 }
                 style={{
-                  background: 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.26))',
+                  background: 'var(--hig-tint-soft)',
                   border: '1px solid var(--hig-tint-border)',
-                  color: '#fff1ec',
+                  color: 'var(--hig-label)',
                   borderRadius: 9,
                   padding: '6px 10px',
                   fontSize: 11,

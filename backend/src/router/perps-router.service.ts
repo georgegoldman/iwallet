@@ -9,14 +9,13 @@ import {
 export type PerpsProtocolId =
   | 'bluefin_perps'
   | 'aftermath_perps'
-  | 'drift_perps'
-  | 'jupiter_perps'
+  | 'stellar_perps'
   | 'hyperliquid_perps';
 
 export interface PerpMarketRate {
   protocol: PerpsProtocolId;
   protocolLabel?: string;
-  chain?: 'sui' | 'solana' | 'hyperliquid';
+  chain?: 'sui' | 'stellar' | 'hyperliquid';
   symbol: string;
   markPriceUsd: number;
   change24hPct?: number;
@@ -126,7 +125,7 @@ export class PerpsRouterService {
 
   async getFundingRates(
     symbolFilter?: string,
-    chainFilter: 'all' | 'sui' | 'solana' | 'hyperliquid' = 'all'
+    chainFilter: 'all' | 'sui' | 'stellar' | 'hyperliquid' = 'all'
   ): Promise<{
     network: SuiNetworkName;
     chain: string;
@@ -163,7 +162,7 @@ export class PerpsRouterService {
           maxAllowedLeverage: DEFAULT_MAX_PERP_LEVERAGE,
           minMaintenanceMarginRatio: 0.05,
           network,
-          liveOnActiveNetwork: m.chain === 'solana' ? true : isMainnet,
+          liveOnActiveNetwork: m.chain === 'stellar' ? true : isMainnet,
         }));
         return { network, chain: chainFilter, rates, liveMarkets: live };
       }
@@ -172,17 +171,18 @@ export class PerpsRouterService {
     const baseMarkets: Array<{
       protocol: PerpsProtocolId;
       protocolLabel: string;
-      chain: 'sui' | 'solana';
+      chain: 'sui' | 'stellar';
       symbol: string;
       markPriceUsd: number;
       fundingRate8hPct: number;
     }> = [
-      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps (Sui)', chain: 'sui', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0095 },
-      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps (Sui)', chain: 'sui', symbol: 'BTC-PERP', markPriceUsd: 96500, fundingRate8hPct: 0.0112 },
-      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps (Sui)', chain: 'sui', symbol: 'ETH-PERP', markPriceUsd: 3350, fundingRate8hPct: 0.0084 },
-      { protocol: 'aftermath_perps', protocolLabel: 'Aftermath Perps (Sui)', chain: 'sui', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0088 },
-      { protocol: 'drift_perps', protocolLabel: 'Drift Perps (Solana)', chain: 'solana', symbol: 'SOL-PERP', markPriceUsd: 195, fundingRate8hPct: 0.0105 },
-      { protocol: 'jupiter_perps', protocolLabel: 'Jupiter Perps (Solana)', chain: 'solana', symbol: 'SOL-PERP', markPriceUsd: 195, fundingRate8hPct: 0.0092 },
+      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps · Sui', chain: 'sui', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0095 },
+      { protocol: 'stellar_perps', protocolLabel: 'Stellar Perps · USDC', chain: 'stellar', symbol: 'XLM-PERP', markPriceUsd: 0.25, fundingRate8hPct: 0.0072 },
+      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps · Sui', chain: 'sui', symbol: 'BTC-PERP', markPriceUsd: 96500, fundingRate8hPct: 0.0112 },
+      { protocol: 'stellar_perps', protocolLabel: 'Stellar Perps · USDC', chain: 'stellar', symbol: 'BTC-PERP', markPriceUsd: 96500, fundingRate8hPct: 0.0108 },
+      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps · Sui', chain: 'sui', symbol: 'ETH-PERP', markPriceUsd: 3350, fundingRate8hPct: 0.0084 },
+      { protocol: 'stellar_perps', protocolLabel: 'Stellar Perps · USDC', chain: 'stellar', symbol: 'ETH-PERP', markPriceUsd: 3350, fundingRate8hPct: 0.0081 },
+      { protocol: 'aftermath_perps', protocolLabel: 'Aftermath Perps · Sui', chain: 'sui', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0088 },
     ];
 
     const cleanFilter = String(symbolFilter || '').trim().toUpperCase();
@@ -195,7 +195,7 @@ export class PerpsRouterService {
         maxAllowedLeverage: DEFAULT_MAX_PERP_LEVERAGE,
         minMaintenanceMarginRatio: 0.05,
         network,
-        liveOnActiveNetwork: m.chain === 'solana' ? true : isMainnet,
+        liveOnActiveNetwork: m.chain === 'stellar' ? true : isMainnet,
       }));
 
     return { network, chain: chainFilter, rates };
@@ -207,11 +207,11 @@ export class PerpsRouterService {
       network,
       identityId,
       positions: [],
-      supportedProtocols: ['bluefin_perps', 'aftermath_perps'],
+      supportedProtocols: ['bluefin_perps', 'aftermath_perps', 'stellar_perps'],
       note:
         network === 'testnet'
-          ? 'Bluefin & Aftermath Perps execute on Sui Mainnet; zero open Testnet perp positions.'
-          : 'No open perpetual positions found for this IIdentityV2 vault.',
+          ? 'Sui (Bluefin & Aftermath) and Stellar USDC Perps execute on Mainnet; zero open Testnet perp positions.'
+          : 'No open perpetual positions found across your Sui or Stellar smart vaults.',
     };
   }
 
@@ -247,8 +247,7 @@ export class PerpsRouterService {
     }
 
     const protocol: PerpsProtocolId = params.protocol || 'bluefin_perps';
-    const perpChain =
-      protocol === 'drift_perps' || protocol === 'jupiter_perps' ? 'solana' : 'sui';
+    const perpChain = protocol === 'stellar_perps' ? ('stellar' as const) : ('sui' as const);
     const platformFee = buildPlatformFeeReceipt({
       chain: perpChain,
       environment: network,

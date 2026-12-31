@@ -448,10 +448,10 @@ export default function TermsPage() {
           --terms-text-body: var(--hig-label-secondary, #6e6e73);
           --terms-text-muted: var(--hig-label-secondary, #6e6e73);
           --terms-text-subtle: var(--hig-label-tertiary, #86868b);
-          --terms-accent: var(--hig-tint, #d42b00);
-          --terms-accent-text: var(--hig-tint, #d42b00);
-          --terms-accent-soft: var(--hig-tint-soft, rgba(212, 43, 0, 0.1));
-          --terms-ambient: radial-gradient(ellipse at center, rgba(251, 52, 1, 0.05) 0%, rgba(251, 52, 1, 0) 68%);
+          --terms-accent: var(--hig-tint, #18181b);
+          --terms-accent-text: var(--hig-tint, #18181b);
+          --terms-accent-soft: var(--hig-tint-soft, var(--hig-tint-soft));
+          --terms-ambient: radial-gradient(ellipse at center, var(--hig-tint-soft) 0%, var(--hig-tint-soft) 68%);
           --terms-grain-dot: rgba(17, 24, 39, 0.32);
           --terms-grain-opacity: 0;
           --terms-progress-track: var(--hig-fill-tertiary, rgba(118, 118, 128, 0.08));
@@ -469,7 +469,7 @@ export default function TermsPage() {
         }
         html[data-theme="dark"] .iw-terms-root {
           --terms-surface: var(--hig-surface, #1c1c1e);
-          --terms-ambient: radial-gradient(ellipse at center, rgba(251, 52, 1, 0.08) 0%, rgba(251, 52, 1, 0) 68%);
+          --terms-ambient: radial-gradient(ellipse at center, var(--hig-tint-soft) 0%, var(--hig-tint-soft) 68%);
           --terms-grain-opacity: 0;
         }
         .iw-terms-grain {

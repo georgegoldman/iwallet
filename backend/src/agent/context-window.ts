@@ -441,17 +441,6 @@ export function pruneMemoryForTurnBudget(params: {
     return { keptFacts: [], keptSemantic: [], promptBlock: '' };
   }
 
-  // Chain isolation: pure Solana/CoinGecko turns stay free of unrelated Sui contacts/facts
-  if (
-    params.domains.size === 1 &&
-    params.domains.has('solana_rail') &&
-    !/\b(?:remember|forget|recall|my\s+(?:wallet|vault|brother|sister|friend|preference|rule))\b/i.test(
-      params.userInput
-    )
-  ) {
-    return { keptFacts: [], keptSemantic: [], promptBlock: '' };
-  }
-
   const { terms, entities } = extractQueryTermsAndEntities(params.userInput);
   const isMemoryDomain = params.domains.has('memory_persona');
   const isActionDomain =

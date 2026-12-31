@@ -41,10 +41,7 @@ import {
   nearIntentsServiceSingleton,
   normalizeNearIntentsChain,
 } from '../near-intents/near-intents.service.js';
-import { SolanaVaultService } from '../solana/solana-vault.service.js';
 import {
-  getSolanaCluster,
-  getSolanaExplorerClusterQuery,
   getStellarEnvironmentConfig,
   getStellarHorizonUrl,
   getStellarNetwork,
@@ -53,7 +50,6 @@ import {
   getSuiUsdcCoinType,
   isValidStellarAccountId,
   readEnv,
-  type SolanaClusterId,
   type SuiNetworkId,
 } from '../utils/constants.js';
 
@@ -68,7 +64,6 @@ export type PaymentInvoiceStatus =
 export type PaymentSettlementChain =
   | 'sui'
   | 'stellar'
-  | 'solana'
   | 'polygon'
   | 'base'
   | 'bnb'
@@ -116,13 +111,6 @@ export interface PublicPayProfile {
       ownerAddress: string | null;
       vaultAddress: string | null;
       network: string;
-      supportedAssets: PaymentAssetSymbol[];
-    };
-    solana: {
-      available: boolean;
-      address: string | null;
-      cluster: string;
-      deploymentMode: 'zero_deploy_mainnet';
       supportedAssets: PaymentAssetSymbol[];
     };
     polygon: PublicPayEvmRailInfo;
@@ -221,8 +209,12 @@ export interface PaymentInvoiceRecord {
 export interface CreatePaymentInvoiceParams {
   recipientUsername: string;
   amount: number;
-  /** Optional sender currency (e.g. 'NGN', 'BNB', 'SOL', 'ETH', 'BTC', 'USD'). Converted automatically into recipient's settlement asset. */
+  /** Optional sender currency (e.g. 'NGN', 'BNB', 'SOL', 'ETH', 'BTC', 'TON', 'NEAR', 'USD'). Converted automatically into recipient's settlement asset. */
   inputCurrency?: string;
+  /** Optional sender origin blockchain (e.g. 'ton', 'tron', 'op', 'avax', 'sol') for exact NEAR Intents token price lookup. */
+  inputChain?: string;
+  /** Optional exact NEAR Intents assetId (e.g. 'nep141:...') for unambiguous multi-chain token pricing. */
+  inputAssetId?: string;
   asset?: string;
   settlementChain?: string;
   selectedRail?: PaymentRailKind;
@@ -264,13 +256,10 @@ export class PayValidationError extends Error {
 
 export interface PayInvoiceServiceDeps {
   linq?: LinqOnrampService;
-  nearIntents?: Pick<NearIntentsService, 'requestQuote' | 'getSwapStatus'>;
+  nearIntents?: Pick<NearIntentsService, 'requestQuote' | 'getSwapStatus'> &
+    Partial<Pick<NearIntentsService, 'getTokens'>>;
   evmRail?: Pick<EvmRailService, 'fetchTokenBalanceRaw' | 'detectIncomingTransfer'>;
   cardanoRail?: Pick<CardanoRailService, 'fetchAdaBalanceLovelace' | 'detectIncomingAdaTransfer'>;
-  solanaVault?: Pick<
-    SolanaVaultService,
-    'fetchZeroDeployBalanceRaw' | 'detectIncomingZeroDeployDeposit'
-  >;
   fetchFn?: typeof fetch;
   resolveRecipientFn?: (params: {
     rawRecipient: string;
@@ -332,7 +321,6 @@ const SUPPORTED_ASSET_SET = new Set<PaymentAssetSymbol>([
 const CHAIN_SUPPORTED_ASSETS: Record<PaymentSettlementChain, ReadonlyArray<PaymentAssetSymbol>> = {
   sui: ['USDC', 'SUI', 'USDT'],
   stellar: ['USDC', 'XLM'],
-  solana: ['USDC', 'SOL', 'USDT'],
   polygon: ['USDC', 'USDT', 'POL'],
   base: ['USDC', 'ETH'],
   bnb: ['USDC', 'USDT', 'BNB'],
@@ -343,7 +331,6 @@ const CHAIN_SUPPORTED_ASSETS: Record<PaymentSettlementChain, ReadonlyArray<Payme
 const VALID_RAIL_KINDS = new Set<PaymentRailKind>([
   'sui',
   'stellar',
-  'solana',
   'polygon',
   'base',
   'bnb',
@@ -357,7 +344,6 @@ function normalizeSettlementChainInput(raw?: string | null): PaymentSettlementCh
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'sui') return 'sui';
   if (s === 'stellar' || s === 'xlm') return 'stellar';
-  if (s === 'solana' || s === 'sol') return 'solana';
   if (s === 'polygon' || s === 'pol' || s === 'matic') return 'polygon';
   if (s === 'base') return 'base';
   if (s === 'bnb' || s === 'bsc' || s === 'bnb chain') return 'bnb';
@@ -372,8 +358,6 @@ function isEvmSettlementChain(chain: PaymentSettlementChain): chain is EvmChainI
 
 function toNearIntentsChainCode(chain: PaymentSettlementChain): string {
   switch (chain) {
-    case 'solana':
-      return 'sol';
     case 'polygon':
       return 'pol';
     case 'bnb':
@@ -418,10 +402,6 @@ function getAssetDecimals(asset: PaymentAssetSymbol, chain: PaymentSettlementCha
     if (asset === 'USDC' || asset === 'USDT') return 6;
     return 18; // POL, ETH, ARB
   }
-  if (chain === 'solana') {
-    if (asset === 'SOL') return 9;
-    return 6; // USDC, USDT
-  }
   if (chain === 'cardano') return 6; // 1 ADA = 1,000,000 lovelace
   if (asset === 'SUI') return 9;
   if (asset === 'XLM') return 7;
@@ -451,10 +431,6 @@ function buildExplorerUrl(chain: PaymentSettlementChain, network: string, txHash
     const stellarNet = network === 'mainnet' ? 'public' : 'testnet';
     return `https://stellar.expert/explorer/${stellarNet}/tx/${txHash}`;
   }
-  if (chain === 'solana') {
-    const q = getSolanaExplorerClusterQuery((network || 'mainnet-beta') as SolanaClusterId);
-    return `https://explorer.solana.com/tx/${txHash}${q}`;
-  }
   if (isEvmSettlementChain(chain)) {
     return `${EVM_CHAINS[chain].explorerBaseUrl}/tx/${txHash}`;
   }
@@ -474,16 +450,13 @@ function decimalAmountToRawBigInt(amount: number, decimals: number): bigint {
 @Injectable()
 export class PayInvoiceService {
   private readonly linq: LinqOnrampService;
-  private readonly nearIntents: Pick<NearIntentsService, 'requestQuote' | 'getSwapStatus'>;
+  private readonly nearIntents: Pick<NearIntentsService, 'requestQuote' | 'getSwapStatus'> &
+    Partial<Pick<NearIntentsService, 'getTokens'>>;
   private readonly evmRail: Pick<EvmRailService, 'fetchTokenBalanceRaw' | 'detectIncomingTransfer'>;
   private readonly cardanoRail: Pick<
     CardanoRailService,
     'fetchAdaBalanceLovelace' | 'detectIncomingAdaTransfer'
   >;
-  private readonly solanaVault: Pick<
-    SolanaVaultService,
-    'fetchZeroDeployBalanceRaw' | 'detectIncomingZeroDeployDeposit'
-  > | null;
   private readonly fetchImpl: typeof fetch;
   private readonly resolveRecipientImpl: (params: {
     rawRecipient: string;
@@ -501,7 +474,6 @@ export class PayInvoiceService {
     @Optional() linqService?: LinqOnrampService,
     @Optional() nearIntentsService?: NearIntentsService,
     @Optional() evmRailService?: EvmRailService,
-    @Optional() solanaVaultService?: SolanaVaultService,
     @Optional() cardanoRailService?: CardanoRailService,
     @Optional() @Inject('PAY_INVOICE_DEPS') deps?: PayInvoiceServiceDeps,
     @Optional() private readonly vaultGateway?: VaultEventsGateway
@@ -510,7 +482,6 @@ export class PayInvoiceService {
     this.nearIntents = deps?.nearIntents ?? nearIntentsService ?? nearIntentsServiceSingleton;
     this.evmRail = deps?.evmRail ?? evmRailService ?? new EvmRailService();
     this.cardanoRail = deps?.cardanoRail ?? cardanoRailService ?? new CardanoRailService();
-    this.solanaVault = deps?.solanaVault ?? solanaVaultService ?? null;
     this.fetchImpl = deps?.fetchFn ?? fetch;
     this.resolveRecipientImpl =
       deps?.resolveRecipientFn ??
@@ -657,14 +628,9 @@ export class PayInvoiceService {
     }
 
     const handle = `@${username}`;
-    const [suiRes, stellarRes, solanaRes, evmRes, cardanoRes] = await Promise.all([
+    const [suiRes, stellarRes, evmRes, cardanoRes] = await Promise.all([
       this.resolveRecipientImpl({ rawRecipient: handle, chain: 'sui' }).catch(() => null),
       this.resolveRecipientImpl({ rawRecipient: handle, chain: 'stellar' }).catch(() => null),
-      this.resolveRecipientImpl({
-        rawRecipient: handle,
-        chain: 'solana',
-        network: 'mainnet-beta',
-      }).catch(() => null),
       this.resolveRecipientImpl({
         rawRecipient: handle,
         chain: 'evm',
@@ -693,7 +659,6 @@ export class PayInvoiceService {
       }
     }
 
-    const solanaAddress = solanaRes?.status === 'resolved' ? solanaRes.targetAddress : null;
     const evmAddress =
       evmRes?.status === 'resolved' && isValidEvmAddress(evmRes.targetAddress)
         ? toChecksumEvmAddress(evmRes.targetAddress)
@@ -706,17 +671,15 @@ export class PayInvoiceService {
     const anyResolved =
       suiRes?.status === 'resolved' ||
       stellarRes?.status === 'resolved' ||
-      solanaRes?.status === 'resolved' ||
       evmRes?.status === 'resolved' ||
       cardanoRes?.status === 'resolved';
-    if (!anyResolved || (!suiAddress && !stellarOwner && !solanaAddress && !evmAddress && !cardanoAddress)) {
+    if (!anyResolved || (!suiAddress && !stellarOwner && !evmAddress && !cardanoAddress)) {
       return null;
     }
 
     const domain =
       (suiRes?.status === 'resolved' && suiRes.domain) ||
       (stellarRes?.status === 'resolved' && stellarRes.domain) ||
-      (solanaRes?.status === 'resolved' && solanaRes.domain) ||
       (evmRes?.status === 'resolved' && evmRes.domain) ||
       (cardanoRes?.status === 'resolved' && cardanoRes.domain) ||
       `${username}.iwallet.sui`;
@@ -756,13 +719,6 @@ export class PayInvoiceService {
           network: getStellarNetwork(),
           supportedAssets: stellarOwner ? ['USDC', 'XLM'] : [],
         },
-        solana: {
-          available: Boolean(solanaAddress),
-          address: solanaAddress,
-          cluster: 'mainnet-beta',
-          deploymentMode: 'zero_deploy_mainnet',
-          supportedAssets: solanaAddress ? ['USDC', 'SOL', 'USDT'] : [],
-        },
         polygon: makeEvmRail('polygon'),
         base: makeEvmRail('base'),
         bnb: makeEvmRail('bnb'),
@@ -780,7 +736,7 @@ export class PayInvoiceService {
           settleOptions,
         },
         crossChain: {
-          available: Boolean(suiAddress || stellarOwner || solanaAddress || evmAddress || cardanoAddress),
+          available: Boolean(suiAddress || stellarOwner || evmAddress || cardanoAddress),
           provider: 'near_intents',
         },
       },
@@ -915,7 +871,41 @@ export class PayInvoiceService {
       } else if (inputCurrency === 'USD' || inputCurrency === 'USDC' || inputCurrency === 'USDT') {
         usdValue = rawInputAmount;
       } else {
-        const inputUsdPrice = Number(rates.usdPrices[inputCurrency] ?? 0);
+        let inputUsdPrice = Number(rates.usdPrices[inputCurrency] ?? 0);
+        if (
+          (!Number.isFinite(inputUsdPrice) || inputUsdPrice <= 0) &&
+          typeof this.nearIntents.getTokens === 'function'
+        ) {
+          try {
+            const niTokens = await this.nearIntents.getTokens();
+            const wantedAssetId = String(params.inputAssetId || '').trim().toLowerCase();
+            const wantedChain = normalizeNearIntentsChain(params.inputChain);
+            const matched =
+              (wantedAssetId
+                ? niTokens.find((t) => t.assetId.toLowerCase() === wantedAssetId)
+                : undefined) ||
+              (wantedChain
+                ? niTokens.find(
+                    (t) =>
+                      t.blockchain === wantedChain &&
+                      t.symbol.toUpperCase() === inputCurrency &&
+                      typeof t.price === 'number' &&
+                      t.price > 0
+                  )
+                : undefined) ||
+              niTokens.find(
+                (t) =>
+                  t.symbol.toUpperCase() === inputCurrency &&
+                  typeof t.price === 'number' &&
+                  t.price > 0
+              );
+            if (matched && typeof matched.price === 'number' && Number.isFinite(matched.price) && matched.price > 0) {
+              inputUsdPrice = matched.price;
+            }
+          } catch {
+            // Fall through to validation error if live token catalog is unavailable
+          }
+        }
         if (!Number.isFinite(inputUsdPrice) || inputUsdPrice <= 0) {
           throw new PayValidationError(
             'unsupported_asset',
@@ -948,8 +938,6 @@ export class PayInvoiceService {
           return profile.rails.sui.address;
         case 'stellar':
           return profile.rails.stellar.ownerAddress;
-        case 'solana':
-          return profile.rails.solana.address;
         case 'polygon':
           return profile.rails.polygon.address;
         case 'base':
@@ -968,8 +956,6 @@ export class PayInvoiceService {
       settlementChain = 'stellar';
     } else if (rawAsset === 'SUI') {
       settlementChain = 'sui';
-    } else if (rawAsset === 'SOL') {
-      settlementChain = 'solana';
     } else if (rawAsset === 'POL') {
       settlementChain = 'polygon';
     } else if (rawAsset === 'BNB') {
@@ -990,7 +976,6 @@ export class PayInvoiceService {
       const priority: PaymentSettlementChain[] = [
         'sui',
         'stellar',
-        'solana',
         'base',
         'polygon',
         'arbitrum',
@@ -1029,9 +1014,7 @@ export class PayInvoiceService {
         ? getSuiNetwork()
         : settlementChain === 'stellar'
           ? getStellarNetwork()
-          : settlementChain === 'solana'
-            ? 'mainnet-beta'
-            : 'mainnet';
+          : 'mainnet';
     const decimals = getAssetDecimals(rawAsset, settlementChain);
 
     const nowMs = this.nowFn();
@@ -1050,12 +1033,6 @@ export class PayInvoiceService {
       baselineRaw = await this.fetchSuiBalanceRaw(recipientAddress, rawAsset, getSuiNetwork());
     } else if (settlementChain === 'stellar') {
       baselineRaw = await this.fetchStellarBalanceRaw(recipientAddress, rawAsset);
-    } else if (settlementChain === 'solana' && this.solanaVault) {
-      baselineRaw = await this.solanaVault.fetchZeroDeployBalanceRaw({
-        ownerAddress: recipientAddress,
-        asset: rawAsset as 'SOL' | 'USDC' | 'USDT',
-        cluster: 'mainnet-beta',
-      });
     } else if (isEvmSettlementChain(settlementChain)) {
       baselineRaw = await this.evmRail.fetchTokenBalanceRaw(
         settlementChain,
@@ -1094,7 +1071,6 @@ export class PayInvoiceService {
       recipientAddress,
       recipientSuiAddress: profile.rails.sui.address,
       recipientStellarAddress: profile.rails.stellar.ownerAddress,
-      recipientSolanaAddress: profile.rails.solana.address,
       recipientEvmAddress: profile.rails.base.address,
       recipientCardanoAddress: profile.rails.cardano.address,
       selectedRail,
@@ -1174,8 +1150,6 @@ export class PayInvoiceService {
           return inv.recipientSuiAddress;
         case 'stellar':
           return inv.recipientStellarAddress;
-        case 'solana':
-          return inv.recipientSolanaAddress ?? null;
         case 'polygon':
         case 'base':
         case 'bnb':
@@ -1192,7 +1166,6 @@ export class PayInvoiceService {
       if (freshProfile) {
         invoice.recipientSuiAddress = freshProfile.rails.sui.address;
         invoice.recipientStellarAddress = freshProfile.rails.stellar.ownerAddress;
-        invoice.recipientSolanaAddress = freshProfile.rails.solana.address;
         invoice.recipientEvmAddress = freshProfile.rails.base.address;
         invoice.recipientCardanoAddress = freshProfile.rails.cardano.address;
         targetAddress = getInvoiceChainAddress(invoice, targetChain);
@@ -1277,9 +1250,7 @@ export class PayInvoiceService {
         ? getSuiNetwork()
         : targetChain === 'stellar'
           ? getStellarNetwork()
-          : targetChain === 'solana'
-            ? 'mainnet-beta'
-            : 'mainnet';
+          : 'mainnet';
     const nextDecimals = getAssetDecimals(targetAsset, targetChain);
     const nowMs = this.nowFn();
 
@@ -1288,12 +1259,6 @@ export class PayInvoiceService {
       baselineRaw = await this.fetchSuiBalanceRaw(targetAddress, targetAsset, getSuiNetwork());
     } else if (targetChain === 'stellar') {
       baselineRaw = await this.fetchStellarBalanceRaw(targetAddress, targetAsset);
-    } else if (targetChain === 'solana' && this.solanaVault) {
-      baselineRaw = await this.solanaVault.fetchZeroDeployBalanceRaw({
-        ownerAddress: targetAddress,
-        asset: targetAsset as 'SOL' | 'USDC' | 'USDT',
-        cluster: 'mainnet-beta',
-      });
     } else if (isEvmSettlementChain(targetChain)) {
       baselineRaw = await this.evmRail.fetchTokenBalanceRaw(
         targetChain,
@@ -1598,12 +1563,8 @@ export class PayInvoiceService {
         : '';
     const payerPart = invoice.payerName ? ` from ${invoice.payerName}` : '';
     const summary = `Received ${paidAmt} ${paidAsset}${ngnDetail}${payerPart} via ${railLabel} · ${invoice.code}.`;
-    const chain: 'sui' | 'solana' | 'stellar' =
-      invoice.settlementChain === 'stellar'
-        ? 'stellar'
-        : invoice.settlementChain === 'solana'
-          ? 'solana'
-          : 'sui';
+    const chain: 'sui' | 'stellar' =
+      invoice.settlementChain === 'stellar' ? 'stellar' : 'sui';
     return {
       id: `pay-received-${invoice.id}`,
       chain,
@@ -2001,21 +1962,12 @@ export class PayInvoiceService {
       }
     }
 
-    // 3. Check direct on-chain settlement across all 7 chains (Sui, Stellar, Solana, Polygon, Base, BNB, Arbitrum)
+    // 3. Check direct on-chain settlement across Sui, Stellar, EVM, and Cardano
     let directHit: { txHash: string | null; paidAmount: number } | null = null;
     if (invoice.settlementChain === 'sui') {
       directHit = await this.detectDirectSuiSettlement(invoice);
     } else if (invoice.settlementChain === 'stellar') {
       directHit = await this.detectDirectStellarSettlement(invoice);
-    } else if (invoice.settlementChain === 'solana' && this.solanaVault) {
-      directHit = await this.solanaVault.detectIncomingZeroDeployDeposit({
-        recipientAddress: invoice.recipientAddress,
-        asset: invoice.asset as 'SOL' | 'USDC' | 'USDT',
-        expectedAmount: invoice.amount,
-        baselineBalanceRaw: invoice.baselineBalanceRaw,
-        createdAfterMs: invoice.baselineCheckedAtMs,
-        cluster: invoice.settlementNetwork || 'mainnet-beta',
-      });
     } else if (isEvmSettlementChain(invoice.settlementChain)) {
       directHit = await this.evmRail.detectIncomingTransfer({
         chain: invoice.settlementChain,

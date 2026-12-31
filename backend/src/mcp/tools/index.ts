@@ -17,7 +17,6 @@ import { PROFILE_TOOLS } from './profile.tool.js';
 import { PRICE_TOOLS } from './price.tool.js';
 import { MARKET_INTEL_TOOLS } from './market-intel.tool.js';
 import { MARKET_RESEARCH_TOOLS } from './market-research.tool.js';
-import { SOLANA_TOOLS } from './solana.tool.js';
 import { STELLAR_TOOLS } from './stellar.tool.js';
 import { NEAR_INTENTS_TOOLS } from './near-intents.tool.js';
 import { NAIRA_ONRAMP_TOOLS } from './naira.tool.js';
@@ -48,7 +47,6 @@ export {
   PRICE_TOOLS,
   MARKET_INTEL_TOOLS,
   MARKET_RESEARCH_TOOLS,
-  SOLANA_TOOLS,
   STELLAR_TOOLS,
   NEAR_INTENTS_TOOLS,
   NAIRA_ONRAMP_TOOLS,
@@ -84,7 +82,6 @@ export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...PRICE_TOOLS,
   ...MARKET_INTEL_TOOLS,
   ...MARKET_RESEARCH_TOOLS,
-  ...SOLANA_TOOLS,
   ...STELLAR_TOOLS,
   ...NEAR_INTENTS_TOOLS,
   ...NAIRA_ONRAMP_TOOLS,

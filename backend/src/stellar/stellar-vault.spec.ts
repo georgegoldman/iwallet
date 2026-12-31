@@ -355,10 +355,9 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
     );
   });
 
-  it('routes Stellar chat & voice intents cleanly into stellar_rail without Sui or Solana collision', () => {
+  it('routes Stellar chat & voice intents cleanly into stellar_rail without Sui collision', () => {
     const balanceDomains = classifyTurnDomains('What is my Stellar XLM balance?');
     assert.ok(balanceDomains.has('stellar_rail'));
-    assert.ok(!balanceDomains.has('solana_rail'));
     assert.ok(!balanceDomains.has('wallet_balance'));
     assert.equal(isDirectWalletBalanceQuery('What is my Stellar XLM balance?'), false);
 
@@ -383,7 +382,6 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
       'Show my current Stellar pool scout rules, watched tokens, and alert thresholds so I can adjust them'
     );
     assert.ok(watchDomains.has('stellar_rail'));
-    assert.ok(!watchDomains.has('solana_rail'));
     assert.ok(!watchDomains.has('sui_guard'));
 
     const watchTools = selectStellarSubIntentTools(
@@ -393,7 +391,6 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
 
     const watchAquaDomains = classifyTurnDomains('Watch AQUA');
     assert.ok(watchAquaDomains.has('stellar_rail'));
-    assert.ok(!watchAquaDomains.has('solana_rail'));
     assert.deepEqual(selectStellarSubIntentTools('Watch AQUA'), ['stellar_manage_alerts']);
   });
 

@@ -72,57 +72,81 @@ interface MountedDomainMcp {
 export class McpService implements OnModuleInit, OnModuleDestroy {
   private readonly mounted = new Map<McpServerDomain, MountedDomainMcp>();
   private readonly toolToDomain = new Map<string, McpServerDomain>();
+  private initPromise: Promise<void> | null = null;
+  private shuttingDown = false;
   tools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
 
   async onModuleInit() {
-    const servers = createFederatedDomainMcpServers();
-    const aggregatedTools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
+    await this.ensureInitialized();
+  }
 
-    for (const domain of MCP_SERVER_DOMAINS) {
-      const server = servers[domain];
-      const serverName = `iwallet-${domain}-mcp`;
-      const client = new Client({
-        name: `iwallet-federated-client-${domain}`,
-        version: '2.0.0',
-      });
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      await Promise.all([
-        server.connect(serverTransport),
-        client.connect(clientTransport),
-      ]);
+  private async ensureInitialized(): Promise<void> {
+    if (this.mounted.size === MCP_SERVER_DOMAINS.length && this.toolToDomain.size > 0) {
+      return;
+    }
+    if (this.initPromise) {
+      await this.initPromise;
+      return;
+    }
+    this.shuttingDown = false;
+    this.initPromise = (async () => {
+      this.mounted.clear();
+      this.toolToDomain.clear();
+      const servers = createFederatedDomainMcpServers();
+      const aggregatedTools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
 
-      const { tools } = await client.listTools();
-      const toolNames: string[] = [];
-      for (const tool of tools) {
-        if (this.toolToDomain.has(tool.name)) {
-          throw new Error(
-            `Duplicate MCP tool "${tool.name}" mounted in both "${this.toolToDomain.get(tool.name)}" and "${domain}"`
-          );
+      for (const domain of MCP_SERVER_DOMAINS) {
+        const server = servers[domain];
+        const serverName = `iwallet-${domain}-mcp`;
+        const client = new Client({
+          name: `iwallet-federated-client-${domain}`,
+          version: '2.0.0',
+        });
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await Promise.all([
+          server.connect(serverTransport),
+          client.connect(clientTransport),
+        ]);
+
+        const { tools } = await client.listTools();
+        const toolNames: string[] = [];
+        for (const tool of tools) {
+          if (this.toolToDomain.has(tool.name)) {
+            throw new Error(
+              `Duplicate MCP tool "${tool.name}" mounted in both "${this.toolToDomain.get(tool.name)}" and "${domain}"`
+            );
+          }
+          this.toolToDomain.set(tool.name, domain);
+          toolNames.push(tool.name);
+          aggregatedTools.push(tool);
         }
-        this.toolToDomain.set(tool.name, domain);
-        toolNames.push(tool.name);
-        aggregatedTools.push(tool);
+
+        this.mounted.set(domain, {
+          domain,
+          serverName,
+          server,
+          client,
+          toolNames,
+        });
       }
 
-      this.mounted.set(domain, {
-        domain,
-        serverName,
-        server,
-        client,
-        toolNames,
-      });
+      this.tools = aggregatedTools;
+      const summary = MCP_SERVER_DOMAINS.map(
+        (d) => `${d}=${this.mounted.get(d)?.toolNames.length ?? 0}`
+      ).join(', ');
+      console.log(
+        `[MCP] ✅ Federated 4-server MCP bus initialized with ${this.tools.length} tools (${summary}) — direct InMemoryTransport + isolated subprocess per turn`
+      );
+    })();
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
     }
-
-    this.tools = aggregatedTools;
-    const summary = MCP_SERVER_DOMAINS.map(
-      (d) => `${d}=${this.mounted.get(d)?.toolNames.length ?? 0}`
-    ).join(', ');
-    console.log(
-      `[MCP] ✅ Federated 4-server MCP bus initialized with ${this.tools.length} tools (${summary}) — direct InMemoryTransport + isolated subprocess per turn`
-    );
   }
 
   async onModuleDestroy() {
+    this.shuttingDown = true;
     await shutdownAllSessionSubprocesses();
     await coinGeckoMcpClientSingleton.close().catch(() => {});
     await Promise.allSettled(
@@ -221,6 +245,14 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
         userId: ctx.userId,
         callTool: async <R = any>(toolName: string, args: Record<string, any>) => {
           assertExecutionContextParity(ctx);
+          if (this.shuttingDown) {
+            throw new Error(
+              'iWallet is finishing a quick update — please retry your request in a moment.'
+            );
+          }
+          if (this.toolToDomain.size === 0 || this.mounted.size === 0) {
+            await this.ensureInitialized();
+          }
           const domain = this.toolToDomain.get(toolName);
           const target = domain ? this.mounted.get(domain) : undefined;
           if (!domain || !target) {

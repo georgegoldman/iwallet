@@ -5,13 +5,12 @@ import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { useStudioTheme } from '../providers';
 import { ShimmerChipRow, ShimmerToggleRows } from './ShimmerSkeleton';
-import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
 export interface WatchersSettingsTabProps {
   onAskAiInChat?: (prompt: string) => void;
-  onOpenTreasury?: (chain?: 'sui' | 'solana' | 'stellar') => void;
+  onOpenTreasury?: (chain?: 'sui' | 'stellar') => void;
   marketAlertsEnabled?: boolean;
   onToggleMarketAlerts?: (next: boolean) => void;
   isMobile?: boolean;
@@ -117,7 +116,7 @@ function ToggleSwitch({
         border: 'none',
         cursor: disabled ? 'wait' : 'pointer',
         background: checked
-          ? '#fb3401'
+          ? 'var(--hig-green, #34c759)'
           : isDark
             ? '#2a2b34'
             : '#d1d5db',
@@ -151,7 +150,7 @@ export default function WatchersSettingsTab({
   isMobile = false,
 }: WatchersSettingsTabProps) {
   const { theme } = useStudioTheme();
-  const [chain, setChain] = useState<'sui' | 'solana' | 'stellar'>('sui');
+  const [chain, setChain] = useState<'sui' | 'stellar'>('sui');
   const [config, setConfig] = useState<WatcherRulesSummary | null>(null);
   const [latestScout, setLatestScout] = useState<ScoutReportSummary | null>(null);
   const [watchersAnyActive, setWatchersAnyActive] = useState<boolean>(true);
@@ -165,21 +164,17 @@ export default function WatchersSettingsTab({
   const apiPrefix =
     chain === 'sui'
       ? `${getBackendBaseUrl()}/api/sui/guard`
-      : chain === 'solana'
-        ? `${getBackendBaseUrl()}/api/solana`
-        : `${getBackendBaseUrl()}/api/stellar`;
-  const chainLabel = chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar';
+      : `${getBackendBaseUrl()}/api/stellar`;
+  const chainLabel = chain === 'sui' ? 'Sui' : 'Stellar';
 
-  const activeChainRef = React.useRef<'sui' | 'solana' | 'stellar'>(chain);
+  const activeChainRef = React.useRef<'sui' | 'stellar'>(chain);
   activeChainRef.current = chain;
 
-  const loadState = useCallback(async (targetChain: 'sui' | 'solana' | 'stellar' = chain) => {
+  const loadState = useCallback(async (targetChain: 'sui' | 'stellar' = chain) => {
     const prefix =
       targetChain === 'sui'
         ? `${getBackendBaseUrl()}/api/sui/guard`
-        : targetChain === 'solana'
-          ? `${getBackendBaseUrl()}/api/solana`
-          : `${getBackendBaseUrl()}/api/stellar`;
+        : `${getBackendBaseUrl()}/api/stellar`;
     setLoading(true);
     try {
       const res = await fetch(`${prefix}/alerts/feed`);
@@ -211,7 +206,7 @@ export default function WatchersSettingsTab({
   }, [chain]);
 
   useEffect(() => {
-    // Clear previous chain's state immediately so Solana tokens never appear on Sui (or vice versa)
+    // Clear previous chain's state immediately so Stellar tokens never appear on Sui (or vice versa)
     setConfig(null);
     setLatestScout(null);
     setAddError(null);
@@ -274,9 +269,7 @@ export default function WatchersSettingsTab({
         setAddError(
           chain === 'sui'
             ? 'Could not add token. Try a Sui symbol like DEEP, CETUS, or Move coinType.'
-            : chain === 'solana'
-              ? 'Could not add token. Try a symbol like SOL or a Solana mint.'
-              : 'Could not add token. Try a Stellar symbol like XLM, AQUA, SHX, or a C... SAC contract.'
+            : 'Could not add token. Try a Stellar symbol like XLM, AQUA, SHX, or a C... SAC contract.'
         );
       } else {
         setNewTokenInput('');
@@ -353,7 +346,7 @@ export default function WatchersSettingsTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Minimalist Sui | Solana | Stellar Segmented Switcher */}
+      {/* Minimalist Sui | Stellar Segmented Switcher */}
       <div
         role="tablist"
         aria-label="Select blockchain rail"
@@ -367,7 +360,7 @@ export default function WatchersSettingsTab({
           gap: 3,
         }}
       >
-        {(['sui', 'solana', 'stellar'] as const).map((id) => {
+        {(['sui', 'stellar'] as const).map((id) => {
           const active = chain === id;
           return (
             <button
@@ -397,12 +390,10 @@ export default function WatchersSettingsTab({
             >
               {id === 'sui' ? (
                 <SuiLogo size={13} variant="brand" />
-              ) : id === 'solana' ? (
-                <SolanaLogo width={13} variant="gradient" />
               ) : (
                 <StellarLogo size={13} variant="brand" />
               )}
-              <span>{id === 'sui' ? 'Sui' : id === 'solana' ? 'Solana' : 'Stellar'}</span>
+              <span>{id === 'sui' ? 'Sui' : 'Stellar'}</span>
             </button>
           );
         })}
@@ -453,7 +444,7 @@ export default function WatchersSettingsTab({
                     width: 6,
                     height: 6,
                     borderRadius: '50%',
-                    background: watchersAnyActive ? '#fb3401' : theme.textMuted,
+                    background: watchersAnyActive ? 'var(--hig-green, #34c759)' : theme.textMuted,
                   }}
                 />
                 {watchersAnyActive ? 'Active' : 'Paused'}
@@ -579,7 +570,7 @@ export default function WatchersSettingsTab({
               />
             </div>
 
-            {/* Row 3: Squads Treasury */}
+            {/* Row 3: Treasury / Vault Monitor */}
             <div
               style={{
                 display: 'flex',
@@ -594,9 +585,7 @@ export default function WatchersSettingsTab({
                   <span style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>
                     {chain === 'sui'
                       ? 'Sui MultiSig Treasury Monitor'
-                      : chain === 'solana'
-                        ? 'Squads Treasury Monitor'
-                        : 'Stellar ZK Vault Monitor'}
+                      : 'Stellar ZK Vault Monitor'}
                   </span>
                   {onOpenTreasury && (
                     <button
@@ -626,7 +615,7 @@ export default function WatchersSettingsTab({
               <ToggleSwitch
                 checked={treasuryWatcherActive}
                 disabled={busyKey === 'treasuryWatcherEnabled'}
-                label={`Toggle ${chain === 'sui' ? 'Sui MultiSig Treasury' : chain === 'solana' ? 'Squads Treasury' : 'Stellar ZK Vault'} Monitor`}
+                label={`Toggle ${chain === 'sui' ? 'Sui MultiSig Treasury' : 'Stellar ZK Vault'} Monitor`}
                 isDark={theme.isDark}
                 onToggle={() =>
                   void handleToggleSingle('treasuryWatcherEnabled', !treasuryWatcherActive)
@@ -656,7 +645,7 @@ export default function WatchersSettingsTab({
             </div>
             <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
               Tokens monitored for price spikes. Add a symbol below or say &ldquo;
-              {chain === 'sui' ? 'Watch DEEP' : chain === 'solana' ? 'Watch PYTH' : 'Watch AQUA'}
+              {chain === 'sui' ? 'Watch DEEP' : 'Watch AQUA'}
               &rdquo; in chat.
             </div>
           </div>
@@ -732,9 +721,7 @@ export default function WatchersSettingsTab({
             placeholder={
               chain === 'sui'
                 ? 'Add Sui symbol or Move coinType (e.g. SCA, BLUE)'
-                : chain === 'solana'
-                  ? 'Add Solana symbol or mint (e.g. PYTH, RAY)'
-                  : 'Add Stellar symbol or C... SAC contract (e.g. AQUA, SHX, VELO)'
+                : 'Add Stellar symbol or C... SAC contract (e.g. AQUA, SHX, VELO)'
             }
             style={{
               flex: '1 1 200px',
@@ -809,7 +796,7 @@ export default function WatchersSettingsTab({
                 onToggle={() => onToggleMarketAlerts(!marketAlertsEnabled)}
               />
             ) : (
-              <span style={{ fontSize: 11.5, fontWeight: 600, color: '#fb3401' }}>Active</span>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-tint)' }}>Active</span>
             )}
           </div>
 
@@ -980,7 +967,7 @@ export default function WatchersSettingsTab({
                       {fmtCompactUsd(pool.reserveUsd)} liquidity · {fmtCompactUsd(pool.volume24hUsd)} 24h vol
                     </div>
                   </div>
-                  <span style={{ fontSize: 11, fontWeight: 650, color: '#fb3401', flexShrink: 0 }}>
+                  <span style={{ fontSize: 11, fontWeight: 650, color: 'var(--hig-tint)', flexShrink: 0 }}>
                     Passed ↗
                   </span>
                 </a>

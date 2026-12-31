@@ -12,7 +12,6 @@ import {
 
 const SUI_ADDR = '0x' + 'ab'.repeat(32);
 const STELLAR_ADDR = 'GBUO4RL4RTGRFSUDUMRFMC75EWYCRTX5OE3PBIXJVDCZULOXQ2TKDR4Z';
-const SOLANA_ADDR = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 const EVM_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
 const CARDANO_ADDR = (() => {
   const b = new Uint8Array(57);
@@ -28,7 +27,7 @@ function makeMockResolver(opts?: { includeSolanaAndEvm?: boolean; includeCardano
     chain,
   }: {
     rawRecipient: string;
-    chain: 'sui' | 'stellar' | 'solana' | 'polygon' | 'base' | 'bnb' | 'arbitrum' | 'evm' | 'cardano';
+    chain: 'sui' | 'stellar' | 'polygon' | 'base' | 'bnb' | 'arbitrum' | 'evm' | 'cardano';
   }) => {
     const clean = normalizePayUsername(rawRecipient);
     if (clean !== 'david') {
@@ -71,21 +70,6 @@ function makeMockResolver(opts?: { includeSolanaAndEvm?: boolean; includeCardano
         displayLabel: '@david (david.iwallet.sui)',
       };
     }
-    if (opts?.includeSolanaAndEvm && chain === 'solana') {
-      return {
-        status: 'resolved' as const,
-        chain: 'solana' as const,
-        network: 'mainnet-beta',
-        isPlatformUser: true as const,
-        label: 'david',
-        handle: '@david',
-        domain: 'david.iwallet.sui',
-        targetAddress: SOLANA_ADDR,
-        ownerAddress: SOLANA_ADDR,
-        shortAddress: '7xKXtg…osgAsU',
-        displayLabel: '@david (david.iwallet.sui)',
-      };
-    }
     if (
       opts?.includeSolanaAndEvm &&
       (chain === 'evm' || chain === 'polygon' || chain === 'base' || chain === 'bnb' || chain === 'arbitrum')
@@ -121,11 +105,8 @@ function makeMockResolver(opts?: { includeSolanaAndEvm?: boolean; includeCardano
     }
     return {
       status: 'chain_vault_not_activated' as const,
-      chain: (chain === 'solana' ? 'solana' : chain === 'cardano' ? 'cardano' : 'evm') as
-        | 'solana'
-        | 'evm'
-        | 'cardano',
-      network: chain === 'solana' ? 'mainnet-beta' : 'mainnet',
+      chain: (chain === 'cardano' ? 'cardano' : 'evm') as 'evm' | 'cardano',
+      network: 'mainnet',
       label: 'david',
       handle: '@david',
       domain: 'david.iwallet.sui',
@@ -139,7 +120,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
     assert.equal(normalizePayUsername('%40David.iwallet.sui'), 'david');
     assert.equal(normalizePayUsername('@david'), 'david');
 
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver(),
       disablePersistence: true,
     });
@@ -196,7 +177,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       return new Response('{}', { status: 404 });
     };
 
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver(),
       fetchFn: mockFetch,
       nowFn: () => nowMs,
@@ -268,7 +249,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       );
     };
 
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver(),
       fetchFn: mockFetch,
       nowFn: () => nowMs,
@@ -347,7 +328,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       disablePersistence: true,
     });
 
-    const svc = new PayInvoiceService(linq, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(linq, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver(),
       fetchFn: async () => new Response(JSON.stringify({ result: { data: [] } }), { status: 200 }),
       disablePersistence: true,
@@ -421,7 +402,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       }),
     };
 
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       nearIntents: mockNearIntents,
       resolveRecipientFn: makeMockResolver(),
       fetchFn: async () => new Response(JSON.stringify({ result: { data: [] } }), { status: 200 }),
@@ -487,11 +468,10 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
     assert.equal(expiredRes.invoice.status, 'expired');
   });
 
-  it('resolves all 7 chains (incl. $0-deploy Polygon, Base, BNB, Arbitrum & Solana) and auto-closes Base + Solana invoices', async () => {
+  it('resolves multi-chain profiles (incl. $0-deploy Polygon, Base, BNB, Arbitrum) and auto-closes Base invoices', async () => {
     let basePaid = false;
-    let solPaid = false;
 
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver({ includeSolanaAndEvm: true }),
       evmRail: {
         fetchTokenBalanceRaw: async () => 0n,
@@ -499,11 +479,6 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
           basePaid && chain === 'base'
             ? { txHash: '0x' + 'bc'.repeat(32), paidAmount: 42 }
             : null,
-      },
-      solanaVault: {
-        fetchZeroDeployBalanceRaw: async () => 0n,
-        detectIncomingZeroDeployDeposit: async () =>
-          solPaid ? { txHash: '5SolanaMainnetSig1234567890', paidAmount: 15 } : null,
       },
       disablePersistence: true,
     });
@@ -514,12 +489,10 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
     assert.equal(profile.rails.base.available, true);
     assert.equal(profile.rails.bnb.available, true);
     assert.equal(profile.rails.arbitrum.available, true);
-    assert.equal(profile.rails.solana.available, true);
     assert.equal(profile.rails.base.address, EVM_ADDR);
     assert.equal(profile.rails.polygon.address, EVM_ADDR);
     assert.equal(profile.rails.bnb.address, EVM_ADDR);
     assert.equal(profile.rails.arbitrum.address, EVM_ADDR);
-    assert.equal(profile.rails.solana.address, SOLANA_ADDR);
 
     // Base Mainnet USDC auto-closing invoice
     const baseInv = await svc.createInvoice({
@@ -536,26 +509,10 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
     assert.equal(baseClosed.invoice.status, 'paid');
     assert.equal(baseClosed.invoice.paidRail, 'base');
     assert.ok(baseClosed.invoice.explorerUrl?.startsWith('https://basescan.org/tx/0x'));
-
-    // Solana Mainnet USDC auto-closing invoice
-    const solInv = await svc.createInvoice({
-      recipientUsername: '@david',
-      amount: 15,
-      asset: 'USDC',
-      settlementChain: 'solana',
-    });
-    assert.equal(solInv.settlementChain, 'solana');
-    assert.equal(solInv.recipientAddress, SOLANA_ADDR);
-    solPaid = true;
-    const solClosed = await svc.checkAndAutoCloseInvoice(solInv.id);
-    assert.equal(solClosed.justClosed, true);
-    assert.equal(solClosed.invoice.status, 'paid');
-    assert.equal(solClosed.invoice.paidRail, 'solana');
-    assert.ok(solClosed.invoice.explorerUrl?.includes('explorer.solana.com/tx/5SolanaMainnetSig1234567890'));
   });
 
   it('creates invoices denominated directly in ₦ Naira or any crypto (e.g. BNB) and converts to recipient settlement asset', async () => {
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver({ includeSolanaAndEvm: true }),
       fetchFn: async () => new Response(JSON.stringify({ result: { totalBalance: '0' } }), { status: 200 }),
       getRatesFn: async () => ({
@@ -600,7 +557,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
   it('resolves $0-deploy Cardano Mainnet rail, converts ₦ Naira into ADA, and auto-closes Cardano ADA invoices', async () => {
     let adaPaid = false;
     const adaTxHash = 'c'.repeat(64);
-    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver({ includeSolanaAndEvm: true, includeCardano: true }),
       cardanoRail: {
         fetchAdaBalanceLovelace: async () => 5_000_000n,
@@ -695,7 +652,7 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       disablePersistence: true,
     });
 
-    const svc = new PayInvoiceService(linq, undefined, undefined, undefined, undefined, {
+    const svc = new PayInvoiceService(linq, undefined, undefined, undefined, {
       resolveRecipientFn: makeMockResolver(),
       fetchFn: async () => new Response(JSON.stringify({ result: { totalBalance: '0' }, balances: [] }), { status: 200 }),
       getRatesFn: async () => ({
@@ -796,7 +753,6 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       {
         resolveRecipientFn: makeMockResolver(),
         fetchFn: async () => new Response(JSON.stringify({ result: { data: [] } }), { status: 200 }),
@@ -830,5 +786,55 @@ describe('Public /pay/@username & Auto-Closing Invoice Engine', () => {
     const feed = await svc.listRecentPaymentNotifications('david');
     assert.equal(feed.length, 1);
     assert.equal(feed[0]?.id, `pay-received-${inv.id}`);
+  });
+
+  it('supports sender amounts in any of the 39 NEAR Intents chains (e.g. TON, NEAR) via live token catalog pricing', async () => {
+    const svc = new PayInvoiceService(undefined, undefined, undefined, undefined, {
+      resolveRecipientFn: makeMockResolver(),
+      fetchFn: async () => new Response(JSON.stringify({ result: { data: [] } }), { status: 200 }),
+      getRatesFn: async () => ({
+        ngnPerUsd: 1550,
+        ngnSource: 'fallback',
+        usdPrices: { USDC: 1, USDT: 1, SUI: 2 },
+        updatedAt: new Date().toISOString(),
+      }),
+      nearIntents: {
+        async getTokens() {
+          return [
+            {
+              assetId: 'nep141:ton.omft.near',
+              decimals: 9,
+              blockchain: 'ton',
+              symbol: 'TON',
+              price: 3.5,
+            },
+          ];
+        },
+        async requestQuote() {
+          throw new Error('not called in createInvoice');
+        },
+        async getSwapStatus() {
+          throw new Error('not called in createInvoice');
+        },
+      },
+      disablePersistence: true,
+    });
+
+    const inv = await svc.createInvoice({
+      recipientUsername: '@david',
+      amount: 10,
+      inputCurrency: 'TON',
+      inputChain: 'ton',
+      inputAssetId: 'nep141:ton.omft.near',
+      asset: 'USDC',
+      settlementChain: 'sui',
+      selectedRail: 'cross_chain',
+    });
+
+    assert.equal(inv.amount, 35);
+    assert.equal(inv.payerCurrency, 'TON');
+    assert.equal(inv.payerAmount, 10);
+    assert.equal(inv.settlementChain, 'sui');
+    assert.equal(inv.selectedRail, 'cross_chain');
   });
 });

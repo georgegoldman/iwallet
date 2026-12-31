@@ -24,19 +24,18 @@ import IWalletLogo from './IWalletLogo';
 import NotificationsPopover, {
   type NotificationInboxItem,
 } from './NotificationsPopover';
-import SquadsTreasuryTab from './SquadsTreasuryTab';
 import SuiMultisigTreasuryTab from './SuiMultisigTreasuryTab';
 import SystemAlertNotificationFrame from './SystemAlertNotificationFrame';
 import WatchersSettingsTab from './WatchersSettingsTab';
+import VoiceStyleSettingsPanel from './VoiceStyleSettingsPanel';
+import AppleOptionPicker from './AppleOptionPicker';
+import { CryptoAssetEmblem } from './CryptoAssetPickerSheet';
 import MarketNewsMarquee from './MarketNewsMarquee';
 import type { LiveWireWatcherFocus } from './LiveWireWatcherView';
 import OnboardingFlowModal, { type OnboardingStep } from './OnboardingFlowModal';
 import ZeroDeployMultiChainCard from './ZeroDeployMultiChainCard';
 import { TokenLogo } from './TokenLogo';
-import {
-  fetchMyZeroDeployEvmAccount,
-  fetchMyZeroDeploySolanaAccount,
-} from '../lib/evmZeroDeployClient';
+import { fetchMyZeroDeployEvmAccount } from '../lib/evmZeroDeployClient';
 import {
   fetchMyZeroDeployCardanoAccount,
   type CardanoBalanceItemClient,
@@ -46,12 +45,12 @@ import PortfolioOverviewModal, {
   useLiveTokenUsdPrices,
   type PortfolioAssetRowClient,
 } from './PortfolioOverviewModal';
+import KycSettingsPanel from './KycSettingsPanel';
 import NearIntentsSwapModal from './NearIntentsSwapModal';
 import {
   buildNearIntentsBridgeProgressLine,
   clearPersistedPostBridgeDelivery,
   executeNearIntentsFundingPlan,
-  executePostBridgeSolanaSend,
   executePostBridgeSuiSend,
   executeSameChainStellarSdexSwap,
   executeStellarSdexXlmToUsdcSelfConvert,
@@ -63,7 +62,6 @@ import {
   pollNearIntentsSettlement,
   savePersistedPostBridgeDelivery,
   type NearIntentsFundingPlanClient,
-  type NearIntentsPostBridgeSolanaSendClient,
   type NearIntentsPostBridgeStellarSendClient,
   type NearIntentsPostBridgeSuiSendClient,
   type NearIntentsPreBridgeSuiSwapClient,
@@ -73,11 +71,9 @@ import {
   type StellarSdexXlmToUsdcPlanClient,
   type UnifiedSwapRouteKindClient,
 } from '../lib/nearIntentsClient';
-import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 import {
-  formatSolanaClusterLabel,
   formatStellarNetworkLabel,
   formatSuiNetworkLabel,
   type ChainDeploymentsMetadata,
@@ -205,7 +201,6 @@ import {
   saveStudioWorkspace,
   syncSettingsTabToUrl,
   type ChainNetworksState,
-  type SolanaClusterId,
   type StellarNetworkId,
   type SuiNetworkId,
 } from '../lib/workspaceState';
@@ -301,9 +296,6 @@ import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCal
 import BudgetCalibrationFader from './BudgetCalibrationFader';
 import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
 import NftKioskStudioPanel from './NftKioskStudioPanel';
-import SolanaRailPanel from './SolanaRailPanel';
-import SolanaPriceGuardCard from './SolanaPriceGuardCard';
-import { useSolanaVaultRail } from '../lib/useSolanaVaultRail';
 import { useStellarVaultRail, type StellarVaultStateClient } from '../lib/useStellarVaultRail';
 import {
   exportEncryptedStellarBackup,
@@ -320,13 +312,6 @@ import {
   getStellarNativeSacClient,
   getSuiExplorerBaseUrlClient,
 } from '../utils/constants';
-import {
-  getOrCreateDeviceSolanaOwner,
-  proveSolanaSplWithdrawOnDevice,
-  proveSolanaWithdrawOnDevice,
-  signSolanaPasskeyApproval,
-  signSolanaVersionedTxOnDevice,
-} from '../lib/solanaZkClient';
 import {
   buildActiveHistoryContext,
   filterHistoryRows,
@@ -602,9 +587,15 @@ function shortAddr(a?: string): string {
 
 const PROFILE_SUI_COIN_TYPE = '0x2::sui::SUI';
 const PROFILE_USDC_COIN_TYPE =
-  '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
+  NEXT_PUBLIC_SUI_NETWORK === 'mainnet'
+    ? '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC'
+    : '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
+const PROFILE_USDT_COIN_TYPE =
+  '0x375f70cf2ae4c00bf37117d0c85a2c71545e6ee05c4a5c7d282cd66a4504b068::usdt::USDT';
 const PROFILE_DEEP_COIN_TYPE =
-  '0x36dbef866a1d79bf7529e268475a7cc1d9742c57d842694462a57216f523cc5c::deep::DEEP';
+  NEXT_PUBLIC_SUI_NETWORK === 'mainnet'
+    ? '0xdeeb7a4662eec9f2f3def03fb937a663dddaa2e215b8078a284d026b794ff9f7::deep::DEEP'
+    : '0x36dbef866a1d79bf7529e268475a7cc1d9742c57d842694462a57216f523cc5c::deep::DEEP';
 
 function formatBudgetCoinNum(val: number): string {
   if (!Number.isFinite(val)) return '0.00';
@@ -780,7 +771,7 @@ const ReceiptCard = React.memo(function ReceiptCard({
                 height: 72,
                 borderRadius: 12,
                 overflow: 'hidden',
-                border: '1px solid rgba(251, 52, 1, 0.42)',
+                border: '1px solid var(--hig-tint-border)',
                 background: 'rgba(18, 10, 8, 0.88)',
                 boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
                 flexShrink: 0,
@@ -1663,7 +1654,7 @@ const ComposerBar = React.memo(function ComposerBar({
                         color: '#ffffff',
                         background: u.isSelf
                           ? '#64748b'
-                          : 'linear-gradient(135deg, #fb3401 0%, #b32300 100%)',
+                          : 'var(--hig-tint)',
                       }}
                     >
                       {initial}
@@ -1730,8 +1721,8 @@ const ComposerBar = React.memo(function ComposerBar({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            background: theme.isDark ? 'rgba(251, 52, 1, 0.14)' : '#fff5f2',
-            border: theme.isDark ? '1px solid rgba(251, 52, 1, 0.4)' : '1px solid #fecaca',
+            background: theme.isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
+            border: theme.isDark ? '1px solid var(--hig-tint-border)' : '1px solid #fecaca',
             borderRadius: 14,
             padding: '9px 12px',
             fontSize: 12,
@@ -1748,9 +1739,8 @@ const ComposerBar = React.memo(function ComposerBar({
             onClick={() => onRequestAudio()}
             disabled={requestingAudio}
             style={{
-              background: '#d42b00',
-              border: '1px solid #d42b00',
-              color: '#ffffff',
+              background: 'var(--hig-tint)',
+              color: 'var(--hig-tint-fg, #ffffff)',
               borderRadius: 999,
               padding: '6px 13px',
               fontSize: 11.5,
@@ -1867,14 +1857,14 @@ const ComposerBar = React.memo(function ComposerBar({
                 ? 'rgba(16, 185, 129, 0.18)'
                 : 'rgba(255, 255, 255, 0.94)'
               : theme.isDark
-                ? 'rgba(251, 52, 1, 0.2)'
+                ? 'var(--hig-tint-soft)'
                 : 'rgba(255, 245, 242, 0.96)',
             border: fileStatusMsg.startsWith('✓')
               ? theme.isDark
                 ? '1px solid rgba(52, 211, 153, 0.4)'
                 : '1px solid #bbf7d0'
               : theme.isDark
-                ? '1px solid rgba(251, 52, 1, 0.45)'
+                ? '1px solid var(--hig-tint-border)'
                 : '1px solid #fecaca',
             color: fileStatusMsg.startsWith('✓')
               ? theme.isDark
@@ -1890,153 +1880,37 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
       )}
 
-      {/* Slim Two-Row Elevated Composer Card in Translucent Frosted Glass (Base Design System) */}
-      <div
-        style={{
-          width: '100%',
-          background: theme.tgGlassBgStrong,
-          backdropFilter: 'blur(24px) saturate(165%)',
-          WebkitBackdropFilter: 'blur(24px) saturate(165%)',
-          border: `1px solid ${composerFocused ? theme.composerFocusBorder : theme.tgGlassBorder}`,
-          borderRadius: isMobile ? 18 : 20,
-          padding: isMobile ? '8px 11px 6px' : '8px 13px 6px',
-          boxShadow: composerFocused
-            ? `${theme.tgGlassShadow}, 0 0 0 3px ${theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)'}`
-            : theme.tgGlassShadow,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 3,
-          boxSizing: 'border-box',
-          transition: 'border-color 0.18s ease, box-shadow 0.2s ease, background-color 0.2s ease',
-        }}
-      >
-        <textarea
-          ref={inputRef}
-          data-chat-composer-input="true"
-          rows={1}
-          value={chatInput}
-          onFocus={() => setComposerFocused(true)}
-          onClick={(e) => {
-            updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
-          }}
-          onSelect={(e) => {
-            updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
-          }}
-          onBlur={(e) => {
-            setComposerFocused(false);
-            const next = e.relatedTarget as Node | null;
-            if (!next || !formRef.current?.contains(next)) {
-              setMentionQuery(null);
-              setMentionSpan(null);
-            }
-          }}
-          onKeyUp={(e) => {
-            updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
-          }}
-          onKeyDown={(e) => {
-            if (slashOpen && filteredSlashCommands.length > 0) {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setChatInput('');
-                return;
-              }
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
-                return;
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSlashIndex(
-                  (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
-                );
-                return;
-              }
-              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                const picked = filteredSlashCommands[slashIndex] || filteredSlashCommands[0];
-                if (picked) {
-                  e.preventDefault();
-                  applySlashCommand(picked);
-                  return;
-                }
-              }
-            }
-            if (mentionOpen) {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setMentionQuery(null);
-                setMentionSpan(null);
-                return;
-              }
-              if (filteredMentionUsers.length > 0) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
-                  return;
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
-                  return;
-                } else if (e.key === 'Tab' || e.key === 'Enter') {
-                  const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
-                  if (picked) {
-                    e.preventDefault();
-                    insertMentionUser(picked);
-                    return;
-                  }
-                }
-              }
-            }
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              submitComposer();
-            }
-          }}
-          onChange={(e) => {
-            const next = e.target.value;
-            setChatInput(next);
-            updateMentionFromValue(next, e.target.selectionStart);
-            syncComposerHeight(e.currentTarget);
-          }}
-          placeholder={
-            isMobile
-              ? 'Type "/" for skills or @ to pay…'
-              : 'Type "/" to invoke skills, @ to pay, or ask iWallet anything…'
-          }
-          style={{
-            width: '100%',
-            background: 'transparent',
-            border: 'none',
-            color: theme.textPrimary,
-            fontFamily: 'inherit',
-            fontSize: isMobile ? 16 : 14.5,
-            lineHeight: 1.38,
-            minHeight: 21,
-            padding: 0,
-            margin: 0,
-            resize: 'none',
-            overflowY: 'hidden',
-            overflowWrap: 'anywhere',
-            wordBreak: 'break-word',
-            maxHeight: isMobile ? 160 : 210,
-            outline: 'none',
-            boxShadow: 'none',
-            cursor: 'text',
-            opacity: 1,
-            display: 'block',
-            boxSizing: 'border-box',
-          }}
-        />
+      {/* Slick Single-Row Apple HIG Composer Pill: [+] [textarea] [/ 🎤 (animates out when typing)] [↑] */}
+      {(() => {
+        const isTyping = chatInput.length > 0;
+        const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
+        const showDuplexHud = Boolean(isLiveActive || isStartingMic);
+        const canTapInterrupt = Boolean(
+          showDuplexHud && aiState === 'speaking' && onInterruptSpeaking
+        );
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, position: 'relative' }}>
+        return (
+          <div
+            style={{
+              width: '100%',
+              background: theme.tgGlassBgStrong,
+              backdropFilter: 'blur(24px) saturate(165%)',
+              WebkitBackdropFilter: 'blur(24px) saturate(165%)',
+              border: `1px solid ${composerFocused ? theme.composerFocusBorder : theme.tgGlassBorder}`,
+              borderRadius: isMobile ? 24 : 26,
+              padding: isMobile ? '6px 8px' : '7px 9px',
+              boxShadow: composerFocused
+                ? `${theme.tgGlassShadow}, 0 0 0 3px ${theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)'}`
+                : theme.tgGlassShadow,
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'flex-end',
+              gap: 6,
+              boxSizing: 'border-box',
+              transition: 'border-color 0.18s ease, box-shadow 0.2s ease, background-color 0.2s ease',
+            }}
+          >
+            {/* Left: Attach (+) Button */}
             <input
               ref={fileInputRef}
               type="file"
@@ -2056,8 +1930,8 @@ const ComposerBar = React.memo(function ComposerBar({
               }}
               className="luma-composer-icon-btn"
               style={{
-                width: 28,
-                height: 28,
+                width: 32,
+                height: 32,
                 borderRadius: '50%',
                 background: attachedFile ? theme.accentSoftBg : 'transparent',
                 border: attachedFile ? `1px solid ${theme.accentBorder}` : '1px solid transparent',
@@ -2092,230 +1966,361 @@ const ComposerBar = React.memo(function ComposerBar({
                   <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
                 </svg>
               ) : (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
                   <line x1="12" y1="5" x2="12" y2="19" />
                   <line x1="5" y1="12" x2="19" y2="12" />
                 </svg>
               )}
             </button>
-          </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            {(() => {
-              const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
-              const showDuplexHud = Boolean(isLiveActive || isStartingMic);
-              const canTapInterrupt = Boolean(showDuplexHud && aiState === 'speaking' && onInterruptSpeaking);
+            {/* Center: Auto-Growing Input Directly Between "+" and Mic / Send */}
+            <textarea
+              ref={inputRef}
+              data-chat-composer-input="true"
+              rows={1}
+              value={chatInput}
+              onFocus={() => setComposerFocused(true)}
+              onClick={(e) => {
+                updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onSelect={(e) => {
+                updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onBlur={(e) => {
+                setComposerFocused(false);
+                const next = e.relatedTarget as Node | null;
+                if (!next || !formRef.current?.contains(next)) {
+                  setMentionQuery(null);
+                  setMentionSpan(null);
+                }
+              }}
+              onKeyUp={(e) => {
+                updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onKeyDown={(e) => {
+                if (slashOpen && filteredSlashCommands.length > 0) {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setChatInput('');
+                    return;
+                  }
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSlashIndex(
+                      (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    const picked = filteredSlashCommands[slashIndex] || filteredSlashCommands[0];
+                    if (picked) {
+                      e.preventDefault();
+                      applySlashCommand(picked);
+                      return;
+                    }
+                  }
+                }
+                if (mentionOpen) {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionQuery(null);
+                    setMentionSpan(null);
+                    return;
+                  }
+                  if (filteredMentionUsers.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
+                      return;
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
+                      return;
+                    } else if (e.key === 'Tab' || e.key === 'Enter') {
+                      const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
+                      if (picked) {
+                        e.preventDefault();
+                        insertMentionUser(picked);
+                        return;
+                      }
+                    }
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  submitComposer();
+                }
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setChatInput(next);
+                updateMentionFromValue(next, e.target.selectionStart);
+                syncComposerHeight(e.currentTarget);
+              }}
+              placeholder={
+                isMobile
+                  ? 'Message iWallet…'
+                  : 'Type "/" for skills, @ to pay, or ask iWallet anything…'
+              }
+              style={{
+                flex: 1,
+                minWidth: 0,
+                background: 'transparent',
+                border: 'none',
+                color: theme.textPrimary,
+                fontFamily: 'inherit',
+                fontSize: isMobile ? 16 : 14.5,
+                lineHeight: 1.38,
+                minHeight: 32,
+                padding: isMobile ? '5px 2px' : '6px 4px',
+                margin: 0,
+                resize: 'none',
+                overflowY: 'hidden',
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+                maxHeight: isMobile ? 160 : 200,
+                outline: 'none',
+                boxShadow: 'none',
+                cursor: 'text',
+                opacity: 1,
+                display: 'block',
+                boxSizing: 'border-box',
+              }}
+            />
 
-              return (
+            {/* Right Controls: Mic & "/" slickly animate out while typing so input spans full width */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, minHeight: 32 }}>
+              {showDuplexHud ? (
+                <AnonLiveHud
+                  aiState={isStartingMic ? 'thinking' : aiState}
+                  isStartingMic={Boolean(isStartingMic)}
+                  isLiveMuted={Boolean(isLiveMuted)}
+                  audioLevel={interactionLevel}
+                  audioLevelRef={interactionLevelRef}
+                  paused={orbPaused}
+                  isMobile={isMobile}
+                  theme={theme}
+                  canTapInterrupt={canTapInterrupt}
+                  onInterruptSpeaking={onInterruptSpeaking}
+                  onToggleMute={onToggleMute}
+                  onStartVoice={onStartVoice}
+                  onEndVoice={onEndVoice}
+                />
+              ) : (
                 <>
-                  {showDuplexHud ? (
-                    <AnonLiveHud
-                      aiState={isStartingMic ? 'thinking' : aiState}
-                      isStartingMic={Boolean(isStartingMic)}
-                      isLiveMuted={Boolean(isLiveMuted)}
-                      audioLevel={interactionLevel}
-                      audioLevelRef={interactionLevelRef}
-                      paused={orbPaused}
-                      isMobile={isMobile}
-                      theme={theme}
-                      canTapInterrupt={canTapInterrupt}
-                      onInterruptSpeaking={onInterruptSpeaking}
-                      onToggleMute={onToggleMute}
-                      onStartVoice={onStartVoice}
-                      onEndVoice={onEndVoice}
-                    />
-                  ) : (
-                    <>
-                      {needsTapToResume && onResumeVoice ? (
-                        <button
-                          type="button"
-                          onClick={onResumeVoice}
-                          title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 7,
-                            height: 32,
-                            padding: isMobile ? '0 10px' : '0 12px',
-                            borderRadius: 9,
-                            background: theme.tgGlassPillBg,
-                            border: `1px solid ${theme.tgGlassBorder}`,
-                            color: theme.textPrimary,
-                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            letterSpacing: '0.08em',
-                            cursor: 'pointer',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              width: 5,
-                              height: 5,
-                              borderRadius: 1,
-                              background: '#fb3401',
-                              animation: 'spatialPulseDot 1.2s ease-in-out infinite',
-                            }}
-                          />
-                          <span>{isMobile ? 'RESUME' : 'PAUSED · RESUME'}</span>
-                        </button>
-                      ) : isLiveRecovering ? (
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            height: 32,
-                            padding: isMobile ? '0 9px' : '0 11px',
-                            borderRadius: 9,
-                            background: theme.tgGlassPillBg,
-                            border: `1px solid ${theme.tgGlassBorder}`,
-                            color: theme.textSecondary,
-                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                            fontSize: 10,
-                            fontWeight: 600,
-                            letterSpacing: '0.08em',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              width: 5,
-                              height: 5,
-                              borderRadius: 1,
-                              background: theme.textSecondary,
-                              animation: 'spatialPulseDot 1.2s ease-in-out infinite',
-                            }}
-                          />
-                          <span>RECONNECTING</span>
-                        </span>
-                      ) : null}
+                  {needsTapToResume && onResumeVoice ? (
+                    <button
+                      type="button"
+                      onClick={onResumeVoice}
+                      title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        height: 32,
+                        padding: isMobile ? '0 10px' : '0 12px',
+                        borderRadius: 999,
+                        background: theme.tgGlassPillBg,
+                        border: `1px solid ${theme.tgGlassBorder}`,
+                        color: theme.textPrimary,
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        letterSpacing: '0.08em',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: '50%',
+                          background: 'var(--hig-tint)',
+                          animation: 'spatialPulseDot 1.2s ease-in-out infinite',
+                        }}
+                      />
+                      <span>{isMobile ? 'RESUME' : 'PAUSED · RESUME'}</span>
+                    </button>
+                  ) : isLiveRecovering ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        height: 32,
+                        padding: isMobile ? '0 9px' : '0 11px',
+                        borderRadius: 999,
+                        background: theme.tgGlassPillBg,
+                        border: `1px solid ${theme.tgGlassBorder}`,
+                        color: theme.textSecondary,
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        letterSpacing: '0.08em',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: '50%',
+                          background: theme.textSecondary,
+                          animation: 'spatialPulseDot 1.2s ease-in-out infinite',
+                        }}
+                      />
+                      <span>RECONNECTING</span>
+                    </span>
+                  ) : null}
 
-                      {!isMobile && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setChatInput('/');
-                            window.requestAnimationFrame(() => {
-                              inputRef.current?.focus();
-                            });
-                          }}
-                          title="Skills and actions (/)"
-                          aria-label="Open skills menu"
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 8,
-                            border: 'none',
-                            background: 'transparent',
-                            color: theme.textMuted,
-                            fontSize: 13,
-                            fontFamily: 'monospace',
-                            fontWeight: 600,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          /
-                        </button>
-                      )}
-
+                  <div
+                    aria-hidden={isTyping}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 2,
+                      overflow: 'hidden',
+                      maxWidth: isTyping ? 0 : isMobile ? 34 : 66,
+                      opacity: isTyping ? 0 : 1,
+                      transform: isTyping
+                        ? 'translateX(8px) scale(0.72)'
+                        : 'translateX(0) scale(1)',
+                      marginRight: isTyping ? -4 : 0,
+                      pointerEvents: isTyping ? 'none' : 'auto',
+                      transition:
+                        'max-width 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 150ms ease, transform 220ms cubic-bezier(0.32, 0.72, 0, 1), margin-right 220ms cubic-bezier(0.32, 0.72, 0, 1)',
+                    }}
+                  >
+                    {!isMobile && (
                       <button
                         type="button"
-                        aria-pressed={false}
-                        aria-label="Start Gemini Live voice"
-                        onClick={onStartVoice}
-                        className="luma-composer-mic-btn"
+                        tabIndex={isTyping ? -1 : 0}
+                        onClick={() => {
+                          setChatInput('/');
+                          window.requestAnimationFrame(() => {
+                            inputRef.current?.focus();
+                          });
+                        }}
+                        title="Skills and actions (/)"
+                        aria-label="Open skills menu"
                         style={{
                           width: 28,
-                          height: 28,
-                          padding: 0,
-                          borderRadius: 10,
+                          height: 32,
+                          borderRadius: '50%',
+                          border: 'none',
                           background: 'transparent',
-                          border: '1px solid transparent',
-                          color: theme.textPrimary,
-                          boxShadow: 'none',
-                          opacity: 1,
-                          display: 'flex',
+                          color: theme.textMuted,
+                          fontSize: 13.5,
+                          fontFamily: 'var(--iw-font-mono, monospace)',
+                          fontWeight: 600,
+                          display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           cursor: 'pointer',
-                          pointerEvents: 'auto',
                           flexShrink: 0,
-                          position: 'relative',
-                          transition: 'background 0.16s ease, color 0.16s ease',
                         }}
-                        title={
-                          prewarming
-                            ? 'Preparing live voice… Click to start now'
-                            : isSessionReady
-                              ? 'Live Voice Ready — Click to Speak'
-                              : isStandbyWake
-                                ? 'Standby — Click Mic to Speak'
-                                : liveError
-                                  ? `Start Live Voice (${liveError})`
-                                  : 'Start Live Voice'
-                        }
                       >
-                        <svg
-                          width="15.5"
-                          height="15.5"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.9"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                          <line x1="12" y1="19" x2="12" y2="22" />
-                        </svg>
+                        /
                       </button>
-                    </>
-                  )}
-                </>
-              );
-            })()}
+                    )}
 
-            {/* Base Design System Circular Send Up-Arrow Button */}
-            <button
-              type="submit"
-              disabled={!canSendComposer}
-              aria-label="Send message"
-              className="luma-composer-mic-btn"
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: '50%',
-                background: canSendComposer ? theme.sendActiveBg : theme.sendIdleBg,
-                border: canSendComposer ? `1px solid ${theme.accentBorder}` : 'none',
-                boxShadow: 'none',
-                color: canSendComposer ? theme.sendActiveText : theme.sendIdleText,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: canSendComposer ? 'pointer' : 'default',
-                flexShrink: 0,
-                overflow: 'hidden',
-                transition: 'background 0.16s ease, color 0.16s ease, transform 0.12s ease',
-              }}
-              title="Send message"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="19" x2="12" y2="5" />
-                <polyline points="5 12 12 5 19 12" />
-              </svg>
-            </button>
+                    <button
+                      type="button"
+                      tabIndex={isTyping ? -1 : 0}
+                      aria-pressed={false}
+                      aria-label="Start Gemini Live voice"
+                      onClick={onStartVoice}
+                      className="luma-composer-mic-btn"
+                      style={{
+                        width: 32,
+                        height: 32,
+                        padding: 0,
+                        borderRadius: '50%',
+                        background: 'transparent',
+                        border: '1px solid transparent',
+                        color: theme.textPrimary,
+                        boxShadow: 'none',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                        position: 'relative',
+                        transition: 'background 0.16s ease, color 0.16s ease',
+                      }}
+                      title={
+                        prewarming
+                          ? 'Preparing live voice… Click to start now'
+                          : isSessionReady
+                            ? 'Live Voice Ready — Click to Speak'
+                            : isStandbyWake
+                              ? 'Standby — Click Mic to Speak'
+                              : liveError
+                                ? `Start Live Voice (${liveError})`
+                                : 'Start Live Voice'
+                      }
+                    >
+                      <svg
+                        width="16.5"
+                        height="16.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                        <line x1="12" y1="19" x2="12" y2="22" />
+                      </svg>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* Circular Apple HIG Send Up-Arrow Button */}
+              <button
+                type="submit"
+                disabled={!canSendComposer}
+                aria-label="Send message"
+                className="luma-composer-mic-btn"
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: '50%',
+                  background: canSendComposer ? theme.sendActiveBg : theme.sendIdleBg,
+                  border: canSendComposer ? `1px solid ${theme.accentBorder}` : 'none',
+                  boxShadow: 'none',
+                  color: canSendComposer ? theme.sendActiveText : theme.sendIdleText,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: canSendComposer ? 'pointer' : 'default',
+                  flexShrink: 0,
+                  overflow: 'hidden',
+                  transition: 'background 0.16s ease, color 0.16s ease, transform 0.12s ease',
+                }}
+                title="Send message"
+              >
+                <svg width="15.5" height="15.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="19" x2="12" y2="5" />
+                  <polyline points="5 12 12 5 19 12" />
+                </svg>
+              </button>
+            </div>
           </div>
-        </div>
-      </div>
+        );
+      })()}
     </form>
   );
 });
@@ -2398,6 +2403,7 @@ type SettingsTabId =
   | 'profile'
   | 'voice'
   | 'vault'
+  | 'kyc'
   | 'watchers'
   | 'treasury'
   | 'memory'
@@ -2452,6 +2458,7 @@ export default function TransactStudio({
   const [authSession, setAuthSession] = useState<GoogleAuthSession | null>(null);
   const [onChainIWallet, setOnChainIWallet] = useState<OnChainIWalletVerification | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>(() => {
     const urlTab = readSettingsTabFromUrl();
     if (urlTab) return urlTab;
@@ -2460,27 +2467,15 @@ export default function TransactStudio({
     }
     return 'profile';
   });
-  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'solana' | 'stellar' | 'evm' | 'cardano'>('sui');
+  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'stellar' | 'evm' | 'cardano'>('sui');
   const [boundEvmAddress, setBoundEvmAddress] = useState<string | null>(null);
-  const [boundSolanaMainnetAddress, setBoundSolanaMainnetAddress] = useState<string | null>(null);
   const [boundCardanoAddress, setBoundCardanoAddress] = useState<string | null>(null);
-  const [zeroDeploySolanaBalances, setZeroDeploySolanaBalances] = useState<
-    Array<{ symbol: string; decimals: number; isNative: boolean; mint: string | null; balance: number }>
-  >([]);
   const [zeroDeployEvmChains, setZeroDeployEvmChains] = useState<
     Array<{ chain: string; name: string; balances: Array<{ symbol: string; name: string; balance: number }> }>
   >([]);
   const [zeroDeployCardanoBalances, setZeroDeployCardanoBalances] = useState<
     CardanoBalanceItemClient[]
   >([]);
-  const [selectedSolTokenMint, setSelectedSolTokenMint] = useState<string>(
-    'So11111111111111111111111111111111111111112'
-  );
-  const [solCapMode, setSolCapMode] = useState<'daily' | 'perTx'>('daily');
-  const [solBudgetDraft, setSolBudgetDraft] = useState<number>(0.1);
-  const [solPerTxDraft, setSolPerTxDraft] = useState<number>(0.02);
-  const [solZkRecipient, setSolZkRecipient] = useState<string>('');
-  const [solZkAmount, setSolZkAmount] = useState<string>('0.005');
   const [selectedStellarTokenId, setSelectedStellarTokenId] = useState<string>(() =>
     getStellarNativeSacClient('testnet')
   );
@@ -2549,7 +2544,6 @@ export default function TransactStudio({
   const [chainNetworksReady, setChainNetworksReady] = useState<boolean>(false);
   const [chainNetworks, setChainNetworks] = useState<ChainNetworksState>(() => ({
     sui: NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
-    solana: initialSettingsSnap?.chainNetworks?.solana || 'devnet',
     stellar: NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
   }));
   const chainNetworksRef = useRef<ChainNetworksState>(chainNetworks);
@@ -2647,24 +2641,6 @@ export default function TransactStudio({
     useState<PreparedTrustedRecipientUpdate | null>(null);
   const [trustedRecipientBusy, setTrustedRecipientBusy] = useState(false);
   const [trustedRecipientError, setTrustedRecipientError] = useState<string | null>(null);
-  const [pendingSolanaPtbPolicy, setPendingSolanaPtbPolicy] = useState<{
-    policyTicket: string;
-    action: 'init' | 'update';
-    cluster: 'devnet' | 'mainnet-beta';
-    authority: string;
-    feePayer?: string;
-    sponsored?: boolean;
-    routerProgramId: string;
-    policyPda: string;
-    maxSpendCap: string;
-    paused: boolean;
-    whitelistedPrograms: string[];
-    unsignedTransactionBase64: string;
-    wireByteLength: number;
-    challengeMessage: string;
-  } | null>(null);
-  const [solanaPtbPolicyBusy, setSolanaPtbPolicyBusy] = useState(false);
-  const [solanaPtbPolicyError, setSolanaPtbPolicyError] = useState<string | null>(null);
   const [pendingStellarZkIntent, setPendingStellarZkIntent] = useState<{
     intentId: string;
     ownerAddress: string;
@@ -2690,27 +2666,6 @@ export default function TransactStudio({
   const [stellarZkIntentStage, setStellarZkIntentStage] = useState<string | null>(null);
   const [stellarZkIntentError, setStellarZkIntentError] = useState<string | null>(null);
   const autoRanStellarZkKeyRef = useRef<string | null>(null);
-  const [pendingSolanaZkIntent, setPendingSolanaZkIntent] = useState<{
-    intentId: string;
-    ownerAddress: string;
-    vaultPda: string;
-    treasuryPda: string;
-    isNative: boolean;
-    mintAddress?: string | null;
-    tokenProgramId?: string | null;
-    symbol: string;
-    decimals: number;
-    recipientAddress: string;
-    recipientHandle?: string | null;
-    recipientDomain?: string | null;
-    shortRecipient: string;
-    amountUi: number;
-    amountBaseUnits: string;
-    cluster: 'devnet' | 'testnet' | 'mainnet-beta';
-    explorerVaultUrl?: string | null;
-  } | null>(null);
-  const [solanaZkIntentBusy, setSolanaZkIntentBusy] = useState(false);
-  const [solanaZkIntentError, setSolanaZkIntentError] = useState<string | null>(null);
   const [pendingNearIntentsSwap, setPendingNearIntentsSwap] = useState<{
     swapId?: string | null;
     swapType?: 'EXACT_INPUT' | 'EXACT_OUTPUT';
@@ -2741,7 +2696,6 @@ export default function TransactStudio({
     preBridgeSuiSwap?: NearIntentsPreBridgeSuiSwapClient | null;
     postBridgeStellarSend?: NearIntentsPostBridgeStellarSendClient | null;
     postBridgeSuiSend?: NearIntentsPostBridgeSuiSendClient | null;
-    postBridgeSolanaSend?: NearIntentsPostBridgeSolanaSendClient | null;
     postBridgeStellarSdexConvert?: StellarSdexXlmToUsdcPlanClient | null;
     autoExecute?: boolean;
     isExternalRecipient?: boolean;
@@ -2764,6 +2718,8 @@ export default function TransactStudio({
   const autoRanNearIntentsKeyRef = useRef<string | null>(null);
   const resumedPostBridgeKeyRef = useRef<string | null>(null);
   const [nearIntentsModalOpen, setNearIntentsModalOpen] = useState(false);
+  const [swapOpenedFromPortfolio, setSwapOpenedFromPortfolio] = useState(false);
+  const [depositOpenedFromPortfolio, setDepositOpenedFromPortfolio] = useState(false);
   const [trustedRecipients, setTrustedRecipients] = useState<TrustedRecipientSummary[]>([]);
   const [platformGasStationAddr, setPlatformGasStationAddr] = useState<string | null>(null);
   const [newTrustedRecipientInput, setNewTrustedRecipientInput] = useState('');
@@ -3148,7 +3104,7 @@ export default function TransactStudio({
 
   // Live Token Market & Bonding Curve Graph State
   const [tokens, setTokens] = useState<EnrichedToken[]>([]);
-  const [marketDrawerView, setMarketDrawerView] = useState<'tokens' | 'nfts' | 'curves' | 'solana'>(() =>
+  const [marketDrawerView, setMarketDrawerView] = useState<'tokens' | 'nfts' | 'curves'>(() =>
     initialStudioSnap?.marketDrawerView && isValidMarketView(initialStudioSnap.marketDrawerView)
       ? initialStudioSnap.marketDrawerView
       : 'tokens'
@@ -3226,12 +3182,22 @@ export default function TransactStudio({
     const usdcBal = Number(BigInt(agentPortfolio?.usdc?.balanceRaw || '0')) / 1_000_000;
     addCoin({
       symbol: 'USDC',
-      name: 'USD Coin (Testnet)',
+      name: 'USD Coin',
       coinType: agentPortfolio?.usdc?.coinType || PROFILE_USDC_COIN_TYPE,
       decimals: 6,
       numericBalance: usdcBal,
       formattedBalance: agentPortfolio?.usdc?.formattedBalance || '0.00 USDC',
       hasHolding: usdcBal > 0,
+    });
+
+    addCoin({
+      symbol: 'USDT',
+      name: 'Tether USD',
+      coinType: PROFILE_USDT_COIN_TYPE,
+      decimals: 6,
+      numericBalance: 0,
+      formattedBalance: '0.00 USDT',
+      hasHolding: false,
     });
 
     addCoin({
@@ -4099,9 +4065,7 @@ export default function TransactStudio({
   const refreshZeroDeployPortfolios = useCallback(() => {
     if (!authSession?.gmail) {
       setBoundEvmAddress(null);
-      setBoundSolanaMainnetAddress(null);
       setBoundCardanoAddress(null);
-      setZeroDeploySolanaBalances([]);
       setZeroDeployEvmChains([]);
       setZeroDeployCardanoBalances([]);
       return;
@@ -4111,13 +4075,6 @@ export default function TransactStudio({
         setBoundEvmAddress(res.bound && res.address ? res.address : null);
         const chains = Array.isArray(res.portfolio?.chains) ? res.portfolio.chains : [];
         setZeroDeployEvmChains(chains);
-      })
-      .catch(() => {});
-    fetchMyZeroDeploySolanaAccount('mainnet-beta')
-      .then((res) => {
-        setBoundSolanaMainnetAddress(res.bound && res.address ? res.address : null);
-        const balances = Array.isArray(res.portfolio?.balances) ? res.portfolio.balances : [];
-        setZeroDeploySolanaBalances(balances);
       })
       .catch(() => {});
     fetchMyZeroDeployCardanoAccount()
@@ -4132,31 +4089,6 @@ export default function TransactStudio({
   useEffect(() => {
     refreshZeroDeployPortfolios();
   }, [refreshZeroDeployPortfolios]);
-
-  const solanaVault = useSolanaVaultRail({
-    userKey: workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '',
-    userKeys: [
-      authSession?.gmail,
-      authSession?.passkeyAddress,
-      authSession?.iwalletIdentityId,
-      verifiedIdentityId,
-    ],
-    passkeyPublicKey: authSession?.passkeyPublicKey || null,
-    cluster: chainNetworks.solana,
-    enabled: Boolean(authSession),
-  });
-
-  useEffect(() => {
-    if (solanaVault.exists && Number.isFinite(solanaVault.dailyCapSol) && solanaVault.dailyCapSol > 0) {
-      setSolBudgetDraft(solanaVault.dailyCapSol);
-    }
-    if (solanaVault.exists && Number.isFinite(solanaVault.maxTxSol) && solanaVault.maxTxSol > 0) {
-      setSolPerTxDraft(solanaVault.maxTxSol);
-    }
-    if (solanaVault.ownerAddress) {
-      setSolZkRecipient((prev) => prev || solanaVault.ownerAddress || '');
-    }
-  }, [solanaVault.exists, solanaVault.dailyCapSol, solanaVault.maxTxSol, solanaVault.ownerAddress]);
 
   const stellarVault = useStellarVaultRail({
     userKey: workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '',
@@ -4527,7 +4459,6 @@ export default function TransactStudio({
       if (!chainNetworksDbHydratedRef.current && savedSettings.chainNetworks) {
         setChainNetworks((prev) => ({
           sui: prev.sui || NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
-          solana: savedSettings.chainNetworks?.solana || prev.solana || 'devnet',
           stellar: prev.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
         }));
       }
@@ -5477,7 +5408,6 @@ export default function TransactStudio({
       setPendingConfirmation(null);
       setPendingOwnerSend(null);
       setPendingTrustedRecipient(null);
-      setPendingSolanaPtbPolicy(null);
       setHistoricalWindowMessages(null);
       setChatSearchOpen(false);
       setChatSearchQuery('');
@@ -6487,12 +6417,6 @@ export default function TransactStudio({
               dbChainNetworks.sui === 'devnet'
                 ? dbChainNetworks.sui
                 : NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
-            solana:
-              dbChainNetworks.solana === 'mainnet-beta' ||
-              dbChainNetworks.solana === 'testnet' ||
-              dbChainNetworks.solana === 'devnet'
-                ? dbChainNetworks.solana
-                : 'devnet',
             stellar:
               dbChainNetworks.stellar === 'mainnet' || dbChainNetworks.stellar === 'testnet'
                 ? dbChainNetworks.stellar
@@ -7019,11 +6943,31 @@ export default function TransactStudio({
     if (window.location.hash.includes('id_token=')) {
       processGoogleOAuthCallbackHash(window.location.hash)
         .then((res) => {
+          window.history.replaceState({}, document.title, window.location.pathname);
+          if (res.requiresEmailVerification) {
+            try {
+              sessionStorage.setItem(
+                'iwallet:pending_google_email_otp',
+                JSON.stringify({
+                  challengeId: res.challengeId,
+                  email: res.email,
+                  name: res.name,
+                  picture: res.picture,
+                  expiresInSeconds: res.expiresInSeconds,
+                  deliveryMode: res.deliveryMode,
+                  devCode: res.devCode,
+                })
+              );
+            } catch {
+              // ignore storage errors
+            }
+            router.replace('/auth/callback?verify=1');
+            return;
+          }
           setAuthSession(res.session);
           setAuthChecked(true);
           if (res.receipt) setLatestReceipt(res.receipt);
           if (res.portfolio) setAgentPortfolio(res.portfolio);
-          window.history.replaceState({}, document.title, window.location.pathname);
         })
         .catch(() => {
           const existing = getStoredGoogleSession();
@@ -7674,17 +7618,8 @@ export default function TransactStudio({
           data.serverDefaults?.stellar === 'testnet'
             ? data.serverDefaults.stellar
             : NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet';
-        const hydratedSolana: SolanaClusterId =
-          data.chainNetworks?.solana === 'mainnet-beta' ||
-          data.chainNetworks?.solana === 'testnet'
-            ? data.chainNetworks.solana
-            : data.serverDefaults?.solana === 'mainnet-beta' ||
-                data.serverDefaults?.solana === 'testnet'
-              ? data.serverDefaults.solana
-              : 'devnet';
         setChainNetworks({
           sui: defaultSui,
-          solana: hydratedSolana,
           stellar: defaultStellar,
         });
         if (defaultSui !== chainNetworksRef.current.sui) {
@@ -8083,6 +8018,10 @@ export default function TransactStudio({
   }
 
   function handleLogout() {
+    setSigningOut(true);
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.hasSession = '0';
+    }
     sessionStorageHydratedRef.current = false;
     hydratedWorkspaceKeyRef.current = '';
     pendingIntentsHydratedKeyRef.current = '';
@@ -9527,7 +9466,6 @@ export default function TransactStudio({
   const [liveSystemAlerts, setLiveSystemAlerts] = useState<SystemAlertSocketPayload[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [liveWireWatcherFocus, setLiveWireWatcherFocus] = useState<LiveWireWatcherFocus | null>(null);
-  const [treasuryRail, setTreasuryRail] = useState<'sui' | 'solana'>('sui');
   const WATCHER_NOTIFICATION_TTL_MS = 72 * 60 * 60 * 1000;
   const pruneExpiredNotifications = useCallback(
     <T extends { createdAt?: string | number | null }>(list: T[], nowMs: number = Date.now()): T[] =>
@@ -9572,7 +9510,6 @@ export default function TransactStudio({
     let cancelled = false;
     Promise.allSettled([
       fetch(`${getBackendBaseUrl()}/api/sui/guard/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
-      fetch(`${getBackendBaseUrl()}/api/solana/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
       fetch(`${getBackendBaseUrl()}/api/stellar/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
       backendFetch(`${getBackendBaseUrl()}/api/pay/notifications`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
@@ -9583,7 +9520,7 @@ export default function TransactStudio({
         const hydrated: NotificationInboxItem[] = [];
         for (const [idx, res] of results.entries()) {
           if (res.status !== 'fulfilled' || !res.value) continue;
-          if (idx === 3) {
+          if (idx === 2) {
             const payList = Array.isArray(res.value?.notifications) ? res.value.notifications : [];
             const nowMs = Date.now();
             for (const notice of payList) {
@@ -9608,20 +9545,14 @@ export default function TransactStudio({
             continue;
           }
           if (!Array.isArray(res.value?.feed)) continue;
-          const feedChain: 'sui' | 'solana' | 'stellar' =
-            idx === 0 ? 'sui' : idx === 1 ? 'solana' : 'stellar';
+          const feedChain: 'sui' | 'stellar' = idx === 0 ? 'sui' : 'stellar';
           for (const entry of res.value.feed) {
             if (!entry?.id || !entry?.title) continue;
             hydrated.push({
               id: String(entry.id),
               chain: entry.chain || feedChain,
               source:
-                entry.source ||
-                (feedChain === 'sui'
-                  ? 'sui_manual'
-                  : feedChain === 'solana'
-                    ? 'solana_manual'
-                    : 'stellar_manual'),
+                entry.source || (feedChain === 'sui' ? 'sui_manual' : 'stellar_manual'),
               kind:
                 entry.kind === 'spike_alert'
                   ? 'spike_alert'
@@ -10460,7 +10391,6 @@ export default function TransactStudio({
           selectedNftArtwork: selectedNftArtworkRef.current || undefined,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
-          solanaOwnerAddress: solanaVault.ownerAddress || undefined,
           stellarOwnerAddress: effectiveStellarOwner || undefined,
           stellarDeviceOwnerAddress: effectiveStellarDeviceOwner || undefined,
           stellarNetwork: chainNetworksRef.current.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
@@ -10540,7 +10470,6 @@ export default function TransactStudio({
             setPendingConfirmation(null);
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
-            setPendingSolanaPtbPolicy(null);
           } else if (data.pendingStellarZkIntent) {
             setPendingStellarZkIntent({
               ...data.pendingStellarZkIntent,
@@ -10548,17 +10477,6 @@ export default function TransactStudio({
               conversationId: originConvId,
             });
             setStellarZkIntentError(null);
-            setPendingSolanaZkIntent(null);
-            setPendingSolanaPtbPolicy(null);
-            setPendingTrustedRecipient(null);
-            setPendingOwnerSend(null);
-            setPendingConfirmation(null);
-          } else if (data.pendingSolanaZkIntent) {
-            setPendingSolanaZkIntent(data.pendingSolanaZkIntent);
-            setSolanaZkIntentError(null);
-            setPendingNearIntentsSwap(null);
-            setPendingStellarZkIntent(null);
-            setPendingSolanaPtbPolicy(null);
             setPendingTrustedRecipient(null);
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
@@ -10571,15 +10489,6 @@ export default function TransactStudio({
             setNearIntentsSwapError(null);
             setNearIntentsSwapStage(null);
             setNearIntentsLiveStatus(null);
-            setPendingSolanaZkIntent(null);
-            setPendingStellarZkIntent(null);
-            setPendingSolanaPtbPolicy(null);
-            setPendingTrustedRecipient(null);
-            setPendingOwnerSend(null);
-            setPendingConfirmation(null);
-          } else if (data.pendingSolanaPtbPolicy) {
-            setPendingSolanaPtbPolicy(data.pendingSolanaPtbPolicy);
-            setSolanaPtbPolicyError(null);
             setPendingStellarZkIntent(null);
             setPendingTrustedRecipient(null);
             setPendingOwnerSend(null);
@@ -10587,13 +10496,11 @@ export default function TransactStudio({
           } else if (data.pendingTrustedRecipient) {
             setPendingTrustedRecipient(data.pendingTrustedRecipient);
             setTrustedRecipientError(null);
-            setPendingSolanaPtbPolicy(null);
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
           } else if (data.pendingOwnerSend) {
             setPendingOwnerSend(data.pendingOwnerSend);
             setOwnerSendError(null);
-            setPendingSolanaPtbPolicy(null);
             setPendingTrustedRecipient(null);
             setPendingConfirmation(null);
           } else if (
@@ -10603,10 +10510,8 @@ export default function TransactStudio({
             setPendingConfirmation(data.pendingConfirmation);
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
-            setPendingSolanaPtbPolicy(null);
           } else {
             setPendingConfirmation(null);
-            setPendingSolanaPtbPolicy(null);
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
           }
@@ -11307,7 +11212,6 @@ export default function TransactStudio({
     activeHistoryContext: activeHistoryContextForLive,
     pendingConfirmation,
     selectedNftArtwork,
-    solanaOwnerAddress: solanaVault.ownerAddress || null,
     stellarOwnerAddress: stellarVault.ownerAddress || null,
     stellarDeviceOwnerAddress: stellarVault.deviceOwner?.ownerAddress || null,
     stellarNetwork: chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
@@ -11495,7 +11399,6 @@ export default function TransactStudio({
         setPendingConfirmation(null);
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
-        setPendingSolanaPtbPolicy(null);
       } else if (payload.pendingStellarZkIntent) {
         setPendingStellarZkIntent({
           ...payload.pendingStellarZkIntent,
@@ -11503,17 +11406,6 @@ export default function TransactStudio({
           conversationId: activeConversationIdRef.current,
         });
         setStellarZkIntentError(null);
-        setPendingSolanaZkIntent(null);
-        setPendingSolanaPtbPolicy(null);
-        setPendingTrustedRecipient(null);
-        setPendingOwnerSend(null);
-        setPendingConfirmation(null);
-      } else if (payload.pendingSolanaZkIntent) {
-        setPendingSolanaZkIntent(payload.pendingSolanaZkIntent);
-        setSolanaZkIntentError(null);
-        setPendingNearIntentsSwap(null);
-        setPendingStellarZkIntent(null);
-        setPendingSolanaPtbPolicy(null);
         setPendingTrustedRecipient(null);
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
@@ -11526,15 +11418,6 @@ export default function TransactStudio({
         setNearIntentsSwapError(null);
         setNearIntentsSwapStage(null);
         setNearIntentsLiveStatus(null);
-        setPendingSolanaZkIntent(null);
-        setPendingStellarZkIntent(null);
-        setPendingSolanaPtbPolicy(null);
-        setPendingTrustedRecipient(null);
-        setPendingOwnerSend(null);
-        setPendingConfirmation(null);
-      } else if (payload.pendingSolanaPtbPolicy) {
-        setPendingSolanaPtbPolicy(payload.pendingSolanaPtbPolicy);
-        setSolanaPtbPolicyError(null);
         setPendingStellarZkIntent(null);
         setPendingTrustedRecipient(null);
         setPendingOwnerSend(null);
@@ -11542,13 +11425,11 @@ export default function TransactStudio({
       } else if (payload.pendingTrustedRecipient) {
         setPendingTrustedRecipient(payload.pendingTrustedRecipient);
         setTrustedRecipientError(null);
-        setPendingSolanaPtbPolicy(null);
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
       } else if (payload.pendingOwnerSend) {
         setPendingOwnerSend(payload.pendingOwnerSend);
         setOwnerSendError(null);
-        setPendingSolanaPtbPolicy(null);
         setPendingTrustedRecipient(null);
         setPendingConfirmation(null);
       } else if (
@@ -11558,12 +11439,10 @@ export default function TransactStudio({
         setPendingConfirmation(payload.pendingConfirmation);
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
-        setPendingSolanaPtbPolicy(null);
       } else {
         setPendingConfirmation(null);
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
-        setPendingSolanaPtbPolicy(null);
       }
 
       const fallbackPendingTranscript = (
@@ -11586,9 +11465,7 @@ export default function TransactStudio({
         payload.pendingConfirmation ||
           payload.pendingOwnerSend ||
           payload.pendingTrustedRecipient ||
-          payload.pendingSolanaPtbPolicy ||
           payload.pendingStellarZkIntent ||
-          payload.pendingSolanaZkIntent ||
           payload.pendingNearIntentsSwap
       );
 
@@ -11863,31 +11740,25 @@ export default function TransactStudio({
   }
 
   async function handleSwitchChainNetwork(
-    chain: 'sui' | 'solana' | 'stellar',
-    nextValue: SuiNetworkId | SolanaClusterId | StellarNetworkId
+    chain: 'sui' | 'stellar',
+    nextValue: SuiNetworkId | StellarNetworkId
   ) {
     const prev = chainNetworksRef.current;
     // Block switching to any network that is not yet live/supported — show a clean user-facing message
     const targetDeploy =
       chain === 'sui'
         ? chainDeployments?.sui?.[nextValue as SuiNetworkId]
-        : chain === 'solana'
-          ? chainDeployments?.solana?.[nextValue as SolanaClusterId]
-          : chainDeployments?.stellar?.[nextValue as StellarNetworkId];
+        : chainDeployments?.stellar?.[nextValue as StellarNetworkId];
     if (targetDeploy && !targetDeploy.configured) {
-      const chainName = chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar';
+      const chainName = chain === 'sui' ? 'Sui' : 'Stellar';
       const targetLabel =
         chain === 'sui'
           ? formatSuiNetworkLabel(nextValue as SuiNetworkId)
-          : chain === 'solana'
-            ? formatSolanaClusterLabel(nextValue as SolanaClusterId)
-            : formatStellarNetworkLabel(nextValue as StellarNetworkId);
+          : formatStellarNetworkLabel(nextValue as StellarNetworkId);
       const currentLabel =
         chain === 'sui'
           ? formatSuiNetworkLabel(prev.sui)
-          : chain === 'solana'
-            ? formatSolanaClusterLabel(prev.solana)
-            : formatStellarNetworkLabel(prev.stellar || 'testnet');
+          : formatStellarNetworkLabel(prev.stellar || 'testnet');
       setChainNetworkStatus(
         `${chainName} ${targetLabel} is not available yet. You're currently on ${chainName} ${currentLabel} — ${targetLabel} will unlock automatically once live.`
       );
@@ -11897,9 +11768,7 @@ export default function TransactStudio({
     const optimistic: ChainNetworksState =
       chain === 'sui'
         ? { ...prev, sui: nextValue as SuiNetworkId }
-        : chain === 'solana'
-          ? { ...prev, solana: nextValue as SolanaClusterId }
-          : { ...prev, stellar: nextValue as StellarNetworkId };
+        : { ...prev, stellar: nextValue as StellarNetworkId };
     chainNetworksRef.current = optimistic;
     setChainNetworks(optimistic);
     chainNetworksDbHydratedRef.current = true;
@@ -11914,11 +11783,7 @@ export default function TransactStudio({
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
         body: JSON.stringify(
-          chain === 'sui'
-            ? { sui: nextValue }
-            : chain === 'solana'
-              ? { solana: nextValue }
-              : { stellar: nextValue }
+          chain === 'sui' ? { sui: nextValue } : { stellar: nextValue }
         ),
       });
       const data = await res.json().catch(() => null);
@@ -11932,10 +11797,6 @@ export default function TransactStudio({
           data.chainNetworks.sui === 'mainnet' || data.chainNetworks.sui === 'devnet'
             ? data.chainNetworks.sui
             : 'testnet',
-        solana:
-          data.chainNetworks.solana === 'mainnet-beta' || data.chainNetworks.solana === 'testnet'
-            ? data.chainNetworks.solana
-            : 'devnet',
         stellar: data.chainNetworks.stellar === 'mainnet' ? 'mainnet' : 'testnet',
       };
       if (data?.deployments) {
@@ -11945,8 +11806,6 @@ export default function TransactStudio({
       if (chain === 'sui') {
         void refreshProfileVaultData(saved.sui);
         setChainNetworkStatus(`✓ Switched to Sui ${formatSuiNetworkLabel(saved.sui)}`);
-      } else if (chain === 'solana') {
-        setChainNetworkStatus(`✓ Switched to Solana ${formatSolanaClusterLabel(saved.solana)}`);
       } else {
         setChainNetworkStatus(`✓ Switched to Stellar ${formatStellarNetworkLabel(saved.stellar)}`);
       }
@@ -12832,130 +12691,6 @@ export default function TransactStudio({
     }
   }, [pendingTrustedRecipient, authSession?.passkeyPublicKey]);
 
-  const handleAuthorizeSolanaPtbPolicy = useCallback(async () => {
-    if (!pendingSolanaPtbPolicy?.policyTicket || !pendingSolanaPtbPolicy?.unsignedTransactionBase64) {
-      return;
-    }
-    setSolanaPtbPolicyBusy(true);
-    setSolanaPtbPolicyError(null);
-    try {
-      // 1. Require real WebAuthn Passkey biometric approval before any spend-cap / policy signature.
-      const passkeySignature = await signSolanaPasskeyApproval({
-        passkeyPublicKey: authSession?.passkeyPublicKey,
-        challengeMessage: pendingSolanaPtbPolicy.challengeMessage,
-      });
-
-      // 2. Sign the V0 PolicyConfig transaction locally using the user's on-device Solana owner keypair.
-      const owner =
-        solanaVault.deviceOwner ||
-        getOrCreateDeviceSolanaOwner(workspaceUserKey || authSession?.gmail || 'default');
-      if (owner.ownerAddress !== pendingSolanaPtbPolicy.authority) {
-        throw new Error(
-          `Passkey verified, but this policy authority (${pendingSolanaPtbPolicy.authority.slice(0, 6)}…${pendingSolanaPtbPolicy.authority.slice(-4)}) does not match your device Solana owner (${owner.ownerAddress.slice(0, 6)}…${owner.ownerAddress.slice(-4)}).`
-        );
-      }
-      const signedTransactionBase64 = signSolanaVersionedTxOnDevice(
-        owner.keypair,
-        pendingSolanaPtbPolicy.unsignedTransactionBase64
-      );
-
-      // 3. Submit Passkey-approved + authority-signed transaction to backend commit endpoint.
-      const res = await fetch(`${getBackendBaseUrl()}/api/solana/ptb/policy/commit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          policyTicket: pendingSolanaPtbPolicy.policyTicket,
-          passkeySignature,
-          signedTransactionBase64,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.committedOnChain) {
-        throw new Error(
-          json?.error ||
-            json?.message ||
-            'Passkey verified, but on-chain Solana PTB policy commit failed.'
-        );
-      }
-
-      const capFormatted = Number.isFinite(Number(pendingSolanaPtbPolicy.maxSpendCap))
-        ? Number(pendingSolanaPtbPolicy.maxSpendCap).toLocaleString('en-US')
-        : pendingSolanaPtbPolicy.maxSpendCap;
-      const explorerLink =
-        typeof json?.explorerUrl === 'string' && json.explorerUrl
-          ? ` ([View on Solana Explorer](${json.explorerUrl}))`
-          : '';
-      const sponsoredTag = json?.sponsored ? ' (0 gas sponsored)' : '';
-      const clusterQuery =
-        pendingSolanaPtbPolicy.cluster === 'mainnet-beta'
-          ? ''
-          : `?cluster=${encodeURIComponent(pendingSolanaPtbPolicy.cluster || 'devnet')}`;
-      const ptbCommitReceipt: ExecutionReceipt | null =
-        typeof json?.signature === 'string' && json.signature.trim()
-          ? {
-              type: 'POLICY',
-              title: `Solana PTB Policy ${pendingSolanaPtbPolicy.action === 'init' ? 'Initialized' : 'Updated'} On-Chain`,
-              subtitle: `Pinocchio 0.12 PTB Router • WebAuthn Passkey Verified${json?.sponsored ? ' • 0 Gas Sponsored' : ''}`,
-              status: 'CONFIRMED',
-              timestamp: new Date().toISOString(),
-              summarySteps: [
-                `Max Spend Cap: ${capFormatted} lamports/base units`,
-                `Whitelisted Programs: ${pendingSolanaPtbPolicy.whitelistedPrograms.length} target programs${pendingSolanaPtbPolicy.paused ? ' (PAUSED)' : ''}`,
-              ],
-              metrics: [
-                { label: 'Action', value: pendingSolanaPtbPolicy.action === 'init' ? 'InitPolicy' : 'UpdatePolicy' },
-                { label: 'Spend Cap', value: String(capFormatted) },
-                { label: 'Cluster', value: String(pendingSolanaPtbPolicy.cluster || 'devnet') },
-              ],
-              transactions: [
-                {
-                  label: `Solana ${pendingSolanaPtbPolicy.cluster || 'devnet'} Policy Tx`,
-                  digest: json.signature.trim(),
-                  suiscanUrl:
-                    typeof json?.explorerUrl === 'string' && json.explorerUrl.trim()
-                      ? json.explorerUrl.trim()
-                      : `https://explorer.solana.com/tx/${json.signature.trim()}${clusterQuery}`,
-                },
-              ],
-              objects: [
-                ...(pendingSolanaPtbPolicy.policyPda
-                  ? [
-                      {
-                        label: 'PTB PolicyConfig PDA',
-                        id: pendingSolanaPtbPolicy.policyPda,
-                        suiscanUrl: `https://explorer.solana.com/address/${pendingSolanaPtbPolicy.policyPda}${clusterQuery}`,
-                      },
-                    ]
-                  : []),
-              ],
-            }
-          : null;
-      setPendingSolanaPtbPolicy(null);
-      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
-        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
-        return [
-          ...prev,
-          {
-            id: createChatMsgId(),
-            createdAtMs: msgMs,
-            role: 'agent',
-            text: `Passkey approved! Your Solana PTB policy has been ${
-              pendingSolanaPtbPolicy.action === 'init' ? 'initialized' : 'updated'
-            } on-chain with spend cap ${capFormatted}${
-              pendingSolanaPtbPolicy.paused ? ' (paused)' : ''
-            }${sponsoredTag}.${explorerLink}`,
-            ...(ptbCommitReceipt ? { receipts: [ptbCommitReceipt] } : {}),
-            timestamp: formatTurnClockTime(new Date(msgMs)),
-          },
-        ];
-      });
-    } catch (err) {
-      setSolanaPtbPolicyError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSolanaPtbPolicyBusy(false);
-    }
-  }, [pendingSolanaPtbPolicy, authSession, solanaVault.deviceOwner, workspaceUserKey]);
-
   const updateLiveAgentBubble = useCallback(
     (
       convId: string,
@@ -13231,129 +12966,6 @@ export default function TransactStudio({
     }
   }, [pendingStellarZkIntent, stellarVault, authSession, workspaceUserKey, updateLiveAgentBubble]);
 
-  const handleExecutePendingSolanaZkIntent = useCallback(async () => {
-    if (!pendingSolanaZkIntent) return;
-    setSolanaZkIntentBusy(true);
-    setSolanaZkIntentError(null);
-    try {
-      const intent = pendingSolanaZkIntent;
-      let res: Response;
-      if (intent.isNative || !intent.mintAddress) {
-        const proof = await proveSolanaWithdrawOnDevice({
-          ownerAddress: intent.ownerAddress,
-          vaultPda: intent.vaultPda,
-          recipient: intent.recipientAddress,
-          amountLamports: BigInt(intent.amountBaseUnits),
-        });
-        res = await backendFetch(`${getBackendBaseUrl()}/api/solana/vault/execute-zk-withdraw`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ownerAddress: intent.ownerAddress,
-            recipientAddress: intent.recipientAddress,
-            amountLamports: intent.amountBaseUnits,
-            nonceHex: proof.nonceHex,
-            proofAHex: proof.proofAHex,
-            proofBHex: proof.proofBHex,
-            proofCHex: proof.proofCHex,
-            cluster: intent.cluster,
-          }),
-        });
-      } else {
-        const proof = await proveSolanaSplWithdrawOnDevice({
-          ownerAddress: intent.ownerAddress,
-          vaultPda: intent.vaultPda,
-          mintAddress: intent.mintAddress,
-          recipientAddress: intent.recipientAddress,
-          amountBaseUnits: BigInt(intent.amountBaseUnits),
-          tokenProgramId: intent.tokenProgramId || undefined,
-        });
-        res = await backendFetch(`${getBackendBaseUrl()}/api/solana/vault/execute-zk-withdraw-spl`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ownerAddress: intent.ownerAddress,
-            mintAddress: intent.mintAddress,
-            recipientAddress: intent.recipientAddress,
-            amountBaseUnits: intent.amountBaseUnits,
-            decimals: intent.decimals,
-            nonceHex: proof.nonceHex,
-            proofAHex: proof.proofAHex,
-            proofBHex: proof.proofBHex,
-            proofCHex: proof.proofCHex,
-            tokenProgramId: intent.tokenProgramId || undefined,
-            cluster: intent.cluster,
-          }),
-        });
-      }
-
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json?.error) {
-        throw new Error(json?.message || json?.error || 'Solana BN254 Groth16 transfer rejected.');
-      }
-
-      const sig = String(json.signature || json.txHash || '');
-      const explorerUrl = String(json.explorerUrl || '');
-      const solanaReceipt: ExecutionReceipt = {
-        type: 'TRANSFER',
-        title: `Solana ${intent.symbol} ZK Transfer Confirmed`,
-        subtitle: `Solana Groth16 ZK Vault • 0 Gas Fee • Solana ${intent.cluster}`,
-        status: 'CONFIRMED',
-        timestamp: new Date().toISOString(),
-        summarySteps: [
-          `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via on-chain Groth16 verification`,
-          `Isolated Vault PDA: ${intent.vaultPda.slice(0, 8)}…${intent.vaultPda.slice(-6)}`,
-        ],
-        metrics: [
-          { label: 'Amount', value: `${intent.amountUi} ${intent.symbol}` },
-          { label: 'Recipient', value: intent.shortRecipient },
-          { label: 'Network', value: `Solana ${intent.cluster}` },
-          { label: 'Gas Paid', value: '0 SOL' },
-        ],
-        transactions: sig
-          ? [
-              {
-                label: `Solana ${intent.cluster} ZK Withdraw Tx`,
-                digest: sig,
-                suiscanUrl: explorerUrl,
-              },
-            ]
-          : [],
-        objects: intent.explorerVaultUrl
-          ? [
-              {
-                label: 'Solana ZK Vault PDA',
-                id: intent.vaultPda,
-                suiscanUrl: intent.explorerVaultUrl,
-              },
-            ]
-          : [],
-      };
-
-      setPendingSolanaZkIntent(null);
-      void solanaVault.refreshSolVault();
-      const linkText = explorerUrl ? ` [Solana Explorer](${explorerUrl})` : '';
-      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
-        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
-        return [
-          ...prev,
-          {
-            id: createChatMsgId(),
-            createdAtMs: msgMs,
-            role: 'agent',
-            text: `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via Solana BN254 Groth16 proof (0 gas fee).${linkText}`,
-            receipts: [solanaReceipt],
-            timestamp: formatTurnClockTime(new Date(msgMs)),
-          },
-        ];
-      });
-    } catch (err) {
-      setSolanaZkIntentError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSolanaZkIntentBusy(false);
-    }
-  }, [pendingSolanaZkIntent, solanaVault]);
-
   const handleExecutePendingNearIntentsSwap = useCallback(
     async (opts?: { forcePasskey?: boolean }) => {
       if (!pendingNearIntentsSwap) return;
@@ -13444,12 +13056,10 @@ export default function TransactStudio({
       const preSuiSwap = swap.preBridgeSuiSwap || null;
       const postBridge = swap.postBridgeStellarSend || null;
       const postSui = swap.postBridgeSuiSend || null;
-      const postSolana = swap.postBridgeSolanaSend || null;
       const postStellarSdex = swap.postBridgeStellarSdexConvert || null;
       const isDirectRecipientSend = Boolean(
         !postBridge &&
           !postSui &&
-          !postSolana &&
           !postStellarSdex &&
           (swap.recipientHandle ||
             swap.isExternalRecipient ||
@@ -13462,8 +13072,6 @@ export default function TransactStudio({
         postBridge?.finalRecipientDisplay ||
         postSui?.finalRecipientHandle ||
         postSui?.finalRecipientDisplay ||
-        postSolana?.finalRecipientHandle ||
-        postSolana?.finalRecipientDisplay ||
         swap.recipientHandle ||
         swap.recipientDisplay;
       const completedSteps: string[] = [];
@@ -13482,11 +13090,9 @@ export default function TransactStudio({
           ? `Sending ${postBridge.transferAmountUi} ${postBridge.symbol} to ${targetLabel}…`
           : postSui && !postSui.skipFinalTransfer
             ? `Sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${targetLabel}…`
-            : postSolana
-              ? `Sending ${postSolana.transferAmountUi} ${postSolana.symbol} to ${targetLabel}…`
-              : isDirectRecipientSend
-                ? `Sending ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay}…`
-                : `Swapping ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.destinationSymbol}…`;
+            : isDirectRecipientSend
+              ? `Sending ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay}…`
+              : `Swapping ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.destinationSymbol}…`;
         const lines = [
           header,
           ...completedSteps.map((s) => `✓ ${s}`),
@@ -13650,7 +13256,7 @@ export default function TransactStudio({
 
         // Persist in-flight post-bridge delivery so page reload / tab switch never strands funds
         // on the intermediate landing account before Phase 2 delivers to the recipient!
-        if (!isResumedPostBridge && persistKey && res.originTxHash && (postBridge || postSui || postSolana)) {
+        if (!isResumedPostBridge && persistKey && res.originTxHash && (postBridge || postSui)) {
           savePersistedPostBridgeDelivery(persistKey, {
             swap,
             originTxHash: res.originTxHash,
@@ -13674,7 +13280,7 @@ export default function TransactStudio({
           swap.originChain.toLowerCase() === 'stellar' ||
           swap.destinationChain.toLowerCase() === 'stellar';
         const maxPollWaitMs =
-          postBridge || postSui || postSolana || isDirectRecipientSend || isStellarBridge
+          postBridge || postSui || isDirectRecipientSend || isStellarBridge
             ? 600_000
             : 300_000;
         let finalStatus: NearIntentsStatusClient | null = res.swapStatus || null;
@@ -13686,20 +13292,15 @@ export default function TransactStudio({
               (postSui &&
                 !postSui.needsSuiDexSwap &&
                 Number(swap.amountOutFormatted) > 0 &&
-                Number(swap.amountOutFormatted) + 1e-6 < postSui.transferAmountUi) ||
-              (postSolana &&
-                Number(swap.amountOutFormatted) > 0 &&
-                Number(swap.amountOutFormatted) + 1e-6 < postSolana.transferAmountUi)
+                Number(swap.amountOutFormatted) + 1e-6 < postSui.transferAmountUi)
           );
           const bridgeBaseLabel = postBridge
             ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Stellar via NEAR Intents`
             : postSui
               ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Sui via NEAR Intents`
-              : postSolana
-                ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Solana via NEAR Intents`
-                : isDirectRecipientSend
-                  ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
-                  : `NEAR Intents routing to ${swap.destinationChain.toUpperCase()}`;
+              : isDirectRecipientSend
+                ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
+                : `NEAR Intents routing to ${swap.destinationChain.toUpperCase()}`;
           const pollStartedAtMs = swap.resumedStartedAtMs || Date.now();
           const initialElapsedSec = Math.max(0, Math.floor((Date.now() - pollStartedAtMs) / 1000));
           const initialLine = buildNearIntentsBridgeProgressLine({
@@ -13861,36 +13462,10 @@ export default function TransactStudio({
           }
         }
 
-        // Phase 2D: Automatic Post-Bridge Solana ZK Vault Delivery (shortfall complement)
-        let solanaFollowup: {
-          transferSignature: string;
-          transferExplorerUrl: string;
-        } | null = null;
-        let solanaFollowupError: string | null = null;
-
-        if (settled && postSolana) {
-          try {
-            solanaFollowup = await executePostBridgeSolanaSend({
-              postBridge: postSolana,
-              onStage: (s) => {
-                setNearIntentsSwapStage(s);
-                publishProgress(s);
-              },
-              onStepDone: (doneLine) => {
-                completedSteps.push(doneLine);
-                publishProgress('');
-              },
-            });
-          } catch (solErr) {
-            solanaFollowupError = solErr instanceof Error ? solErr.message : String(solErr);
-          }
-        }
-
         const fullAutoDelivered = Boolean(
           (postBridge && stellarFollowup?.zkTransferTxHash) ||
             (postSui &&
-              (postSui.skipFinalTransfer ? suiFollowup?.swapTxDigest : suiFollowup?.transferTxDigest)) ||
-            (postSolana && solanaFollowup?.transferSignature)
+              (postSui.skipFinalTransfer ? suiFollowup?.swapTxDigest : suiFollowup?.transferTxDigest))
         );
         const summarySteps: string[] = [
           ...(preSuiSwap && preSuiSwapDigest
@@ -13944,19 +13519,6 @@ export default function TransactStudio({
           } else if (suiFollowupError) {
             summarySteps.push(`Sui delivery follow-up paused: ${suiFollowupError}`);
           }
-        } else if (postSolana) {
-          summarySteps.push(
-            settled
-              ? `Bridged ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to your Solana AI Vault via NEAR Intents`
-              : `Solver status: ${finalStatus?.status || 'PROCESSING'} (once settled, repeat your send to finish without re-bridging)`
-          );
-          if (solanaFollowup?.transferSignature) {
-            summarySteps.push(
-              `Sent ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientDisplay} via Solana BN254 Groth16 ZK proof (0 Gas)`
-            );
-          } else if (solanaFollowupError) {
-            summarySteps.push(`Solana vault follow-up paused: ${solanaFollowupError}`);
-          }
         } else {
           summarySteps.push(
             settled
@@ -13971,9 +13533,7 @@ export default function TransactStudio({
           title: fullAutoDelivered
             ? postBridge
               ? `Auto-Bridged & Sent ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay}`
-              : postSolana
-                ? `Auto-Bridged & Sent ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientDisplay}`
-                : `Auto-Bridged & Sent ${postSui!.transferAmountUi} ${postSui!.desiredSymbol} to ${postSui!.finalRecipientDisplay}`
+              : `Auto-Bridged & Sent ${postSui!.transferAmountUi} ${postSui!.desiredSymbol} to ${postSui!.finalRecipientDisplay}`
             : directRecipientDelivered
               ? `Sent ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay}`
               : settled
@@ -13985,11 +13545,9 @@ export default function TransactStudio({
             ? `NEAR Intents 1Click + Stellar BN254 Groth16 ZK Vault · 0 Gas`
             : postSui
               ? `NEAR Intents 1Click + Sui BN254 Groth16 ZK Vault · 0 Gas`
-              : postSolana
-                ? `NEAR Intents 1Click + Solana BN254 Groth16 ZK Vault · 0 Gas`
-                : isDirectRecipientSend
-                  ? `NEAR Intents 1Click Direct Delivery · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`
-                  : `NEAR Intents 1Click · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`,
+              : isDirectRecipientSend
+                ? `NEAR Intents 1Click Direct Delivery · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`
+                : `NEAR Intents 1Click · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`,
           status:
             finalStatus?.status === 'FAILED' || finalStatus?.status === 'REFUNDED'
               ? 'FAILED'
@@ -14142,15 +13700,6 @@ export default function TransactStudio({
                   },
                 ]
               : []),
-            ...(solanaFollowup?.transferSignature
-              ? [
-                  {
-                    label: 'Solana BN254 ZK Transfer Tx',
-                    digest: solanaFollowup.transferSignature,
-                    suiscanUrl: solanaFollowup.transferExplorerUrl || '',
-                  },
-                ]
-              : []),
           ],
           objects: [
             ...(swap.explorerIntentsUrl
@@ -14188,12 +13737,12 @@ export default function TransactStudio({
           res.originTxHash &&
           !settled &&
           !finalStatus?.isTerminal &&
-          (postBridge || postSui || postSolana)
+          (postBridge || postSui)
         ) {
           // Prevent immediate re-entry loop while keeping persisted state alive for the calm background watcher
           resumedPostBridgeKeyRef.current = `${persistKey}:${res.originTxHash}`;
           setWatchingPostBridgeOriginTx(res.originTxHash);
-        } else if (persistKey && res.originTxHash && (postBridge || postSui || postSolana)) {
+        } else if (persistKey && res.originTxHash && (postBridge || postSui)) {
           // Prevent tight retry loop if bridge settled but Phase 2 hit a follow-up error
           resumedPostBridgeKeyRef.current = `${persistKey}:${res.originTxHash}`;
         }
@@ -14201,7 +13750,6 @@ export default function TransactStudio({
         setNearIntentsSwapStage(null);
         void refreshProfileVaultData(chainNetworksRef.current.sui);
         void stellarVault.refreshStellarVault();
-        void solanaVault.refreshSolVault();
 
         const destExplorerLabel =
           swap.destinationChain.toLowerCase() === 'stellar'
@@ -14217,13 +13765,11 @@ export default function TransactStudio({
           ? ` [Stellar Expert](${stellarFollowup.zkTransferExplorerUrl})`
           : suiFollowup?.transferExplorerUrl
             ? ` [Suiscan](${suiFollowup.transferExplorerUrl})`
-            : solanaFollowup?.transferExplorerUrl
-              ? ` [Solscan](${solanaFollowup.transferExplorerUrl})`
-              : destTxUrl
-                ? ` [${destExplorerLabel}](${destTxUrl})`
-                : swap.explorerIntentsUrl
-                  ? ` [Track on NEAR Intents](${swap.explorerIntentsUrl})`
-                  : '';
+            : destTxUrl
+              ? ` [${destExplorerLabel}](${destTxUrl})`
+              : swap.explorerIntentsUrl
+                ? ` [Track on NEAR Intents](${swap.explorerIntentsUrl})`
+                : '';
         const intentsTrailLink =
           swap.explorerIntentsUrl && !primaryLink.includes(swap.explorerIntentsUrl)
             ? ` · [NEAR Intents](${swap.explorerIntentsUrl})`
@@ -14233,28 +13779,22 @@ export default function TransactStudio({
         const finalHeadline = fullAutoDelivered
           ? postBridge
             ? `Sent ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay} via your Stellar ZK Vault (bridged ${swap.amountInFormatted} ${swap.originSymbol} from Sui via NEAR Intents${stellarFollowup?.convertTxHash ? ' & converted on Stellar SDEX' : ''}, 0 gas).${allLookupLinks}`
-            : postSolana
-              ? `Sent ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientDisplay} via your Solana AI Vault (complemented by bridging ${swap.amountInFormatted} ${swap.originSymbol} from ${swap.originChain.toUpperCase()} via NEAR Intents, 0 gas).${allLookupLinks}`
-              : postSui?.skipFinalTransfer
-                ? `Swapped ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ~${swap.amountOutFormatted} ${postSui.desiredSymbol} (Sui) via NEAR Intents + Sui DEX (0 gas).${allLookupLinks}`
-                : `Sent ${postSui!.transferAmountUi} ${postSui!.desiredSymbol} to ${postSui!.finalRecipientDisplay} on Sui (bridged ${swap.amountInFormatted} ${swap.originSymbol} from Stellar via NEAR Intents${suiFollowup?.swapTxDigest ? ` & swapped on Sui DEX` : ''}, 0 gas).${allLookupLinks}`
+            : postSui?.skipFinalTransfer
+              ? `Swapped ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ~${swap.amountOutFormatted} ${postSui.desiredSymbol} (Sui) via NEAR Intents + Sui DEX (0 gas).${allLookupLinks}`
+              : `Sent ${postSui!.transferAmountUi} ${postSui!.desiredSymbol} to ${postSui!.finalRecipientDisplay} on Sui (bridged ${swap.amountInFormatted} ${swap.originSymbol} from Stellar via NEAR Intents${suiFollowup?.swapTxDigest ? ` & swapped on Sui DEX` : ''}, 0 gas).${allLookupLinks}`
           : directRecipientDelivered
             ? `Sent ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} (bridged ${swap.amountInFormatted} ${swap.originSymbol} from ${swap.originChain.toUpperCase()} via NEAR Intents, 0 gas).${allLookupLinks}`
             : postBridge && settled && stellarFollowupError
               ? `Your NEAR Intents bridge settled (${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} arrived on Stellar), but the final Stellar vault leg paused: ${stellarFollowupError} Say "send ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientAddress}" to finish automatically without bridging again.${allLookupLinks}`
               : postSui && settled && suiFollowupError
                 ? `Your NEAR Intents bridge settled (${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} arrived on Sui), but the final Sui delivery leg paused: ${suiFollowupError} Say "send ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientAddress}" to finish automatically without bridging again.${allLookupLinks}`
-                : postSolana && settled && solanaFollowupError
-                  ? `Your NEAR Intents bridge settled (${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} arrived in your Solana AI Vault), but the final Solana ZK send paused: ${solanaFollowupError} Say "send ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientHandle || postSolana.finalRecipientAddress}" to finish automatically without bridging again.${allLookupLinks}`
-                  : settled
-                    ? `Cross-chain swap settled via NEAR Intents: ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} (${swap.destinationChain.toUpperCase()}) delivered to ${swap.recipientDisplay}.${allLookupLinks}`
-                    : postBridge
-                      ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Stellar (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientDisplay} as soon as it lands — or say "send ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
-                      : postSui
-                        ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Sui (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientDisplay} as soon as it lands — or say "send ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
-                        : postSolana
-                          ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Solana (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientHandle || postSolana.finalRecipientDisplay} as soon as it lands — or say "send ${postSolana.transferAmountUi} ${postSolana.symbol} to ${postSolana.finalRecipientHandle || postSolana.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
-                          : isDirectRecipientSend
+                : settled
+                  ? `Cross-chain swap settled via NEAR Intents: ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} (${swap.destinationChain.toUpperCase()}) delivered to ${swap.recipientDisplay}.${allLookupLinks}`
+                  : postBridge
+                    ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Stellar (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientDisplay} as soon as it lands — or say "send ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientHandle || postBridge.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
+                    : postSui
+                      ? `Your ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} bridge is still relaying to Sui (${finalStatus?.phaseLabel || finalStatus?.status || 'PROCESSING'}). I'm watching automatically in the background and will finish sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientDisplay} as soon as it lands — or say "send ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientAddress}" anytime to finish without bridging again.${allLookupLinks}`
+                      : isDirectRecipientSend
                         ? `Direct cross-chain transfer broadcast via NEAR Intents (${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} to ${swap.recipientDisplay}). Status: ${finalStatus?.status || 'PROCESSING'}.${allLookupLinks}`
                         : `Cross-chain deposit broadcast via NEAR Intents (${swap.amountInFormatted} ${swap.originSymbol} → ~${swap.amountOutFormatted} ${swap.destinationSymbol}). Status: ${finalStatus?.status || 'PROCESSING'}.${allLookupLinks}`;
 
@@ -14301,7 +13841,6 @@ export default function TransactStudio({
       verifiedPasskeyOwner,
       workspaceUserKey,
       stellarVault,
-      solanaVault,
       refreshProfileVaultData,
       updateLiveAgentBubble,
     ]
@@ -14552,7 +14091,7 @@ export default function TransactStudio({
               borderRadius: pendingConfirmation.isExternal ? 14 : 0,
               background: pendingConfirmation.isExternal ? 'rgba(18, 22, 34, 0.86)' : 'transparent',
               border: pendingConfirmation.isExternal
-                ? '1px solid rgba(251, 52, 1, 0.42)'
+                ? '1px solid var(--hig-tint-border)'
                 : 'none',
             }}
           >
@@ -14577,7 +14116,7 @@ export default function TransactStudio({
                   title={pendingConfirmation.targetAddress || pendingConfirmation.domain}
                   style={{
                     fontSize: 11,
-                    color: '#fff1ec',
+                    color: 'var(--hig-label)',
                     background: 'rgba(0, 0, 0, 0.32)',
                     padding: '2px 8px',
                     borderRadius: 999,
@@ -14612,11 +14151,11 @@ export default function TransactStudio({
                   padding: '6px 14px',
                   borderRadius: 999,
                   background: pendingConfirmation.isExternal
-                    ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.24))'
+                    ? 'var(--hig-tint-soft)'
                     : 'rgba(34, 14, 8, 0.88)',
                   border: pendingConfirmation.isExternal
-                    ? '1px solid rgba(251, 52, 1, 0.56)'
-                    : '1px solid rgba(251, 52, 1, 0.32)',
+                    ? '1px solid var(--hig-tint-border)'
+                    : '1px solid var(--hig-tint-soft)',
                   color: pendingConfirmation.isExternal ? '#fff1ec' : '#ffddd1',
                   fontSize: 12,
                   fontWeight: 600,
@@ -14694,7 +14233,7 @@ export default function TransactStudio({
                   padding: '2px 8px',
                   borderRadius: 999,
                   background: pendingOwnerSend.isExternal
-                    ? 'rgba(251, 52, 1, 0.16)'
+                    ? 'var(--hig-tint-soft)'
                     : 'rgba(16, 185, 129, 0.16)',
                   color: pendingOwnerSend.isExternal ? '#ffb9a1' : '#a7f3d0',
                 }}
@@ -14774,9 +14313,8 @@ export default function TransactStudio({
                     gap: 7,
                     padding: '7px 15px',
                     borderRadius: 999,
-                    background: '#d42b00',
-                    border: '1px solid #d42b00',
-                    color: '#ffffff',
+                    background: 'var(--hig-tint)',
+                    color: 'var(--hig-tint-fg, #ffffff)',
                     fontSize: 12,
                     fontWeight: 600,
                     cursor: ownerSendBusy ? 'wait' : 'pointer',
@@ -14799,9 +14337,8 @@ export default function TransactStudio({
                     gap: 7,
                     padding: '7px 15px',
                     borderRadius: 999,
-                    background: '#d42b00',
-                    border: '1px solid #d42b00',
-                    color: '#ffffff',
+                    background: 'var(--hig-tint)',
+                    color: 'var(--hig-tint-fg, #ffffff)',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: ownerSendBusy ? 'wait' : 'pointer',
@@ -14965,116 +14502,6 @@ export default function TransactStudio({
           </div>
         )}
 
-        {/* Inline Passkey Approval Card for Solana PTB Policy / Spend Cap Adjustment */}
-        {pendingSolanaPtbPolicy && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              marginTop: 6,
-              padding: '11px 14px',
-              borderRadius: 15,
-              background: 'rgba(18, 12, 34, 0.92)',
-              border: '1px solid rgba(167, 139, 250, 0.45)',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-                fontSize: 12,
-                color: '#ddd6fe',
-              }}
-            >
-              <span style={{ fontWeight: 700 }}>
-                {pendingSolanaPtbPolicy.action === 'init'
-                  ? 'Initialize Solana PTB Policy & Spend Cap (Passkey Required)'
-                  : 'Update Solana PTB Policy & Spend Cap (Passkey Required)'}
-              </span>
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontFamily: 'monospace',
-                  padding: '2px 8px',
-                  borderRadius: 999,
-                  background: 'rgba(139, 92, 246, 0.22)',
-                  color: '#ede9fe',
-                }}
-              >
-                Cap:{' '}
-                {Number.isFinite(Number(pendingSolanaPtbPolicy.maxSpendCap))
-                  ? Number(pendingSolanaPtbPolicy.maxSpendCap).toLocaleString('en-US')
-                  : pendingSolanaPtbPolicy.maxSpendCap}{' '}
-                · {pendingSolanaPtbPolicy.whitelistedPrograms.length} whitelisted
-                {pendingSolanaPtbPolicy.paused ? ' · PAUSED' : ''}
-              </span>
-            </div>
-
-            <div style={{ fontSize: 11, color: 'rgba(237, 233, 254, 0.72)', fontFamily: 'monospace' }}>
-              PDA: {pendingSolanaPtbPolicy.policyPda.slice(0, 8)}…{pendingSolanaPtbPolicy.policyPda.slice(-6)} · {pendingSolanaPtbPolicy.cluster}
-              {pendingSolanaPtbPolicy.sponsored ? ' · 0 gas sponsored' : ''}
-            </div>
-
-            {solanaPtbPolicyError && (
-              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
-                {solanaPtbPolicyError}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <button
-                type="button"
-                disabled={solanaPtbPolicyBusy}
-                onClick={() => void handleAuthorizeSolanaPtbPolicy()}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 7,
-                  padding: '7px 15px',
-                  borderRadius: 999,
-                  background: '#7c3aed',
-                  border: '1px solid #8b5cf6',
-                  color: '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: solanaPtbPolicyBusy ? 'wait' : 'pointer',
-                }}
-              >
-                {solanaPtbPolicyBusy
-                  ? 'Verifying Passkey…'
-                  : '✓ Authorize with Passkey'}
-              </button>
-              <button
-                type="button"
-                disabled={solanaPtbPolicyBusy}
-                onClick={() => {
-                  setPendingSolanaPtbPolicy(null);
-                  setSolanaPtbPolicyError(null);
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 13px',
-                  borderRadius: 999,
-                  background: 'rgba(18, 12, 34, 0.78)',
-                  border: '1px solid rgba(255, 247, 237, 0.16)',
-                  color: 'rgba(255, 247, 237, 0.72)',
-                  fontSize: 12,
-                  fontWeight: 500,
-                  cursor: 'pointer',
-                }}
-              >
-                <span>✕ Cancel</span>
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Inline On-Device BN254 Groth16 Approval Card for External / Manual Stellar ZK Transfers */}
         {pendingStellarZkIntent && !pendingStellarZkIntent.autoExecute && (
           <div
@@ -15192,111 +14619,6 @@ export default function TransactStudio({
           </div>
         )}
 
-        {/* Inline On-Device BN254 Groth16 Approval Card for Solana ZK Transfers */}
-        {pendingSolanaZkIntent && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              marginTop: 6,
-              padding: '11px 14px',
-              borderRadius: 15,
-              background: 'rgba(18, 12, 34, 0.92)',
-              border: '1px solid rgba(168, 85, 247, 0.45)',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-                fontSize: 12,
-                color: '#f3e8ff',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                <SolanaLogo width={14} variant="gradient" />
-                <span>
-                  Send {pendingSolanaZkIntent.amountUi} {pendingSolanaZkIntent.symbol} on Solana (BN254 Groth16)
-                </span>
-              </span>
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontFamily: 'monospace',
-                  padding: '2px 8px',
-                  borderRadius: 999,
-                  background: 'rgba(168, 85, 247, 0.2)',
-                  color: '#e9d5ff',
-                }}
-              >
-                0 Gas · {pendingSolanaZkIntent.cluster}
-              </span>
-            </div>
-
-            <div style={{ fontSize: 11, color: 'rgba(243, 232, 255, 0.76)', fontFamily: 'monospace' }}>
-              To: {pendingSolanaZkIntent.shortRecipient} · Vault:{' '}
-              {pendingSolanaZkIntent.vaultPda.slice(0, 8)}…
-              {pendingSolanaZkIntent.vaultPda.slice(-6)}
-            </div>
-
-            {solanaZkIntentError && (
-              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
-                {solanaZkIntentError}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <button
-                type="button"
-                disabled={solanaZkIntentBusy}
-                onClick={() => void handleExecutePendingSolanaZkIntent()}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 7,
-                  padding: '7px 15px',
-                  borderRadius: 999,
-                  background: '#7c3aed',
-                  border: '1px solid #a855f7',
-                  color: '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: solanaZkIntentBusy ? 'wait' : 'pointer',
-                }}
-              >
-                {solanaZkIntentBusy ? 'Proving & Sending…' : '✓ Prove & Send (0 Gas)'}
-              </button>
-              <button
-                type="button"
-                disabled={solanaZkIntentBusy}
-                onClick={() => {
-                  setPendingSolanaZkIntent(null);
-                  setSolanaZkIntentError(null);
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 13px',
-                  borderRadius: 999,
-                  background: 'rgba(18, 12, 34, 0.78)',
-                  border: '1px solid rgba(255, 247, 237, 0.16)',
-                  color: 'rgba(255, 247, 237, 0.72)',
-                  fontSize: 12,
-                  fontWeight: 500,
-                  cursor: 'pointer',
-                }}
-              >
-                <span>✕ Cancel</span>
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Inline Passkey / External Deposit Card (ONLY shown for above-limit Passkey fallback or off-platform external sends) */}
         {pendingNearIntentsSwap &&
           (!pendingNearIntentsSwap.autoExecute || pendingNearIntentsSwap.requiresPasskeyApproval) && (
@@ -15336,12 +14658,6 @@ export default function TransactStudio({
                     ⇄ Auto-Bridge &amp; Send {pendingNearIntentsSwap.postBridgeSuiSend.transferAmountUi}{' '}
                     {pendingNearIntentsSwap.postBridgeSuiSend.desiredSymbol} →{' '}
                     {pendingNearIntentsSwap.postBridgeSuiSend.finalRecipientDisplay}
-                  </>
-                ) : pendingNearIntentsSwap.postBridgeSolanaSend ? (
-                  <>
-                    ⇄ Auto-Bridge &amp; Send {pendingNearIntentsSwap.postBridgeSolanaSend.transferAmountUi}{' '}
-                    {pendingNearIntentsSwap.postBridgeSolanaSend.symbol} →{' '}
-                    {pendingNearIntentsSwap.postBridgeSolanaSend.finalRecipientDisplay}
                   </>
                 ) : pendingNearIntentsSwap.recipientHandle ||
                   pendingNearIntentsSwap.isExternalRecipient ||
@@ -15429,27 +14745,6 @@ export default function TransactStudio({
                     {pendingNearIntentsSwap.postBridgeSuiSend.desiredSymbol}
                   </strong>{' '}
                   to <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.postBridgeSuiSend.finalRecipientDisplay}</strong>
-                </div>
-              </div>
-            ) : pendingNearIntentsSwap.postBridgeSolanaSend ? (
-              <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
-                <div>
-                  Route:{' '}
-                  <strong style={{ color: 'var(--hig-label)' }}>
-                    {pendingNearIntentsSwap.amountInFormatted} {pendingNearIntentsSwap.originSymbol} (
-                    {pendingNearIntentsSwap.originChain.toUpperCase()})
-                  </strong>{' '}
-                  →{' '}
-                  <strong style={{ color: 'var(--hig-label)' }}>
-                    {pendingNearIntentsSwap.amountOutFormatted}{' '}
-                    {pendingNearIntentsSwap.destinationSymbol}
-                  </strong>{' '}
-                  (Your Solana AI Vault) →{' '}
-                  <strong style={{ color: 'var(--hig-label)' }}>
-                    {pendingNearIntentsSwap.postBridgeSolanaSend.transferAmountUi}{' '}
-                    {pendingNearIntentsSwap.postBridgeSolanaSend.symbol}
-                  </strong>{' '}
-                  to <strong style={{ color: 'var(--hig-label)' }}>{pendingNearIntentsSwap.postBridgeSolanaSend.finalRecipientDisplay}</strong>
                 </div>
               </div>
             ) : (
@@ -15551,7 +14846,7 @@ export default function TransactStudio({
                             borderRadius: 999,
                             border: 'none',
                             background: 'var(--hig-tint)',
-                            color: '#ffffff',
+                            color: 'var(--hig-tint-fg, #ffffff)',
                             fontSize: 11.5,
                             fontWeight: 600,
                             cursor: 'pointer',
@@ -15635,7 +14930,6 @@ export default function TransactStudio({
                   {nearIntentsSwapBusy
                     ? pendingNearIntentsSwap.postBridgeStellarSend ||
                       pendingNearIntentsSwap.postBridgeSuiSend ||
-                      pendingNearIntentsSwap.postBridgeSolanaSend ||
                       pendingNearIntentsSwap.recipientHandle ||
                       pendingNearIntentsSwap.isExternalRecipient
                       ? 'Bridging & Sending…'
@@ -15644,13 +14938,11 @@ export default function TransactStudio({
                         pendingNearIntentsSwap.requiresPasskeyApproval
                       ? pendingNearIntentsSwap.postBridgeStellarSend ||
                         pendingNearIntentsSwap.postBridgeSuiSend ||
-                        pendingNearIntentsSwap.postBridgeSolanaSend ||
                         pendingNearIntentsSwap.recipientHandle ||
                         pendingNearIntentsSwap.isExternalRecipient
                         ? '✓ Authorize with Passkey & Bridge + Send (0 Gas)'
                         : '✓ Authorize with Passkey & Swap (0 Gas)'
                       : pendingNearIntentsSwap.postBridgeSuiSend ||
-                          pendingNearIntentsSwap.postBridgeSolanaSend ||
                           pendingNearIntentsSwap.recipientHandle ||
                           pendingNearIntentsSwap.isExternalRecipient
                         ? '✓ Sign & Bridge + Send via Stellar (0 Gas)'
@@ -15724,19 +15016,11 @@ export default function TransactStudio({
     trustedRecipientBusy,
     trustedRecipientError,
     handleAuthorizeChatTrustedRecipient,
-    pendingSolanaPtbPolicy,
-    solanaPtbPolicyBusy,
-    solanaPtbPolicyError,
-    handleAuthorizeSolanaPtbPolicy,
     pendingStellarZkIntent,
     stellarZkIntentBusy,
     stellarZkIntentStage,
     stellarZkIntentError,
     handleExecutePendingStellarZkIntent,
-    pendingSolanaZkIntent,
-    solanaZkIntentBusy,
-    solanaZkIntentError,
-    handleExecutePendingSolanaZkIntent,
     pendingNearIntentsSwap,
     nearIntentsSwapBusy,
     nearIntentsSwapStage,
@@ -15788,6 +15072,12 @@ export default function TransactStudio({
         setSidebarOpen(true);
         setSidebarPanelMode('chats');
         setChatSearchOpen(true);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault();
+        setSidebarOpen((prev) => !prev);
         return;
       }
 
@@ -15852,14 +15142,14 @@ export default function TransactStudio({
       <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', overflow: 'visible' }}>
         <defs>
           <linearGradient id="curveGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#fb3401" stopOpacity="0.38" />
-            <stop offset="60%" stopColor="#b32300" stopOpacity="0.14" />
+            <stop offset="0%" stopColor="var(--hig-tint)" stopOpacity="0.38" />
+            <stop offset="60%" stopColor="var(--hig-tint)" stopOpacity="0.14" />
             <stop offset="100%" stopColor="#05060a" stopOpacity="0.0" />
           </linearGradient>
           <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stopColor="#dc2c00" />
-            <stop offset="50%" stopColor="#fb3401" />
-            <stop offset="100%" stopColor="#ff8d69" />
+            <stop offset="50%" stopColor="var(--hig-tint)" />
+            <stop offset="100%" stopColor="var(--hig-tint)" />
           </linearGradient>
         </defs>
 
@@ -15972,14 +15262,14 @@ export default function TransactStudio({
             strokeDasharray="3 3"
           />
         ))}
-        <path d={lineD} fill="none" stroke="#fb3401" strokeWidth="2.2" strokeLinecap="round" />
+        <path d={lineD} fill="none" stroke="var(--hig-tint)" strokeWidth="2.2" strokeLinecap="round" />
         {pts.map((p, i) => (
           <g key={i}>
             <circle
               cx={p.x}
               cy={p.y}
               r="4"
-              fill={p.side === 'SELL' ? '#f43f5e' : p.side === 'BUY' ? '#34d399' : '#ff5c2b'}
+              fill={p.side === 'SELL' ? '#f43f5e' : p.side === 'BUY' ? '#34d399' : 'var(--hig-tint)'}
               stroke="#05060a"
               strokeWidth="1.5"
             />
@@ -15988,7 +15278,7 @@ export default function TransactStudio({
         <text x={padX} y={H - 4} fill="#64748b" fontSize="9">
           {history.length} tunnel state events
         </text>
-        <text x={W - padX} y={H - 4} fill="#ff8d69" fontSize="9" textAnchor="end">
+        <text x={W - padX} y={H - 4} fill="var(--hig-tint)" fontSize="9" textAnchor="end">
           Latest TVL: {tok.reserveSui.toFixed(3)} SUI
         </text>
       </svg>
@@ -16046,6 +15336,20 @@ export default function TransactStudio({
         formattedBalance: '0.00 USDC',
         bagKeyCount: 0,
       });
+      if (chainNetworks.sui === 'mainnet') {
+        byKey.set(normalizeCoinTypeKey(PROFILE_USDT_COIN_TYPE), {
+          symbol: 'USDT',
+          name: `Tether USD (${netLabel})`,
+          coinType: PROFILE_USDT_COIN_TYPE,
+          decimals: 6,
+          stagedRaw: '0',
+          receivingRaw: '0',
+          totalRaw: '0',
+          numericBalance: 0,
+          formattedBalance: '0.00 USDT',
+          bagKeyCount: 0,
+        });
+      }
       for (const h of sumVaultHoldingsByCoinType(profileHoldings)) {
         const k = normalizeCoinTypeKey(h.coinType);
         if (!k) continue;
@@ -16076,20 +15380,17 @@ export default function TransactStudio({
     const stellarNet = chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet';
     const stellarNetLabel = formatStellarNetworkLabel(stellarNet);
 
-    // Sui, Stellar, Solana ($0 Deploy), EVM ($0 Deploy), and Cardano ($0 Deploy) are all live on Mainnet.
+    // Sui, Stellar, EVM ($0 Deploy), and Cardano ($0 Deploy) are all live on Mainnet.
     const stellarMainnetLive = chainDeployments?.stellar
       ? Boolean(chainDeployments.stellar.mainnet?.configured)
       : stellarVault.programConfigured !== false;
     const stellarComingSoon = !stellarMainnetLive;
-    const solanaComingSoon = false;
 
     const assets: PortfolioAssetRowClient[] = [];
     const stellarTestingAssets: PortfolioAssetRowClient[] = [];
-    const solanaTestingAssets: PortfolioAssetRowClient[] = [];
     let suiTotalUsd = 0;
     let stellarTotalUsd = 0;
     let stellarTestingTotalUsd = 0;
-    let solanaTotalUsd = 0;
     let evmTotalUsd = 0;
     let cardanoTotalUsd = 0;
 
@@ -16145,28 +15446,6 @@ export default function TransactStudio({
       }
     }
 
-    // $0-Deploy Solana Mainnet balances (never mixed with legacy Devnet vault)
-    if (boundSolanaMainnetAddress) {
-      for (const tok of zeroDeploySolanaBalances) {
-        const sym = String(tok.symbol || '').toUpperCase();
-        const balNum = Number(tok.balance || 0);
-        const price = liveTokenUsdPrices[sym] ?? null;
-        const usdValue = price !== null ? Number((balNum * price).toFixed(2)) : null;
-        if (usdValue !== null && usdValue > 0) solanaTotalUsd += usdValue;
-        assets.push({
-          id: `solana:mainnet:${tok.mint || sym}`,
-          chain: 'solana',
-          networkLabel: 'Solana Mainnet',
-          symbol: sym || 'SOL',
-          name: tok.isNative ? 'Solana' : sym,
-          balanceNum: balNum,
-          formattedBalance: `${balNum.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`,
-          usdPrice: price,
-          usdValue,
-        });
-      }
-    }
-
     // $0-Deploy EVM Mainnet balances across BNB Chain, Base, Polygon & Arbitrum
     if (boundEvmAddress) {
       for (const ch of zeroDeployEvmChains) {
@@ -16215,23 +15494,19 @@ export default function TransactStudio({
     }
 
     const totalUsd = Number(
-      (suiTotalUsd + stellarTotalUsd + solanaTotalUsd + evmTotalUsd + cardanoTotalUsd).toFixed(2)
+      (suiTotalUsd + stellarTotalUsd + evmTotalUsd + cardanoTotalUsd).toFixed(2)
     );
     return {
       assets,
       stellarTestingAssets,
-      solanaTestingAssets,
       suiTotalUsd: Number(suiTotalUsd.toFixed(2)),
       stellarTotalUsd: Number(
         (!stellarComingSoon ? stellarTotalUsd : stellarTestingTotalUsd).toFixed(2)
       ),
       stellarTestingTotalUsd: Number(stellarTestingTotalUsd.toFixed(2)),
-      solanaTotalUsd: Number(solanaTotalUsd.toFixed(2)),
-      solanaTestingTotalUsd: 0,
       evmTotalUsd: Number(evmTotalUsd.toFixed(2)),
       cardanoTotalUsd: Number(cardanoTotalUsd.toFixed(2)),
       stellarComingSoon,
-      solanaComingSoon,
       totalUsd,
       totalBalanceLabel: formatUsdBalance(totalUsd),
     };
@@ -16239,7 +15514,6 @@ export default function TransactStudio({
     allProfileBalances,
     boundCardanoAddress,
     boundEvmAddress,
-    boundSolanaMainnetAddress,
     chainDeployments,
     chainNetworks.sui,
     chainNetworks.stellar,
@@ -16248,7 +15522,6 @@ export default function TransactStudio({
     stellarVault.tokens,
     zeroDeployCardanoBalances,
     zeroDeployEvmChains,
-    zeroDeploySolanaBalances,
   ]);
 
   const activeAgentSui =
@@ -16518,9 +15791,9 @@ export default function TransactStudio({
                     alignItems: 'center',
                     justifyContent: 'center',
                     minHeight: 34,
-                    background: 'rgba(251, 52, 1, 0.16)',
-                    border: '1px solid rgba(251, 52, 1, 0.44)',
-                    color: '#ff8d69',
+                    background: 'var(--hig-tint-soft)',
+                    border: '1px solid var(--hig-tint-border)',
+                    color: 'var(--hig-tint)',
                     borderRadius: 8,
                     padding: '5px 10px',
                     fontSize: 11,
@@ -16851,6 +16124,15 @@ export default function TransactStudio({
     );
   };
 
+  if (
+    signingOut ||
+    (typeof window !== 'undefined' &&
+      !authSession &&
+      window.sessionStorage.getItem('iwallet:signed_out') === '1')
+  ) {
+    return <ThemeBootScreen variant="signout" label="Signing out…" />;
+  }
+
   if (!authChecked || !authSession) {
     return <ThemeBootScreen variant={isSettingsView || isTransactionsView ? 'settings' : 'studio'} />;
   }
@@ -16882,9 +16164,7 @@ export default function TransactStudio({
       !pendingConfirmation &&
       !pendingOwnerSend &&
       !pendingTrustedRecipient &&
-      !pendingSolanaPtbPolicy &&
       !pendingStellarZkIntent &&
-      !pendingSolanaZkIntent &&
       !pendingNearIntentsSwap &&
       pendingZkIntents.length === 0
   );
@@ -17067,7 +16347,7 @@ export default function TransactStudio({
             setSidebarPanelMode('chats');
             navigateView('chat');
             void sendVoiceOrChatPrompt(
-              'Show live Sui and Solana perpetual markets, funding rates, and RiskGuard leverage tiers'
+              'Show live Sui and Stellar perpetual markets, funding rates, and RiskGuard leverage tiers'
             );
           }}
           onOpenSettings={(tab) => openSettings(tab || 'profile', true)}
@@ -17269,9 +16549,10 @@ export default function TransactStudio({
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: isSettingsView ? 10 : 10,
+            gap: isMobile ? 4 : 10,
             minWidth: 0,
-            flex: '1 1 auto',
+            flex: '1 1 0%',
+            overflow: 'hidden',
           }}
         >
           {authSession && !isDedicatedPage && (!sidebarOpen || isMobile) && (
@@ -17279,10 +16560,11 @@ export default function TransactStudio({
               <button
                 type="button"
                 onClick={() => setSidebarOpen(isMobile ? true : !sidebarOpen)}
-                aria-label={isMobile ? 'Back to chats' : sidebarOpen ? 'Hide chat list' : 'Show chat list'}
+                title={isMobile ? 'Back to chats' : sidebarOpen ? 'Collapse chat list (⌘\\)' : 'Show chat list (⌘\\)'}
+                aria-label={isMobile ? 'Back to chats' : sidebarOpen ? 'Collapse chat list' : 'Show chat list'}
                 style={{
-                  width: 38,
-                  height: 38,
+                  width: isMobile ? 32 : 36,
+                  height: isMobile ? 32 : 36,
                   borderRadius: '50%',
                   background: 'transparent',
                   border: 'none',
@@ -17300,10 +16582,10 @@ export default function TransactStudio({
                     <polyline points="12 19 5 12 12 5" />
                   </svg>
                 ) : (
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="4" y1="6.5" x2="20" y2="6.5" />
-                    <line x1="4" y1="12" x2="20" y2="12" />
-                    <line x1="4" y1="17.5" x2="20" y2="17.5" />
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                    <line x1="9" y1="4" x2="9" y2="20" />
+                    <polyline points="13 9.5 15.5 12 13 14.5" />
                   </svg>
                 )}
               </button>
@@ -17350,7 +16632,7 @@ export default function TransactStudio({
                       width: 34,
                       height: 34,
                       borderRadius: 10,
-                      background: studioTheme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(251, 52, 1, 0.08)',
+                      background: studioTheme.isDark ? 'rgba(255,255,255,0.08)' : 'var(--hig-tint-soft)',
                       border: `1px solid ${studioTheme.tgHeaderBorder}`,
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -17420,7 +16702,7 @@ export default function TransactStudio({
                         border: 'none',
                         background: 'transparent',
                         color: studioTheme.textPrimary,
-                        fontSize: 15,
+                        fontSize: isMobile ? 14 : 15,
                         fontWeight: 650,
                         letterSpacing: '-0.015em',
                         cursor: isFreshBlank ? 'default' : 'pointer',
@@ -17515,13 +16797,15 @@ export default function TransactStudio({
                   ? 'Voice & Style'
                   : settingsTab === 'vault'
                     ? 'Balances & Limits'
-                    : settingsTab === 'watchers'
-                      ? 'Always Watching'
-                      : settingsTab === 'treasury'
-                        ? 'Treasury & MultiSig'
-                        : settingsTab === 'memory'
-                          ? 'Memory & Backup'
-                          : 'Security';
+                    : settingsTab === 'kyc'
+                      ? 'Identity & KYC'
+                      : settingsTab === 'watchers'
+                        ? 'Always Watching'
+                        : settingsTab === 'treasury'
+                          ? 'Treasury & MultiSig'
+                          : settingsTab === 'memory'
+                            ? 'Memory & Backup'
+                            : 'Security';
             return (
               <>
                 <button
@@ -17655,11 +16939,50 @@ export default function TransactStudio({
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  background: '#fb3401',
+                  background: 'var(--hig-tint)',
                   flexShrink: 0,
                 }}
               />
               <span>Live Wire</span>
+            </button>
+          )}
+
+          {/* Always-visible Apple HIG Total Assets Worth in USDC Pill (tap to open Portfolio) */}
+          {authSession && !isSettingsView && !isTransactionsView && (
+            <button
+              type="button"
+              onClick={() => setPortfolioModalOpen(true)}
+              title="Total portfolio value in USDC across all vaults — tap for full breakdown"
+              aria-label={`Total balance ${portfolioSummary.totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`}
+              style={{
+                height: isMobile ? 30 : 34,
+                padding: isMobile ? '0 8px 0 5px' : '0 12px 0 8px',
+                borderRadius: 'var(--hig-radius-pill, 9999px)',
+                border: '1px solid var(--hig-separator)',
+                background: 'var(--hig-fill-tertiary)',
+                color: 'var(--hig-label)',
+                fontSize: isMobile ? 12 : 13,
+                fontWeight: 620,
+                letterSpacing: '-0.012em',
+                fontVariantNumeric: 'tabular-nums',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: isMobile ? 4 : 6,
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+                transition: 'background 0.15s ease, transform 0.12s ease',
+              }}
+            >
+              <CryptoAssetEmblem symbol="USDC" chain="sui" size={isMobile ? 16 : 18} showChainBadge={false} />
+              <span>
+                {profileHoldingsLoading && allProfileBalances.length === 0 && portfolioSummary.totalUsd === 0
+                  ? '…'
+                  : portfolioSummary.totalUsd.toLocaleString('en-US', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+              </span>
             </button>
           )}
 
@@ -17673,13 +16996,13 @@ export default function TransactStudio({
               }}
               aria-label="Receive funds or open payment link"
               style={{
-                height: 34,
-                padding: isMobile ? '0 13px' : '0 15px',
+                height: isMobile ? 30 : 34,
+                padding: isMobile ? '0 10px' : '0 15px',
                 borderRadius: 'var(--hig-radius-pill, 9999px)',
                 border: 'none',
                 background: 'var(--hig-tint)',
-                color: '#ffffff',
-                fontSize: 13,
+                color: 'var(--hig-tint-fg, #ffffff)',
+                fontSize: isMobile ? 12 : 13,
                 fontWeight: 600,
                 letterSpacing: '-0.012em',
                 cursor: 'pointer',
@@ -17711,8 +17034,8 @@ export default function TransactStudio({
               }
               style={{
                 position: 'relative',
-                width: 38,
-                height: 38,
+                width: isMobile ? 30 : 38,
+                height: isMobile ? 30 : 38,
                 borderRadius: '50%',
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -17748,8 +17071,8 @@ export default function TransactStudio({
                     height: 16,
                     padding: '0 4px',
                     borderRadius: 999,
-                    background: '#d42b00',
-                    color: '#ffffff',
+                    background: 'var(--hig-tint)',
+                    color: 'var(--hig-tint-fg, #ffffff)',
                     fontSize: 9.5,
                     fontWeight: 750,
                     display: 'inline-flex',
@@ -17774,8 +17097,8 @@ export default function TransactStudio({
                 aria-expanded={chatHeaderMenuOpen}
                 aria-label="Chat options"
                 style={{
-                  width: 38,
-                  height: 38,
+                  width: isMobile ? 30 : 38,
+                  height: isMobile ? 30 : 38,
                   borderRadius: '50%',
                   border: 'none',
                   outline: 'none',
@@ -17915,12 +17238,23 @@ export default function TransactStudio({
         </div>
       </header>
 
-      {/* Mobile Compact TV-News Top Marquee (offset cleanly below floating glass pill header) */}
+      {/* Mobile Top Safe-Zone Spacer so chat content & marquee always clear the floating pill header */}
+      {isMobile && !isDedicatedPage && (
+        <div
+          aria-hidden="true"
+          style={{
+            height: 'calc(66px + env(safe-area-inset-top, 0px))',
+            flexShrink: 0,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
+      {/* Mobile Compact TV-News Top Marquee (sits cleanly below floating glass pill header) */}
       {isMobile && !isDedicatedPage && (marketTickerEnabled || liveWireWatcherFocus) && (
         <div
           style={{
-            marginTop: 'calc(68px + env(safe-area-inset-top, 0px))',
-            padding: '0 10px',
+            padding: '0 10px 4px',
             zIndex: 25,
             flexShrink: 0,
           }}
@@ -17940,7 +17274,6 @@ export default function TransactStudio({
                 openSettings('vault', true);
                 return;
               }
-              if (chain) setTreasuryRail(chain);
               openSettings('treasury', true);
             }}
             onOpenFullWatchersSettings={() => openSettings('watchers', true)}
@@ -18117,8 +17450,7 @@ export default function TransactStudio({
                 }}
                 style={{
                   background: 'var(--hig-tint)',
-                  border: 'none',
-                  color: '#ffffff',
+                  color: 'var(--hig-tint-fg, #ffffff)',
                   borderRadius: 999,
                   padding: '8px 14px',
                   fontSize: 12,
@@ -18225,6 +17557,11 @@ export default function TransactStudio({
                   subtitle: 'Spending caps & trusted allowlist',
                 },
                 {
+                  id: 'kyc' as const,
+                  title: 'Identity & KYC',
+                  subtitle: 'Verification for ₦ onramp & offramp',
+                },
+                {
                   id: 'watchers' as const,
                   title: 'Always Watching',
                   subtitle: 'Background monitors, watchlist & alerts',
@@ -18232,7 +17569,7 @@ export default function TransactStudio({
                 {
                   id: 'treasury' as const,
                   title: 'Treasury & MultiSig',
-                  subtitle: 'Sui MultiSig & Solana Squads V4 policies',
+                  subtitle: 'Sui MultiSig Treasury policies',
                 },
                 {
                   id: 'memory' as const,
@@ -18274,6 +17611,17 @@ export default function TransactStudio({
                     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
                       <rect x="2" y="5" width="20" height="14" rx="2" />
                       <line x1="2" y1="10" x2="22" y2="10" />
+                    </svg>
+                  );
+                }
+                if (id === 'kyc') {
+                  return (
+                    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
+                      <rect x="2" y="5" width="20" height="14" rx="2" />
+                      <circle cx="8.5" cy="11.5" r="2" />
+                      <path d="M5.5 16c.8-1.3 1.9-1.8 3-1.8s2.2.5 3 1.8" />
+                      <line x1="14.5" y1="10" x2="19" y2="10" />
+                      <line x1="14.5" y1="14" x2="18" y2="14" />
                     </svg>
                   );
                 }
@@ -19312,457 +18660,38 @@ export default function TransactStudio({
                 )}
 
                 {settingsTab === 'voice' && (
-                  <section
-                    aria-label="Assistant voice and speaking style"
-                    style={{
-                      background: studioTheme.isDark ? '#111114' : '#ffffff',
-                      border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
-                      borderRadius: 16,
-                      padding: isMobile ? 18 : 24,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 16,
+                  <VoiceStyleSettingsPanel
+                    voicePersona={voicePersona}
+                    voiceOptions={VOICE_OPTIONS_CATALOG}
+                    dictionOptions={DICTION_OPTIONS_CATALOG}
+                    accentOptions={ACCENT_OPTIONS_CATALOG}
+                    echoProtectionEnabled={echoProtectionEnabled}
+                    bargeInEnabled={bargeInEnabled}
+                    keepScreenAwake={keepScreenAwake}
+                    savingVoicePersona={savingVoicePersona}
+                    voicePersonaStatus={voicePersonaStatus}
+                    isDark={studioTheme.isDark}
+                    isMobile={isMobile}
+                    onChangeVoicePersona={(next, saveImmediately) => {
+                      setVoicePersona(next);
+                      if (saveImmediately) {
+                        void handleSaveVoicePersona(false, next);
+                      }
                     }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 10,
-                        flexWrap: 'wrap',
-                        paddingBottom: 14,
-                        borderBottom: `1px solid ${studioTheme.isDark ? '#222229' : '#eceef2'}`,
-                      }}
-                    >
-                      <div>
-                        <div
-                          style={{
-                            fontSize: 15.5,
-                            fontWeight: 650,
-                            letterSpacing: '-0.01em',
-                            color: studioTheme.textPrimary,
-                          }}
-                        >
-                          Assistant Voice &amp; Speaking Style
-                        </div>
-                        <div style={{ fontSize: 12.5, color: studioTheme.textMuted, marginTop: 2 }}>
-                          Pick how your assistant sounds and speaks with you.
-                        </div>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: 11.5,
-                          fontWeight: 550,
-                          padding: '4px 10px',
-                          borderRadius: 999,
-                          background: studioTheme.isDark ? '#18181f' : '#f3f4f6',
-                          border: `1px solid ${studioTheme.isDark ? '#2a2a33' : '#e5e7eb'}`,
-                          color: studioTheme.textPrimary,
-                          textTransform: 'capitalize',
-                        }}
-                      >
-                        {voicePersona.voiceName} · {voicePersona.gender}
-                      </span>
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '1fr 1fr',
-                        gap: 6,
-                        background: studioTheme.isDark ? '#0c0c0f' : '#f3f4f6',
-                        padding: 4,
-                        borderRadius: 11,
-                        border: `1px solid ${studioTheme.isDark ? '#23232b' : '#e5e7eb'}`,
-                      }}
-                    >
-                      {(['feminine', 'masculine'] as const).map((g) => {
-                        const selected = voicePersona.gender === g;
-                        return (
-                          <button
-                            key={g}
-                            type="button"
-                            onClick={() => {
-                              const currentEntry = VOICE_OPTIONS_CATALOG.find(
-                                (v) => v.voiceName === voicePersona.voiceName
-                              );
-                              const nextVoice: UserVoicePersonaClient['voiceName'] =
-                                currentEntry && currentEntry.gender === g
-                                  ? voicePersona.voiceName
-                                  : g === 'masculine'
-                                    ? 'Charon'
-                                    : 'Aoede';
-                              const nextPersona: UserVoicePersonaClient = {
-                                ...voicePersona,
-                                gender: g,
-                                voiceName: nextVoice,
-                              };
-                              setVoicePersona(nextPersona);
-                              void handleSaveVoicePersona(false, nextPersona);
-                            }}
-                            style={{
-                              padding: '9px 12px',
-                              borderRadius: 8,
-                              border: selected
-                                ? `1px solid ${studioTheme.isDark ? '#32323c' : '#d1d5db'}`
-                                : '1px solid transparent',
-                              background: selected
-                                ? studioTheme.isDark
-                                  ? '#1c1c23'
-                                  : '#ffffff'
-                                : 'transparent',
-                              color: selected ? studioTheme.textPrimary : studioTheme.textSecondary,
-                              boxShadow:
-                                selected && !studioTheme.isDark
-                                  ? '0 1px 2px rgba(15, 23, 42, 0.06)'
-                                  : 'none',
-                              fontSize: 12.5,
-                              fontWeight: selected ? 600 : 500,
-                              cursor: 'pointer',
-                              textTransform: 'capitalize',
-                              transition: 'background-color 0.14s ease, color 0.14s ease',
-                            }}
-                          >
-                            {g === 'masculine' ? 'Masculine Voices' : 'Feminine Voices'}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 10 }}>
-                      {VOICE_OPTIONS_CATALOG.filter((v) => v.gender === voicePersona.gender).map((opt) => {
-                        const active = voicePersona.voiceName === opt.voiceName;
-                        return (
-                          <button
-                            key={opt.voiceName}
-                            type="button"
-                            onClick={() => {
-                              const nextPersona: UserVoicePersonaClient = {
-                                ...voicePersona,
-                                gender: opt.gender,
-                                voiceName: opt.voiceName,
-                              };
-                              setVoicePersona(nextPersona);
-                              void handleSaveVoicePersona(false, nextPersona);
-                            }}
-                            style={{
-                              textAlign: 'left',
-                              padding: '12px 14px',
-                              borderRadius: 12,
-                              background: active
-                                ? studioTheme.isDark
-                                  ? '#18181f'
-                                  : '#f8f9fb'
-                                : studioTheme.isDark
-                                  ? '#0e0e11'
-                                  : '#ffffff',
-                              border: active
-                                ? `1.5px solid ${studioTheme.isDark ? '#e4e4e7' : '#111827'}`
-                                : `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
-                              cursor: 'pointer',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 4,
-                              transition: 'border-color 0.14s ease, background-color 0.14s ease',
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                fontSize: 13.5,
-                                fontWeight: 600,
-                                color: studioTheme.textPrimary,
-                              }}
-                            >
-                              <span>{opt.label}</span>
-                              {active && (
-                                <span
-                                  style={{
-                                    width: 18,
-                                    height: 18,
-                                    borderRadius: '50%',
-                                    background: studioTheme.isDark ? '#f4f4f5' : '#111827',
-                                    color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
-                                    fontSize: 10.5,
-                                    fontWeight: 700,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                  }}
-                                >
-                                  ✓
-                                </span>
-                              )}
-                            </div>
-                            <span style={{ fontSize: 12, color: studioTheme.textSecondary, lineHeight: 1.4 }}>
-                              {opt.tagline}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.35fr 1fr', gap: 12 }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-                        <label style={{ fontSize: 12, fontWeight: 600, color: studioTheme.textSecondary }}>
-                          Diction &amp; Delivery
-                        </label>
-                        <select
-                          value={voicePersona.diction}
-                          onChange={(e) => {
-                            const nextPersona: UserVoicePersonaClient = {
-                              ...voicePersona,
-                              diction: e.target.value as DictionStyleChoice,
-                            };
-                            setVoicePersona(nextPersona);
-                            void handleSaveVoicePersona(false, nextPersona);
-                          }}
-                          style={{
-                            width: '100%',
-                            background: studioTheme.isDark ? '#0e0e11' : '#ffffff',
-                            border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#d1d5db'}`,
-                            borderRadius: 10,
-                            padding: '9px 11px',
-                            color: studioTheme.textPrimary,
-                            fontSize: 13,
-                            outline: 'none',
-                          }}
-                        >
-                          {DICTION_OPTIONS_CATALOG.map((d) => (
-                            <option
-                              key={d.id}
-                              value={d.id}
-                              style={{
-                                background: studioTheme.isDark ? '#141418' : '#ffffff',
-                                color: studioTheme.isDark ? '#f4f4f5' : '#111827',
-                              }}
-                            >
-                              {d.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-                        <label style={{ fontSize: 12, fontWeight: 600, color: studioTheme.textSecondary }}>
-                          English Accent
-                        </label>
-                        <select
-                          value={voicePersona.accentLocale}
-                          onChange={(e) => {
-                            const nextPersona: UserVoicePersonaClient = {
-                              ...voicePersona,
-                              accentLocale: e.target.value as AccentLocaleChoice,
-                            };
-                            setVoicePersona(nextPersona);
-                            void handleSaveVoicePersona(false, nextPersona);
-                          }}
-                          style={{
-                            width: '100%',
-                            background: studioTheme.isDark ? '#0e0e11' : '#ffffff',
-                            border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#d1d5db'}`,
-                            borderRadius: 10,
-                            padding: '9px 11px',
-                            color: studioTheme.textPrimary,
-                            fontSize: 13,
-                            outline: 'none',
-                          }}
-                        >
-                          {ACCENT_OPTIONS_CATALOG.map((a) => (
-                            <option
-                              key={a.id}
-                              value={a.id}
-                              style={{
-                                background: studioTheme.isDark ? '#141418' : '#ffffff',
-                                color: studioTheme.isDark ? '#f4f4f5' : '#111827',
-                              }}
-                            >
-                              {a.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-                      <label style={{ fontSize: 12, fontWeight: 600, color: studioTheme.textSecondary }}>
-                        Custom Persona &amp; Tone (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={320}
-                        value={voicePersona.customPersona}
-                        onChange={(e) => {
-                          setVoicePersona((prev) => ({ ...prev, customPersona: e.target.value }));
-                          setVoicePersonaStatus(null);
-                        }}
-                        onBlur={() => {
-                          void handleSaveVoicePersona(false);
-                        }}
-                        placeholder="e.g. Address me as Chief, speak with crisp private-banker diction"
-                        style={{
-                          width: '100%',
-                          background: studioTheme.isDark ? '#0e0e11' : '#ffffff',
-                          border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#d1d5db'}`,
-                          borderRadius: 10,
-                          padding: '9px 12px',
-                          color: studioTheme.textPrimary,
-                          fontSize: 13,
-                          outline: 'none',
-                        }}
-                      />
-                    </div>
-
-                    {(
-                      [
-                        {
-                          label: 'Speaker Echo Shield',
-                          desc: 'Pauses microphone upload while the AI speaks so speaker audio never echoes back into the voice field. Turn off only if wearing headphones for voice barge-in.',
-                          checked: echoProtectionEnabled,
-                          onToggle: () => void handleToggleVoiceSetting('echoProtectionEnabled'),
-                          title: echoProtectionEnabled
-                            ? 'Speaker Echo Shield is ON (recommended for speakers)'
-                            : 'Speaker Echo Shield is OFF (full-duplex headphones mode)',
-                        },
-                        {
-                          label: 'Voice Interruption (Barge-In)',
-                          desc: 'Speak over the AI at any time to stop playback, cancel an action, or change your mind—even while Speaker Echo Shield is on.',
-                          checked: bargeInEnabled,
-                          onToggle: () => void handleToggleVoiceSetting('bargeInEnabled'),
-                          title: bargeInEnabled
-                            ? 'Voice interruption is ON — speak anytime to interrupt or cancel'
-                            : 'Voice interruption is OFF — wait for AI speech to finish before speaking',
-                        },
-                        {
-                          label: 'Keep Screen Awake During Voice & Agent Tasks',
-                          desc: 'Uses Screen Wake Lock to prevent mobile OS sleep from killing active two-way voice sessions or ongoing tasks. Auto-releases when idle.',
-                          checked: keepScreenAwake,
-                          onToggle: () => void handleToggleVoiceSetting('keepScreenAwake'),
-                          title: keepScreenAwake
-                            ? 'Screen Wake Lock enabled during active voice and agent tasks'
-                            : 'Screen Wake Lock disabled',
-                        },
-                      ] as const
-                    ).map((toggleRow) => (
-                      <div
-                        key={toggleRow.label}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 14,
-                          padding: '12px 14px',
-                          borderRadius: 12,
-                          background: studioTheme.isDark ? '#0e0e11' : '#f9fafb',
-                          border: `1px solid ${studioTheme.isDark ? '#23232b' : '#e5e7eb'}`,
-                        }}
-                      >
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1, minWidth: 0 }}>
-                          <span style={{ fontSize: 13, fontWeight: 600, color: studioTheme.textPrimary }}>
-                            {toggleRow.label}
-                          </span>
-                          <span style={{ fontSize: 12, color: studioTheme.textSecondary, lineHeight: 1.45 }}>
-                            {toggleRow.desc}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={toggleRow.checked}
-                          onClick={toggleRow.onToggle}
-                          title={toggleRow.title}
-                          style={{
-                            width: 44,
-                            height: 24,
-                            borderRadius: 999,
-                            padding: 2,
-                            border: 'none',
-                            background: toggleRow.checked
-                              ? '#fb3401'
-                              : studioTheme.isDark
-                                ? '#32323c'
-                                : '#d1d5db',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: toggleRow.checked ? 'flex-end' : 'flex-start',
-                            cursor: 'pointer',
-                            flexShrink: 0,
-                            transition: 'background-color 0.16s ease',
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: 20,
-                              height: 20,
-                              borderRadius: '50%',
-                              background: '#ffffff',
-                              boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)',
-                            }}
-                          />
-                        </button>
-                      </div>
-                    ))}
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 12,
-                        flexWrap: 'wrap',
-                        paddingTop: 6,
-                      }}
-                    >
-                      <span style={{ fontSize: 12, color: studioTheme.textMuted, flex: 1, minWidth: 180, lineHeight: 1.45 }}>
-                        {voicePersonaStatus ||
-                          'Or say hands-free in Studio: "Switch to a masculine executive voice"'}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          disabled={savingVoicePersona}
-                          onClick={() => void handleSaveVoicePersona(false)}
-                          style={{
-                            borderRadius: 10,
-                            padding: '8px 16px',
-                            minHeight: 36,
-                            fontSize: 12.5,
-                            fontWeight: 550,
-                            background: studioTheme.isDark ? '#18181f' : '#ffffff',
-                            border: `1px solid ${studioTheme.isDark ? '#2d2d37' : '#d1d5db'}`,
-                            color: studioTheme.textPrimary,
-                            cursor: savingVoicePersona ? 'wait' : 'pointer',
-                          }}
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingVoicePersona}
-                          onClick={() => void handleSaveVoicePersona(true)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 7,
-                            borderRadius: 10,
-                            padding: '8px 16px',
-                            minHeight: 36,
-                            fontSize: 12.5,
-                            fontWeight: 600,
-                            background: studioTheme.isDark ? '#f4f4f5' : '#111827',
-                            border: 'none',
-                            color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
-                            cursor: savingVoicePersona ? 'wait' : 'pointer',
-                          }}
-                        >
-                          <span>{savingVoicePersona ? 'Saving…' : 'Save & Hear Live'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </section>
+                    onChangeCustomPersona={(val) => {
+                      setVoicePersona((prev) => ({ ...prev, customPersona: val }));
+                      setVoicePersonaStatus(null);
+                    }}
+                    onBlurCustomPersona={() => {
+                      void handleSaveVoicePersona(false);
+                    }}
+                    onToggleSetting={(key) => {
+                      void handleToggleVoiceSetting(key);
+                    }}
+                    onSave={(hearLive) => {
+                      void handleSaveVoicePersona(hearLive);
+                    }}
+                  />
                 )}
 
                 {settingsTab === 'vault' && (
@@ -19780,15 +18709,7 @@ export default function TransactStudio({
                       <div
                         role="tablist"
                         aria-label="Vault chains"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 3,
-                          flexWrap: 'wrap',
-                          padding: 3,
-                          borderRadius: 12,
-                          background: 'var(--hig-fill-secondary)',
-                        }}
+                        className="iw-hig-segmented"
                       >
                         {(
                           [
@@ -19803,26 +18724,11 @@ export default function TransactStudio({
                               type="button"
                               role="tab"
                               aria-selected={active}
+                              className="iw-hig-segmented-item"
+                              data-active={active ? 'true' : 'false'}
                               onClick={() => {
                                 setVaultChainTab(chain.id);
                                 stellarVault.clearMessages();
-                              }}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                minHeight: 34,
-                                padding: '0 13px',
-                                borderRadius: 9,
-                                border: 'none',
-                                background: active ? 'var(--hig-surface)' : 'transparent',
-                                color: active ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
-                                fontSize: 13,
-                                fontWeight: active ? 620 : 520,
-                                letterSpacing: '-0.01em',
-                                boxShadow: active ? 'var(--hig-shadow-sm)' : 'none',
-                                cursor: 'pointer',
-                                transition: 'background 150ms var(--hig-ease), color 150ms ease, box-shadow 150ms ease',
                               }}
                             >
                               {chain.id === 'sui' ? (
@@ -19888,621 +18794,6 @@ export default function TransactStudio({
                           refreshZeroDeployPortfolios();
                         }}
                       />
-                    ) : vaultChainTab === 'solana' ? (
-                      <>
-                        {/* $0-Deploy Solana Mainnet Bind & Live Balances */}
-                        <ZeroDeployMultiChainCard
-                          mode="solana_mainnet"
-                          payHandle={authSession?.iwalletSuinsName || null}
-                          existingSolanaAddress={
-                            boundSolanaMainnetAddress || solanaVault.ownerAddress || null
-                          }
-                          isMobile={isMobile}
-                          onSolanaBoundChange={(addr) => {
-                            setBoundSolanaMainnetAddress(addr);
-                            refreshZeroDeployPortfolios();
-                          }}
-                        />
-
-                        {/* Legacy Anchor ZK Solana Vault (shown only when Anchor Vault is live on Mainnet) */}
-                        {Boolean(chainDeployments?.solana?.['mainnet-beta']?.configured) && (
-                          <>
-                        {/* Solana Vault Balances (SOL + Solana USDC + SPL Tokens) */}
-                        <div
-                          style={{
-                            background: 'var(--hig-surface)',
-                            border: '1px solid var(--hig-separator)',
-                            borderRadius: 20,
-                            padding: isMobile ? 18 : 22,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                            <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
-                              Your Balances ({solanaVault.tokens.length})
-                            </span>
-                            <button
-                              type="button"
-                              disabled={solanaVault.loading}
-                              onClick={() => void solanaVault.refreshSolVault()}
-                              style={{
-                                background: 'var(--hig-tint-soft)',
-                                border: '1px solid var(--hig-tint-border)',
-                                color: 'var(--hig-tint)',
-                                borderRadius: 8,
-                                padding: '5px 11px',
-                                fontSize: 11.5,
-                                fontWeight: 600,
-                                cursor: solanaVault.loading ? 'wait' : 'pointer',
-                              }}
-                            >
-                              {solanaVault.loading ? 'Refreshing...' : '↻ Refresh'}
-                            </button>
-                          </div>
-
-                          {!solanaVault.programConfigured && (
-                            <div
-                              role="status"
-                              style={{
-                                fontSize: 12,
-                                lineHeight: 1.45,
-                                color: 'var(--hig-label-tertiary)',
-                                background: 'var(--hig-surface-secondary)',
-                                border: '1px solid var(--hig-separator)',
-                                borderRadius: 10,
-                                padding: '9px 12px',
-                              }}
-                            >
-                              Solana {formatSolanaClusterLabel(chainNetworks.solana)} is not available yet.
-                              Switch back to an active network to manage your Solana vault.
-                            </div>
-                          )}
-
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {solanaVault.tokens.map((tok) => {
-                              const isNative = Boolean(tok.isNative);
-                              const isSelected = selectedSolTokenMint === tok.mint;
-                              const splPol = tok.splPolicy;
-                              const rowCapText = isNative
-                                ? solanaVault.provisioning
-                                  ? 'Activating vault…'
-                                  : solanaVault.paused
-                                    ? 'Paused'
-                                    : `Limit: ${solanaVault.dailyCapSol.toFixed(2)} SOL`
-                                : splPol?.exists
-                                  ? splPol.paused
-                                    ? 'Paused'
-                                    : `Limit: ${splPol.dailyCap.toFixed(2)} ${tok.symbol}`
-                                  : 'Tap to set SPL limit';
-                              return (
-                                <button
-                                  key={tok.mint}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedSolTokenMint(tok.mint);
-                                    setSolCapMode('daily');
-                                    solanaVault.clearMessages();
-                                    if (isNative) {
-                                      setSolBudgetDraft(solanaVault.dailyCapSol);
-                                      setSolPerTxDraft(solanaVault.maxTxSol);
-                                      setSolZkAmount('0.005');
-                                    } else if (splPol?.exists) {
-                                      setSolBudgetDraft(Math.max(0.01, splPol.dailyCap));
-                                      setSolPerTxDraft(Math.max(0.01, splPol.maxTx));
-                                      setSolZkAmount(tok.symbol === 'USDC' ? '1' : '0.1');
-                                    } else {
-                                      setSolBudgetDraft(tok.symbol === 'USDC' ? 25 : 10);
-                                      setSolPerTxDraft(tok.symbol === 'USDC' ? 5 : 2);
-                                      setSolZkAmount(tok.symbol === 'USDC' ? '1' : '0.1');
-                                    }
-                                  }}
-                                  style={{
-                                    width: '100%',
-                                    textAlign: 'left',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    gap: 10,
-                                    background: isSelected
-                                      ? 'var(--hig-tint-soft)'
-                                      : 'var(--hig-surface-secondary)',
-                                    border: isSelected
-                                      ? '1px solid var(--hig-tint-border)'
-                                      : '1px solid var(--hig-separator)',
-                                    borderRadius: 12,
-                                    padding: '10px 14px',
-                                    fontSize: 13,
-                                    cursor: 'pointer',
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                                    <span style={{ fontWeight: 700, color: 'var(--hig-label)' }}>{tok.symbol}</span>
-                                    <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>{tok.name}</span>
-                                    <span
-                                      style={{
-                                        fontSize: 10,
-                                        fontFamily: 'monospace',
-                                        fontWeight: 700,
-                                        padding: '2px 7px',
-                                        borderRadius: 999,
-                                        background:
-                                          isNative || splPol?.exists
-                                            ? 'var(--hig-green-soft)'
-                                            : 'rgba(148, 163, 184, 0.12)',
-                                        border:
-                                          isNative || splPol?.exists
-                                            ? '1px solid var(--hig-green-border)'
-                                            : '1px solid rgba(148, 163, 184, 0.24)',
-                                        color: isNative || splPol?.exists ? '#6ee7b7' : '#94a3b8',
-                                      }}
-                                    >
-                                      {rowCapText}
-                                    </span>
-                                  </div>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                    <div style={{ textAlign: 'right' }}>
-                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--hig-green)', fontSize: 13.5 }}>
-                                        {isNative && solanaVault.provisioning ? '…' : tok.formattedBalance}
-                                      </div>
-                                      {tok.valueUsd !== null && (
-                                        <div style={{ fontSize: 10, color: 'var(--hig-label-tertiary)' }}>
-                                          ~${tok.valueUsd.toFixed(2)} USD{isNative ? ' (CoinGecko)' : ''}
-                                        </div>
-                                      )}
-                                    </div>
-                                    <span
-                                      style={{
-                                        fontSize: 11,
-                                        color: isSelected ? '#ff5c2b' : '#64748b',
-                                        fontWeight: 700,
-                                      }}
-                                    >
-                                      {isSelected ? '●' : '›'}
-                                    </span>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {(() => {
-                          const activeSolToken =
-                            solanaVault.tokens.find((t) => t.mint === selectedSolTokenMint) ||
-                            solanaVault.tokens[0]!;
-                          const isNativeSol = Boolean(activeSolToken?.isNative);
-                          const activeSym = activeSolToken?.symbol || 'SOL';
-                          const activeSplPol = activeSolToken?.splPolicy;
-                          const activeDailyCap = isNativeSol
-                            ? solanaVault.dailyCapSol
-                            : Number(activeSplPol?.dailyCap ?? 0);
-                          const activeMaxTx = isNativeSol
-                            ? solanaVault.maxTxSol
-                            : Number(activeSplPol?.maxTx ?? 0);
-                          const activeSpentToday = isNativeSol
-                            ? solanaVault.spentTodaySol
-                            : Number(activeSplPol?.spentToday ?? 0);
-                          const activeRemaining = isNativeSol
-                            ? solanaVault.remainingDailySol
-                            : Number(activeSplPol?.remainingDaily ?? 0);
-                          const activePaused = isNativeSol
-                            ? solanaVault.paused
-                            : Boolean(solanaVault.paused || activeSplPol?.paused);
-                          const activeHasPolicy = isNativeSol || Boolean(activeSplPol?.exists);
-                          return (
-                            <>
-                              {/* Solana Spending Limit (SOL & Per-Mint SPL, Passkey + 0 Gas) */}
-                              <div
-                                style={{
-                                  background: 'var(--hig-surface)',
-                                  border: '1px solid var(--hig-separator)',
-                                  borderRadius: 20,
-                                  padding: isMobile ? 18 : 22,
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: 12,
-                                }}
-                              >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
-                                    Spending Limit ({activeSym})
-                                  </span>
-                                  <span
-                                    style={{
-                                      fontSize: 11,
-                                      fontFamily: 'monospace',
-                                      padding: '3px 10px',
-                                      borderRadius: 999,
-                                      background: activePaused
-                                        ? 'rgba(244, 63, 94, 0.18)'
-                                        : activeHasPolicy
-                                          ? 'var(--hig-green-soft)'
-                                          : 'rgba(148, 163, 184, 0.16)',
-                                      border: activePaused
-                                        ? '1px solid rgba(244, 63, 94, 0.4)'
-                                        : activeHasPolicy
-                                          ? '1px solid var(--hig-green-border)'
-                                          : '1px solid rgba(148, 163, 184, 0.3)',
-                                      color: activePaused
-                                        ? '#fda4af'
-                                        : activeHasPolicy
-                                          ? '#6ee7b7'
-                                          : '#cbd5e1',
-                                    }}
-                                  >
-                                    {activePaused
-                                      ? `${activeSym} Paused`
-                                      : activeHasPolicy
-                                        ? `${activeRemaining.toFixed(2)} ${activeSym} left`
-                                        : `No ${activeSym} limit set`}
-                                  </span>
-                                </div>
-
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    flexWrap: 'wrap',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    padding: 6,
-                                    borderRadius: 12,
-                                    background: 'rgba(0, 0, 0, 0.3)',
-                                    border: '1px solid var(--hig-separator)',
-                                  }}
-                                >
-                                  {(
-                                    [
-                                      { id: 'daily' as const, label: `${activeSym} Daily` },
-                                      { id: 'perTx' as const, label: `${activeSym} Per-Tx` },
-                                    ] as const
-                                  ).map((mode) => {
-                                    const active = solCapMode === mode.id;
-                                    return (
-                                      <button
-                                        key={mode.id}
-                                        type="button"
-                                        disabled={solanaVault.updatingPolicy}
-                                        onClick={() => {
-                                          setSolCapMode(mode.id);
-                                          solanaVault.clearMessages();
-                                        }}
-                                        style={{
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: 6,
-                                          padding: '6px 12px',
-                                          borderRadius: 999,
-                                          fontSize: 11.5,
-                                          fontWeight: 700,
-                                          fontFamily: 'monospace',
-                                          cursor: 'pointer',
-                                          border: active
-                                            ? '1px solid rgba(251, 52, 1, 0.72)'
-                                            : '1px solid var(--hig-separator)',
-                                          background: active
-                                            ? 'var(--hig-tint-soft)'
-                                            : 'rgba(255, 255, 255, 0.05)',
-                                          color: active ? '#fff1ec' : '#cbd5e1',
-                                          boxShadow: active ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
-                                        }}
-                                      >
-                                        <span
-                                          style={{
-                                            width: 6,
-                                            height: 6,
-                                            borderRadius: '50%',
-                                            background: active ? '#fb3401' : '#64748b',
-                                          }}
-                                        />
-                                        <span>{mode.label}</span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-
-                                <BudgetCalibrationFader
-                                  value={solCapMode === 'daily' ? solBudgetDraft : solPerTxDraft}
-                                  unitLabel={activeSym}
-                                  hasDedicatedPolicy={activeHasPolicy}
-                                  allowDecrease={true}
-                                  currentCapSui={solCapMode === 'daily' ? activeDailyCap : activeMaxTx}
-                                  amountSpentSui={solCapMode === 'daily' ? activeSpentToday : 0}
-                                  remainingSui={solCapMode === 'daily' ? activeRemaining : activeMaxTx}
-                                  vaultSuiBalance={Number(activeSolToken?.amount ?? 0)}
-                                  disabled={solanaVault.updatingPolicy || solanaVault.provisioning}
-                                  onChange={(nextVal) => {
-                                    solanaVault.clearMessages();
-                                    if (solCapMode === 'daily') {
-                                      setSolBudgetDraft(nextVal);
-                                      if (solPerTxDraft > nextVal) setSolPerTxDraft(nextVal);
-                                    } else {
-                                      setSolPerTxDraft(nextVal);
-                                      if (solBudgetDraft < nextVal) setSolBudgetDraft(nextVal);
-                                    }
-                                  }}
-                                />
-
-                                {solanaVault.error && (
-                                  <div
-                                    style={{
-                                      fontSize: 12,
-                                      color: 'var(--hig-red)',
-                                      background: 'rgba(244, 63, 94, 0.12)',
-                                      border: '1px solid rgba(244, 63, 94, 0.35)',
-                                      borderRadius: 10,
-                                      padding: '8px 12px',
-                                    }}
-                                  >
-                                    {solanaVault.error}
-                                  </div>
-                                )}
-
-                                {solanaVault.success && (
-                                  <div
-                                    style={{
-                                      fontSize: 12,
-                                      color: 'var(--hig-green)',
-                                      background: 'var(--hig-green-soft)',
-                                      border: '1px solid var(--hig-green-border)',
-                                      borderRadius: 10,
-                                      padding: '8px 12px',
-                                      display: 'flex',
-                                      justifyContent: 'space-between',
-                                      alignItems: 'center',
-                                      gap: 8,
-                                      flexWrap: 'wrap',
-                                    }}
-                                  >
-                                    <span>{solanaVault.success}</span>
-                                    {solanaVault.lastTxUrl && (
-                                      <a
-                                        href={solanaVault.lastTxUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        style={{ color: 'var(--hig-green)', fontWeight: 700, textDecoration: 'underline' }}
-                                      >
-                                        Solana Explorer
-                                      </a>
-                                    )}
-                                  </div>
-                                )}
-
-                                <button
-                                  type="button"
-                                  disabled={solanaVault.updatingPolicy || solanaVault.provisioning}
-                                  onClick={() => {
-                                    const nextDaily = Math.max(solBudgetDraft, solPerTxDraft);
-                                    const nextPerTx = Math.min(solPerTxDraft, nextDaily);
-                                    if (isNativeSol) {
-                                      void solanaVault.updateSolPolicy({
-                                        dailyCapSol: nextDaily,
-                                        maxTxSol: nextPerTx,
-                                      });
-                                    } else if (activeSolToken) {
-                                      void solanaVault.updateSplPolicy({
-                                        mintAddress: activeSolToken.mint,
-                                        symbol: activeSolToken.symbol,
-                                        decimals: activeSolToken.decimals,
-                                        dailyCapUi: nextDaily,
-                                        maxTxUi: nextPerTx,
-                                        paused: Boolean(activeSplPol?.paused),
-                                      });
-                                    }
-                                  }}
-                                  style={{
-                                    width: '100%',
-                                    background: '#d42b00',
-                                    border: '1px solid #d42b00',
-                                    color: '#ffffff',
-                                    borderRadius: 12,
-                                    padding: '11px 16px',
-                                    fontSize: 13,
-                                    fontWeight: 700,
-                                    cursor: solanaVault.updatingPolicy ? 'wait' : 'pointer',
-                                  }}
-                                >
-                                  {solanaVault.updatingPolicy
-                                    ? `Updating ${activeSym} spending limit…`
-                                    : `${activeHasPolicy ? 'Update' : 'Set'} ${activeSym} ${solCapMode === 'daily' ? 'Daily' : 'Per-Tx'} Limit to ${(solCapMode === 'daily' ? solBudgetDraft : solPerTxDraft).toFixed(2)} ${activeSym}`}
-                                </button>
-                              </div>
-
-                              {/* Zero-Fee Autonomous Groth16 SOL & SPL Send */}
-                              <div
-                                style={{
-                                  background: 'var(--hig-surface)',
-                                  border: '1px solid var(--hig-separator)',
-                                  borderRadius: 20,
-                                  padding: isMobile ? 18 : 22,
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: 10,
-                                }}
-                              >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
-                                    Send {activeSym} (Zero-Fee ZK Proof)
-                                  </span>
-                                  <span style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--hig-label-tertiary)' }}>
-                                    {solanaVault.txCount} ZK proofs verified
-                                  </span>
-                                </div>
-                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                                  <input
-                                    type="text"
-                                    value={solZkRecipient}
-                                    onChange={(e) => setSolZkRecipient(e.target.value)}
-                                    placeholder="@username, david.iwallet.sui, or Solana address"
-                                    disabled={solanaVault.sendingZk}
-                                    style={{
-                                      flex: '1 1 210px',
-                                      minWidth: 0,
-                                      background: 'rgba(0, 0, 0, 0.4)',
-                                      border: '1px solid var(--hig-separator)',
-                                      borderRadius: 11,
-                                      padding: '9px 12px',
-                                      fontSize: 12,
-                                      color: 'var(--hig-label)',
-                                      outline: 'none',
-                                      fontFamily: 'monospace',
-                                    }}
-                                  />
-                                  <input
-                                    type="text"
-                                    value={solZkAmount}
-                                    onChange={(e) => setSolZkAmount(e.target.value)}
-                                    placeholder={isNativeSol ? '0.005' : '1'}
-                                    disabled={solanaVault.sendingZk}
-                                    style={{
-                                      width: 88,
-                                      background: 'rgba(0, 0, 0, 0.4)',
-                                      border: '1px solid var(--hig-separator)',
-                                      borderRadius: 11,
-                                      padding: '9px 12px',
-                                      fontSize: 12.5,
-                                      color: 'var(--hig-label)',
-                                      outline: 'none',
-                                      fontFamily: 'monospace',
-                                    }}
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={solanaVault.sendingZk || solanaVault.provisioning || activePaused}
-                                    onClick={() => {
-                                      if (isNativeSol) {
-                                        void solanaVault.executeZkWithdraw(
-                                          solZkRecipient,
-                                          Number(solZkAmount || 0)
-                                        );
-                                      } else if (activeSolToken) {
-                                        void solanaVault.executeZkWithdrawSpl({
-                                          mintAddress: activeSolToken.mint,
-                                          symbol: activeSolToken.symbol,
-                                          decimals: activeSolToken.decimals,
-                                          tokenProgramId: activeSolToken.tokenProgramId,
-                                          recipientAddress: solZkRecipient,
-                                          amountUi: Number(solZkAmount || 0),
-                                        });
-                                      }
-                                    }}
-                                    style={{
-                                      padding: '9px 16px',
-                                      borderRadius: 11,
-                                      background: '#d42b00',
-                                      border: '1px solid #d42b00',
-                                      color: '#ffffff',
-                                      fontSize: 12.5,
-                                      fontWeight: 700,
-                                      cursor: solanaVault.sendingZk ? 'wait' : 'pointer',
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                  >
-                                    {solanaVault.sendingZk ? 'Proving & Sending…' : `Send ${activeSym} (0 Gas)`}
-                                  </button>
-                                </div>
-                              </div>
-                            </>
-                          );
-                        })()}
-
-                        {/* Add Money & Kill-Switch (Solana) */}
-                        <div
-                          style={{
-                            background: 'var(--hig-surface)',
-                            border: '1px solid var(--hig-separator)',
-                            borderRadius: 20,
-                            padding: isMobile ? 18 : 22,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--hig-label)' }}>
-                            Add Money to Your Solana Balance
-                          </div>
-                          <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.5 }}>
-                            Send SOL, Solana USDC, or any SPL token to your non-custodial Solana ZK Vault:{' '}
-                            <strong style={{ fontFamily: 'monospace' }}>
-                              {solanaVault.treasuryPda
-                                ? `${solanaVault.treasuryPda.slice(0, 8)}…${solanaVault.treasuryPda.slice(-6)}`
-                                : 'Activating…'}
-                            </strong>
-                          </div>
-                          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                            {solanaVault.treasuryPda && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(solanaVault.treasuryPda!);
-                                  setCopiedReceiptField(solanaVault.treasuryPda!);
-                                  setTimeout(() => setCopiedReceiptField(''), 1500);
-                                }}
-                                style={{
-                                  flex: 1,
-                                  minWidth: 200,
-                                  background: '#d42b00',
-                                  border: '1px solid #d42b00',
-                                  color: '#ffffff',
-                                  borderRadius: 11,
-                                  padding: '10px 14px',
-                                  fontWeight: 700,
-                                  fontSize: 12.5,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {copiedReceiptField === solanaVault.treasuryPda
-                                  ? '✓ Copied Solana Address'
-                                  : 'Copy Solana Deposit Address'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={solanaVault.updatingPolicy || solanaVault.provisioning}
-                              onClick={() => void solanaVault.updateSolPolicy({ paused: !solanaVault.paused })}
-                              style={{
-                                background: solanaVault.paused
-                                  ? 'var(--hig-green-soft)'
-                                  : 'rgba(239, 68, 68, 0.14)',
-                                border: solanaVault.paused
-                                  ? '1px solid var(--hig-green-border)'
-                                  : '1px solid rgba(248, 113, 113, 0.4)',
-                                color: solanaVault.paused ? '#6ee7b7' : '#fca5a5',
-                                borderRadius: 11,
-                                padding: '10px 14px',
-                                fontWeight: 700,
-                                fontSize: 12,
-                                cursor: 'pointer',
-                              }}
-                            >
-                              {solanaVault.paused ? 'Resume SOL Vault' : 'Pause SOL Vault'}
-                            </button>
-                            {solanaVault.explorerTreasuryUrl && (
-                              <a
-                                href={solanaVault.explorerTreasuryUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ fontSize: 12, color: 'var(--hig-tint)', fontWeight: 600, textDecoration: 'underline' }}
-                              >
-                                Solana Explorer
-                              </a>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Pre-Execution CoinGecko Price Guard (Editable 1.5% Default Spread + Guarded Swap) */}
-                        <SolanaPriceGuardCard
-                          userPublicKey={solanaVault.ownerAddress || null}
-                          onAskCopilot={(prompt) => {
-                            setComposerDraftInjection({ text: prompt, nonce: Date.now() });
-                            navigateView('chat');
-                          }}
-                          isMobile={isMobile}
-                        />
-                          </>
-                        )}
-                      </>
                     ) : vaultChainTab === 'stellar' ? (
                       <>
                         {/* Stellar Soroban BN254 Groth16 ZK Vault Balances (XLM SAC + USDC SAC) */}
@@ -20526,20 +18817,17 @@ export default function TransactStudio({
                             </div>
                             <button
                               type="button"
+                              className="iw-hig-btn-secondary"
                               disabled={stellarVault.loading}
                               onClick={() => void stellarVault.refreshStellarVault()}
                               style={{
-                                background: 'var(--hig-tint-soft)',
-                                border: '1px solid var(--hig-tint-border)',
-                                color: 'var(--hig-tint)',
-                                borderRadius: 8,
-                                padding: '5px 11px',
-                                fontSize: 11.5,
-                                fontWeight: 600,
-                                cursor: stellarVault.loading ? 'wait' : 'pointer',
+                                minHeight: 32,
+                                padding: '0 13px',
+                                fontSize: 12,
+                                cursor: stellarVault.loading ? 'wait' : undefined,
                               }}
                             >
-                              {stellarVault.loading ? 'Refreshing...' : '↻ Refresh'}
+                              {stellarVault.loading ? 'Refreshing…' : '↻ Refresh'}
                             </button>
                           </div>
 
@@ -20553,11 +18841,11 @@ export default function TransactStudio({
                                 flexWrap: 'wrap',
                                 fontSize: 12,
                                 lineHeight: 1.45,
-                                color: '#dbeafe',
-                                background: 'rgba(59, 130, 246, 0.12)',
-                                border: '1px solid rgba(96, 165, 250, 0.35)',
-                                borderRadius: 12,
-                                padding: '10px 12px',
+                                color: 'var(--hig-label)',
+                                background: 'var(--hig-surface-secondary)',
+                                border: '1px solid var(--hig-separator)',
+                                borderRadius: 14,
+                                padding: '12px 14px',
                               }}
                             >
                               <span>
@@ -20565,6 +18853,7 @@ export default function TransactStudio({
                               </span>
                               <button
                                 type="button"
+                                className="iw-hig-btn-primary"
                                 disabled={stellarVault.enablingPasskey || stellarVault.updatingPolicy}
                                 onClick={() =>
                                   void stellarVault.enableOnChainPasskeyGuardrail(
@@ -20574,15 +18863,10 @@ export default function TransactStudio({
                                   )
                                 }
                                 style={{
-                                  background: 'rgba(59, 130, 246, 0.24)',
-                                  border: '1px solid rgba(96, 165, 250, 0.55)',
-                                  color: '#eff6ff',
-                                  borderRadius: 9,
-                                  padding: '7px 12px',
-                                  fontSize: 11.5,
-                                  fontWeight: 700,
-                                  cursor: stellarVault.enablingPasskey ? 'wait' : 'pointer',
-                                  whiteSpace: 'nowrap',
+                                  minHeight: 38,
+                                  padding: '0 16px',
+                                  fontSize: 12.5,
+                                  cursor: stellarVault.enablingPasskey ? 'wait' : undefined,
                                 }}
                               >
                                 {stellarVault.enablingPasskey
@@ -20655,17 +18939,9 @@ export default function TransactStudio({
                                   {!confirmSwitchStellarLocalKey ? (
                                     <button
                                       type="button"
+                                      className="iw-hig-btn-secondary"
                                       onClick={() => setConfirmSwitchStellarLocalKey(true)}
-                                      style={{
-                                        background: 'var(--hig-fill-tertiary)',
-                                        border: '1px solid rgba(251, 191, 36, 0.45)',
-                                        color: '#fef3c7',
-                                        borderRadius: 8,
-                                        padding: '5px 10px',
-                                        fontSize: 11.5,
-                                        fontWeight: 600,
-                                        cursor: 'pointer',
-                                      }}
+                                      style={{ minHeight: 32, padding: '0 13px', fontSize: 12 }}
                                     >
                                       Lost old key? Switch to this browser&apos;s key ({shortAddr(stellarVault.deviceOwner.ownerAddress)})
                                     </button>
@@ -20673,36 +18949,21 @@ export default function TransactStudio({
                                     <>
                                       <button
                                         type="button"
+                                        className="iw-hig-btn-destructive"
                                         disabled={stellarVault.loading}
                                         onClick={async () => {
                                           await stellarVault.rebindToLocalDeviceKey();
                                           setConfirmSwitchStellarLocalKey(false);
                                         }}
-                                        style={{
-                                          background: 'rgba(239, 68, 68, 0.22)',
-                                          border: '1px solid rgba(248, 113, 113, 0.55)',
-                                          color: '#fecaca',
-                                          borderRadius: 8,
-                                          padding: '5px 10px',
-                                          fontSize: 11.5,
-                                          fontWeight: 700,
-                                          cursor: stellarVault.loading ? 'wait' : 'pointer',
-                                        }}
+                                        style={{ minHeight: 32, cursor: stellarVault.loading ? 'wait' : undefined }}
                                       >
                                         {stellarVault.loading ? 'Switching…' : 'Confirm Switch to Local Key'}
                                       </button>
                                       <button
                                         type="button"
+                                        className="iw-hig-btn-secondary"
                                         onClick={() => setConfirmSwitchStellarLocalKey(false)}
-                                        style={{
-                                          background: 'transparent',
-                                          border: '1px solid var(--hig-separator)',
-                                          color: 'var(--hig-label-secondary)',
-                                          borderRadius: 8,
-                                          padding: '5px 10px',
-                                          fontSize: 11.5,
-                                          cursor: 'pointer',
-                                        }}
+                                        style={{ minHeight: 32, padding: '0 13px', fontSize: 12 }}
                                       >
                                         Cancel
                                       </button>
@@ -20806,7 +19067,7 @@ export default function TransactStudio({
                                           isNative || tokPol?.exists
                                             ? '1px solid var(--hig-green-border)'
                                             : '1px solid rgba(148, 163, 184, 0.24)',
-                                        color: isNative || tokPol?.exists ? '#6ee7b7' : '#94a3b8',
+                                        color: isNative || tokPol?.exists ? 'var(--hig-green)' : 'var(--hig-label-secondary)',
                                       }}
                                     >
                                       {rowCapText}
@@ -20826,7 +19087,7 @@ export default function TransactStudio({
                                     <span
                                       style={{
                                         fontSize: 11,
-                                        color: isSelected ? '#ff5c2b' : '#64748b',
+                                        color: isSelected ? 'var(--hig-tint)' : '#64748b',
                                         fontWeight: 700,
                                       }}
                                     >
@@ -20897,10 +19158,10 @@ export default function TransactStudio({
                                           ? '1px solid var(--hig-green-border)'
                                           : '1px solid rgba(148, 163, 184, 0.3)',
                                       color: activePaused
-                                        ? '#fda4af'
+                                        ? 'var(--hig-red)'
                                         : activeHasPolicy
-                                          ? '#6ee7b7'
-                                          : '#cbd5e1',
+                                          ? 'var(--hig-green)'
+                                          : 'var(--hig-label-secondary)',
                                     }}
                                   >
                                     {activePaused
@@ -20912,16 +19173,10 @@ export default function TransactStudio({
                                 </div>
 
                                 <div
-                                  style={{
-                                    display: 'flex',
-                                    flexWrap: 'wrap',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    padding: 6,
-                                    borderRadius: 12,
-                                    background: 'rgba(0, 0, 0, 0.3)',
-                                    border: '1px solid var(--hig-separator)',
-                                  }}
+                                  role="tablist"
+                                  aria-label="Stellar limit type"
+                                  className="iw-hig-segmented"
+                                  style={{ alignSelf: 'flex-start' }}
                                 >
                                   {(
                                     [
@@ -20934,39 +19189,16 @@ export default function TransactStudio({
                                       <button
                                         key={mode.id}
                                         type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        className="iw-hig-segmented-item"
+                                        data-active={active ? 'true' : 'false'}
                                         disabled={stellarVault.updatingPolicy}
                                         onClick={() => {
                                           setStellarCapMode(mode.id);
                                           stellarVault.clearMessages();
                                         }}
-                                        style={{
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: 6,
-                                          padding: '6px 12px',
-                                          borderRadius: 999,
-                                          fontSize: 11.5,
-                                          fontWeight: 700,
-                                          fontFamily: 'monospace',
-                                          cursor: 'pointer',
-                                          border: active
-                                            ? '1px solid rgba(251, 52, 1, 0.72)'
-                                            : '1px solid var(--hig-separator)',
-                                          background: active
-                                            ? 'var(--hig-tint-soft)'
-                                            : 'rgba(255, 255, 255, 0.05)',
-                                          color: active ? '#fff1ec' : '#cbd5e1',
-                                          boxShadow: active ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
-                                        }}
                                       >
-                                        <span
-                                          style={{
-                                            width: 6,
-                                            height: 6,
-                                            borderRadius: '50%',
-                                            background: active ? '#fb3401' : '#64748b',
-                                          }}
-                                        />
                                         <span>{mode.label}</span>
                                       </button>
                                     );
@@ -21052,6 +19284,7 @@ export default function TransactStudio({
 
                                 <button
                                   type="button"
+                                  className="iw-hig-btn-primary"
                                   disabled={stellarVault.updatingPolicy || stellarVault.provisioning}
                                   onClick={() => {
                                     const nextDaily = Math.max(stellarBudgetDraft, stellarPerTxDraft);
@@ -21074,14 +19307,7 @@ export default function TransactStudio({
                                   }}
                                   style={{
                                     width: '100%',
-                                    background: '#d42b00',
-                                    border: '1px solid #d42b00',
-                                    color: '#ffffff',
-                                    borderRadius: 12,
-                                    padding: '11px 16px',
-                                    fontSize: 13,
-                                    fontWeight: 700,
-                                    cursor: stellarVault.updatingPolicy ? 'wait' : 'pointer',
+                                    cursor: stellarVault.updatingPolicy ? 'wait' : undefined,
                                   }}
                                 >
                                   {stellarVault.updatingPolicy
@@ -21110,7 +19336,7 @@ export default function TransactStudio({
                                     {stellarVault.txCount} ZK proofs verified · domain=3
                                   </span>
                                 </div>
-                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                                   <input
                                     type="text"
                                     value={stellarZkRecipient}
@@ -21120,14 +19346,15 @@ export default function TransactStudio({
                                     style={{
                                       flex: '1 1 210px',
                                       minWidth: 0,
-                                      background: 'rgba(0, 0, 0, 0.4)',
+                                      minHeight: 42,
+                                      background: 'var(--hig-surface-secondary)',
                                       border: '1px solid var(--hig-separator)',
-                                      borderRadius: 11,
-                                      padding: '9px 12px',
-                                      fontSize: 12,
+                                      borderRadius: 12,
+                                      padding: '9px 13px',
+                                      fontSize: 13,
                                       color: 'var(--hig-label)',
                                       outline: 'none',
-                                      fontFamily: 'monospace',
+                                      fontFamily: 'var(--iw-font-mono)',
                                     }}
                                   />
                                   <input
@@ -21138,18 +19365,20 @@ export default function TransactStudio({
                                     disabled={stellarVault.sendingZk}
                                     style={{
                                       width: 88,
-                                      background: 'rgba(0, 0, 0, 0.4)',
+                                      minHeight: 42,
+                                      background: 'var(--hig-surface-secondary)',
                                       border: '1px solid var(--hig-separator)',
-                                      borderRadius: 11,
-                                      padding: '9px 12px',
-                                      fontSize: 12.5,
+                                      borderRadius: 12,
+                                      padding: '9px 13px',
+                                      fontSize: 13,
                                       color: 'var(--hig-label)',
                                       outline: 'none',
-                                      fontFamily: 'monospace',
+                                      fontFamily: 'var(--iw-font-mono)',
                                     }}
                                   />
                                   <button
                                     type="button"
+                                    className="iw-hig-btn-primary"
                                     disabled={
                                       stellarVault.sendingZk ||
                                       stellarVault.provisioning ||
@@ -21167,15 +19396,10 @@ export default function TransactStudio({
                                       });
                                     }}
                                     style={{
-                                      padding: '9px 16px',
-                                      borderRadius: 11,
-                                      background: '#d42b00',
-                                      border: '1px solid #d42b00',
-                                      color: '#ffffff',
-                                      fontSize: 12.5,
-                                      fontWeight: 700,
-                                      cursor: stellarVault.sendingZk ? 'wait' : 'pointer',
-                                      whiteSpace: 'nowrap',
+                                      minHeight: 42,
+                                      padding: '0 18px',
+                                      fontSize: 13.5,
+                                      cursor: stellarVault.sendingZk ? 'wait' : undefined,
                                     }}
                                   >
                                     {stellarVault.sendingZk
@@ -21202,6 +19426,7 @@ export default function TransactStudio({
                                   null
                                 }
                                 isMobile={isMobile}
+                                onOpenKycSettings={() => openSettings('kyc', true)}
                                 onQuickVaultSend={handleQuickOfframpVaultSend}
                                 onOrderCompleted={() => {
                                   void stellarVault.refreshStellarVault();
@@ -21239,23 +19464,13 @@ export default function TransactStudio({
                             {stellarVault.vaultContractId && (
                               <button
                                 type="button"
+                                className="iw-hig-btn-primary"
                                 onClick={() => {
                                   navigator.clipboard.writeText(stellarVault.vaultContractId!);
                                   setCopiedReceiptField(stellarVault.vaultContractId!);
                                   setTimeout(() => setCopiedReceiptField(''), 1500);
                                 }}
-                                style={{
-                                  flex: 1,
-                                  minWidth: 190,
-                                  background: '#d42b00',
-                                  border: '1px solid #d42b00',
-                                  color: '#ffffff',
-                                  borderRadius: 11,
-                                  padding: '10px 14px',
-                                  fontWeight: 700,
-                                  fontSize: 12.5,
-                                  cursor: 'pointer',
-                                }}
+                                style={{ flex: 1, minWidth: 190, minHeight: 40, fontSize: 13 }}
                               >
                                 {copiedReceiptField === stellarVault.vaultContractId
                                   ? '✓ Copied Stellar Vault Address'
@@ -21265,17 +19480,12 @@ export default function TransactStudio({
                             {(chainNetworks.stellar || 'testnet') === 'testnet' && (
                               <button
                                 type="button"
+                                className="iw-hig-btn-secondary"
                                 disabled={stellarVault.fundingFaucet || stellarVault.provisioning}
                                 onClick={() => void stellarVault.requestTestnetFaucet()}
                                 style={{
-                                  background: 'rgba(56, 189, 248, 0.14)',
-                                  border: '1px solid rgba(56, 189, 248, 0.38)',
-                                  color: '#7dd3fc',
-                                  borderRadius: 11,
-                                  padding: '10px 14px',
-                                  fontWeight: 700,
-                                  fontSize: 12,
-                                  cursor: stellarVault.fundingFaucet ? 'wait' : 'pointer',
+                                  minHeight: 40,
+                                  cursor: stellarVault.fundingFaucet ? 'wait' : undefined,
                                 }}
                               >
                                 {stellarVault.fundingFaucet ? 'Funding XLM…' : '+25 Testnet XLM'}
@@ -21283,24 +19493,12 @@ export default function TransactStudio({
                             )}
                             <button
                               type="button"
+                              className={stellarVault.paused ? 'iw-hig-btn-secondary' : 'iw-hig-btn-destructive'}
                               disabled={stellarVault.updatingPolicy || stellarVault.provisioning}
                               onClick={() =>
                                 void stellarVault.updateXlmPolicy({ paused: !stellarVault.paused })
                               }
-                              style={{
-                                background: stellarVault.paused
-                                  ? 'var(--hig-green-soft)'
-                                  : 'rgba(239, 68, 68, 0.14)',
-                                border: stellarVault.paused
-                                  ? '1px solid var(--hig-green-border)'
-                                  : '1px solid rgba(248, 113, 113, 0.4)',
-                                color: stellarVault.paused ? '#6ee7b7' : '#fca5a5',
-                                borderRadius: 11,
-                                padding: '10px 14px',
-                                fontWeight: 700,
-                                fontSize: 12,
-                                cursor: 'pointer',
-                              }}
+                              style={{ minHeight: 40 }}
                             >
                               {stellarVault.paused ? 'Resume XLM Vault' : 'Pause XLM Vault'}
                             </button>
@@ -21309,7 +19507,8 @@ export default function TransactStudio({
                                 href={stellarVault.explorerVaultUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ fontSize: 12, color: 'var(--hig-tint)', fontWeight: 600, textDecoration: 'underline' }}
+                                className="iw-hig-btn-secondary"
+                                style={{ minHeight: 40 }}
                               >
                                 Stellar Expert ↗
                               </a>
@@ -21360,18 +19559,32 @@ export default function TransactStudio({
                                   Switching changes your Stellar receiving address and funding source.
                                   Funds in the passkey vault stay there.
                                   <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                                    <button type="button" disabled={stellarVault.loading || stellarBackupBusy}
+                                    <button
+                                      type="button"
+                                      className="iw-hig-btn-primary"
+                                      disabled={stellarVault.loading || stellarBackupBusy}
+                                      style={{ minHeight: 36, padding: '0 15px', fontSize: 12.5 }}
                                       onClick={async () => {
                                         await stellarVault.rebindToLocalDeviceKey();
                                         setDeviceVaultPreview(null);
-                                      }}>
+                                      }}
+                                    >
                                       Switch to device vault
                                     </button>
-                                    <button type="button" onClick={() => setDeviceVaultPreview(null)}>Cancel</button>
+                                    <button
+                                      type="button"
+                                      className="iw-hig-btn-secondary"
+                                      onClick={() => setDeviceVaultPreview(null)}
+                                    >
+                                      Cancel
+                                    </button>
                                   </div>
                                 </>
                               ) : (
-                                <button type="button" disabled={stellarVault.loading || stellarBackupBusy}
+                                <button
+                                  type="button"
+                                  className="iw-hig-btn-secondary"
+                                  disabled={stellarVault.loading || stellarBackupBusy}
                                   onClick={async () => {
                                     const owner = stellarVault.deviceOwner?.ownerAddress;
                                     const network = stellarVault.vaultData?.network;
@@ -21392,7 +19605,8 @@ export default function TransactStudio({
                                     } finally {
                                       setStellarBackupBusy(false);
                                     }
-                                  }}>
+                                  }}
+                                >
                                   Check device vault
                                 </button>
                               )}
@@ -21422,6 +19636,7 @@ export default function TransactStudio({
                           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                             <button
                               type="button"
+                              className="iw-hig-btn-secondary"
                               disabled={stellarBackupBusy}
                               onClick={async () => {
                                 const uk =
@@ -21460,34 +19675,15 @@ export default function TransactStudio({
                                   setStellarBackupBusy(false);
                                 }
                               }}
-                              style={{
-                                background: 'var(--hig-green-soft)',
-                                border: '1px solid var(--hig-green-border)',
-                                color: 'var(--hig-green)',
-                                borderRadius: 10,
-                                padding: '8px 13px',
-                                fontWeight: 700,
-                                fontSize: 12,
-                                cursor: stellarBackupBusy ? 'wait' : 'pointer',
-                              }}
+                              style={{ cursor: stellarBackupBusy ? 'wait' : undefined }}
                             >
-                              ⬇ Export Stellar Backup
+                              Export Stellar Backup
                             </button>
                             <label
-                              style={{
-                                background: 'var(--hig-tint-soft)',
-                                border: '1px solid var(--hig-tint-border)',
-                                color: 'var(--hig-tint)',
-                                borderRadius: 10,
-                                padding: '8px 13px',
-                                fontWeight: 700,
-                                fontSize: 12,
-                                cursor: stellarBackupBusy ? 'wait' : 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                              }}
+                              className="iw-hig-btn-secondary"
+                              style={{ cursor: stellarBackupBusy ? 'wait' : 'pointer' }}
                             >
-                              📂 Import Stellar Backup
+                              Import Stellar Backup
                               <input
                                 type="file"
                                 accept=".json,.iwallet-stellar-key.json"
@@ -21559,20 +19755,17 @@ export default function TransactStudio({
                         </span>
                         <button
                           type="button"
+                          className="iw-hig-btn-secondary"
                           disabled={profileHoldingsLoading}
                           onClick={() => void refreshProfileVaultData()}
                           style={{
-                            background: 'var(--hig-tint-soft)',
-                            border: '1px solid var(--hig-tint-border)',
-                            color: 'var(--hig-tint)',
-                            borderRadius: 8,
-                            padding: '5px 11px',
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            cursor: profileHoldingsLoading ? 'wait' : 'pointer',
+                            minHeight: 32,
+                            padding: '0 13px',
+                            fontSize: 12,
+                            cursor: profileHoldingsLoading ? 'wait' : undefined,
                           }}
                         >
-                          {profileHoldingsLoading ? 'Refreshing...' : '↻ Refresh'}
+                          {profileHoldingsLoading ? 'Refreshing…' : '↻ Refresh'}
                         </button>
                       </div>
                       {chainDeployments?.sui?.[chainNetworks.sui] &&
@@ -21689,7 +19882,7 @@ export default function TransactStudio({
                                         isRowSui || rowCoinPolicy
                                           ? '1px solid var(--hig-green-border)'
                                           : '1px solid rgba(148, 163, 184, 0.24)',
-                                      color: isRowSui || rowCoinPolicy ? '#6ee7b7' : '#94a3b8',
+                                      color: isRowSui || rowCoinPolicy ? 'var(--hig-green)' : 'var(--hig-label-secondary)',
                                     }}
                                   >
                                     {rowCapText}
@@ -21718,7 +19911,7 @@ export default function TransactStudio({
                                 <span
                                   style={{
                                     fontSize: 11,
-                                    color: isRowSelected ? '#ff5c2b' : '#64748b',
+                                    color: isRowSelected ? 'var(--hig-tint)' : '#64748b',
                                     fontWeight: 700,
                                   }}
                                 >
@@ -21774,17 +19967,8 @@ export default function TransactStudio({
                         <div>
                           <button
                             type="button"
+                            className="iw-hig-btn-secondary"
                             onClick={() => void handleSwitchChainNetwork('sui', suiServerDefaultNetwork)}
-                            style={{
-                              padding: '7px 14px',
-                              borderRadius: 10,
-                              border: '1px solid var(--hig-tint-border)',
-                              background: 'var(--hig-tint-soft)',
-                              color: 'var(--hig-tint)',
-                              fontSize: 12,
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                            }}
                           >
                             Switch back to Sui {formatSuiNetworkLabel(suiServerDefaultNetwork)}
                           </button>
@@ -21823,10 +20007,10 @@ export default function TransactStudio({
                               ? '1px solid var(--hig-green-border)'
                               : '1px solid var(--hig-tint-border)',
                             color: isPolicyExpired
-                              ? '#fda4af'
+                              ? 'var(--hig-red)'
                               : hasSelectedCoinDedicatedPolicy
-                              ? '#6ee7b7'
-                              : '#ffb9a1',
+                              ? 'var(--hig-green)'
+                              : 'var(--hig-label-secondary)',
                           }}
                         >
                           {isPolicyExpired
@@ -21850,95 +20034,52 @@ export default function TransactStudio({
                           (c) => !pillKeys.has(normalizeCoinTypeKey(c.coinType))
                         );
                         return (
-                          <div
-                            style={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              alignItems: 'center',
-                              gap: 6,
-                              padding: 6,
-                              borderRadius: 12,
-                              background: 'rgba(0, 0, 0, 0.3)',
-                              border: '1px solid var(--hig-separator)',
-                            }}
-                          >
-                            {pillCoins.map((coin) => {
-                              const isActive =
-                                normalizeCoinTypeKey(coin.coinType) ===
-                                normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
-                              return (
-                                <button
-                                  key={`coin-pill-${coin.coinType}`}
-                                  type="button"
-                                  disabled={applyingPolicyBudget}
-                                  onClick={() => handleSelectPolicyCoin(coin.coinType)}
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    padding: '6px 12px',
-                                    borderRadius: 999,
-                                    fontSize: 11.5,
-                                    fontWeight: 700,
-                                    fontFamily: 'monospace',
-                                    cursor: applyingPolicyBudget ? 'wait' : 'pointer',
-                                    border: isActive
-                                      ? '1px solid rgba(251, 52, 1, 0.72)'
-                                      : coin.hasDedicatedPolicy
-                                      ? '1px solid rgba(255, 141, 105, 0.32)'
-                                      : '1px solid var(--hig-separator)',
-                                    background: isActive
-                                      ? 'var(--hig-tint-soft)'
-                                      : 'rgba(255, 255, 255, 0.05)',
-                                    color: isActive ? '#fff1ec' : '#cbd5e1',
-                                    boxShadow: isActive ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
-                                    transition: 'all 0.15s ease',
-                                  }}
-                                >
-                                  <span
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                            <div
+                              role="tablist"
+                              aria-label="Select coin for spending limit"
+                              className="iw-hig-segmented"
+                            >
+                              {pillCoins.map((coin) => {
+                                const isActive =
+                                  normalizeCoinTypeKey(coin.coinType) ===
+                                  normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
+                                return (
+                                  <button
+                                    key={`coin-pill-${coin.coinType}`}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={isActive}
+                                    className="iw-hig-segmented-item"
+                                    data-active={isActive ? 'true' : 'false'}
+                                    disabled={applyingPolicyBudget}
+                                    onClick={() => handleSelectPolicyCoin(coin.coinType)}
                                     style={{
-                                      width: 6,
-                                      height: 6,
-                                      borderRadius: '50%',
-                                      background: isActive
-                                        ? '#fb3401'
-                                        : coin.hasDedicatedPolicy
-                                        ? '#ff8d69'
-                                        : '#64748b',
+                                      cursor: applyingPolicyBudget ? 'wait' : undefined,
                                     }}
-                                  />
-                                  <span>{coin.symbol}</span>
-                                </button>
-                              );
-                            })}
+                                  >
+                                    <span>{coin.symbol}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
                             {extraCoins.length > 0 && (
-                              <select
-                                aria-label="Select another coin to set spending limit"
+                              <AppleOptionPicker
+                                variant="pill"
+                                title="Select Coin for Spending Limit"
+                                ariaLabel="Select another coin to set spending limit"
+                                placeholder="+ Token"
                                 value=""
                                 disabled={applyingPolicyBudget}
-                                onChange={(e) => {
-                                  if (e.target.value) handleSelectPolicyCoin(e.target.value);
+                                onChange={(val) => {
+                                  if (val) handleSelectPolicyCoin(val);
                                 }}
-                                style={{
-                                  padding: '6px 11px',
-                                  borderRadius: 999,
-                                  fontSize: 11.5,
-                                  fontWeight: 700,
-                                  fontFamily: 'monospace',
-                                  background: 'var(--hig-surface)',
-                                  border: '1px solid rgba(148, 163, 184, 0.28)',
-                                  color: 'var(--hig-label-secondary)',
-                                  cursor: 'pointer',
-                                  outline: 'none',
-                                }}
-                              >
-                                <option value="">+ Token ▾</option>
-                                {extraCoins.map((c) => (
-                                  <option key={`extra-${c.coinType}`} value={c.coinType}>
-                                    {c.symbol} — {c.name}
-                                  </option>
-                                ))}
-                              </select>
+                                options={extraCoins.map((c) => ({
+                                  value: c.coinType,
+                                  label: c.symbol,
+                                  subtitle: c.name,
+                                }))}
+                              />
                             )}
                           </div>
                         );
@@ -21993,24 +20134,12 @@ export default function TransactStudio({
 
                       <button
                         type="button"
+                        className="iw-hig-btn-primary"
                         disabled={!canSubmitPolicyBudget}
                         onClick={() => void handleApplyPolicyBudget()}
                         style={{
                           width: '100%',
-                          background: canSubmitPolicyBudget
-                            ? '#d42b00'
-                            : 'rgba(255, 255, 255, 0.08)',
-                          border: canSubmitPolicyBudget ? '1px solid #d42b00' : 'none',
-                          color: canSubmitPolicyBudget ? '#ffffff' : '#94a3b8',
-                          borderRadius: 12,
-                          padding: '11px 16px',
-                          fontSize: 13,
-                          fontWeight: 700,
-                          cursor: applyingPolicyBudget
-                            ? 'wait'
-                            : canSubmitPolicyBudget
-                            ? 'pointer'
-                            : 'not-allowed',
+                          cursor: applyingPolicyBudget ? 'wait' : undefined,
                         }}
                       >
                         {applyingPolicyBudget
@@ -22038,7 +20167,7 @@ export default function TransactStudio({
                         id="iw-beneficiaries-section"
                         style={{
                           background: 'var(--hig-surface)',
-                          border: '1px solid var(--hig-green-border)',
+                          border: '1px solid var(--hig-separator)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 22,
                           display: 'flex',
@@ -22059,7 +20188,7 @@ export default function TransactStudio({
                             <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
                               Beneficiaries (Trusted Allowlist)
                             </span>
-                            <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)', lineHeight: 1.4 }}>
+                            <span style={{ fontSize: 12, color: 'var(--hig-label-secondary)', lineHeight: 1.4 }}>
                               On-chain cap-exempt recipients: your AI executes transfers of any size
                               to these addresses via ZK proof with zero Passkey prompts.
                             </span>
@@ -22067,7 +20196,8 @@ export default function TransactStudio({
                           <span
                             style={{
                               fontSize: 11,
-                              fontFamily: 'monospace',
+                              fontFamily: 'var(--iw-font-mono)',
+                              fontWeight: 600,
                               padding: '3px 10px',
                               borderRadius: 999,
                               background: 'var(--hig-green-soft)',
@@ -22079,7 +20209,7 @@ export default function TransactStudio({
                           </span>
                         </div>
 
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                           <input
                             type="text"
                             value={newTrustedRecipientInput}
@@ -22089,18 +20219,20 @@ export default function TransactStudio({
                             style={{
                               flex: '1 1 210px',
                               minWidth: 0,
-                              background: 'rgba(0, 0, 0, 0.4)',
+                              minHeight: 42,
+                              background: 'var(--hig-surface-secondary)',
                               border: '1px solid var(--hig-separator)',
-                              borderRadius: 11,
-                              padding: '9px 12px',
-                              fontSize: 12.5,
+                              borderRadius: 12,
+                              padding: '9px 13px',
+                              fontSize: 13,
                               color: 'var(--hig-label)',
                               outline: 'none',
-                              fontFamily: 'monospace',
+                              fontFamily: 'var(--iw-font-mono)',
                             }}
                           />
                           <button
                             type="button"
+                            className="iw-hig-btn-primary"
                             disabled={
                               trustedAllowlistBusy ||
                               !newTrustedRecipientInput.trim() ||
@@ -22110,20 +20242,10 @@ export default function TransactStudio({
                               void handleProfileTrustedRecipientAction('add', newTrustedRecipientInput)
                             }
                             style={{
-                              padding: '9px 15px',
-                              borderRadius: 11,
-                              background:
-                                !trustedAllowlistBusy &&
-                                newTrustedRecipientInput.trim() &&
-                                authSession.passkeyPublicKey
-                                  ? '#059669'
-                                  : 'rgba(255, 255, 255, 0.08)',
-                              border: '1px solid var(--hig-green-border)',
-                              color: '#ffffff',
-                              fontSize: 12.5,
-                              fontWeight: 700,
-                              cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
-                              whiteSpace: 'nowrap',
+                              minHeight: 42,
+                              padding: '0 18px',
+                              fontSize: 13.5,
+                              cursor: trustedAllowlistBusy ? 'wait' : undefined,
                             }}
                           >
                             {trustedAllowlistBusy ? 'Signing…' : '+ Trust (Passkey)'}
@@ -22139,6 +20261,7 @@ export default function TransactStudio({
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                               <button
                                 type="button"
+                                className="iw-hig-btn-secondary"
                                 disabled={trustedAllowlistBusy || !authSession.passkeyPublicKey}
                                 onClick={() =>
                                   void handleProfileTrustedRecipientAction(
@@ -22147,14 +20270,10 @@ export default function TransactStudio({
                                   )
                                 }
                                 style={{
-                                  padding: '5px 11px',
-                                  borderRadius: 999,
-                                  background: 'var(--hig-green-soft)',
-                                  border: '1px solid var(--hig-green-border)',
-                                  color: 'var(--hig-green)',
-                                  fontSize: 11.5,
-                                  fontWeight: 600,
-                                  cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
+                                  minHeight: 32,
+                                  padding: '0 13px',
+                                  fontSize: 12,
+                                  cursor: trustedAllowlistBusy ? 'wait' : undefined,
                                 }}
                               >
                                 + Quick-Trust Gas Station ({shortAddr(platformGasStationAddr)})
@@ -22247,13 +20366,13 @@ export default function TransactStudio({
                                   )}
                                   <span
                                     style={{
-                                      fontSize: 10,
-                                      padding: '2px 7px',
+                                      fontSize: 10.5,
+                                      padding: '2px 8px',
                                       borderRadius: 999,
                                       background: entry.isExpired
-                                        ? 'rgba(244, 63, 94, 0.16)'
+                                        ? 'rgba(215, 0, 21, 0.10)'
                                         : 'var(--hig-green-soft)',
-                                      color: entry.isExpired ? '#fda4af' : '#6ee7b7',
+                                      color: entry.isExpired ? 'var(--hig-red)' : 'var(--hig-green)',
                                       fontWeight: 600,
                                     }}
                                   >
@@ -22262,6 +20381,7 @@ export default function TransactStudio({
                                 </div>
                                 <button
                                   type="button"
+                                  className="iw-hig-btn-destructive"
                                   disabled={trustedAllowlistBusy || !authSession.passkeyPublicKey}
                                   onClick={() =>
                                     void handleProfileTrustedRecipientAction(
@@ -22270,14 +20390,10 @@ export default function TransactStudio({
                                     )
                                   }
                                   style={{
-                                    padding: '4px 10px',
-                                    borderRadius: 8,
-                                    background: 'rgba(244, 63, 94, 0.12)',
-                                    border: '1px solid rgba(244, 63, 94, 0.3)',
-                                    color: 'var(--hig-red)',
-                                    fontSize: 11,
-                                    fontWeight: 600,
-                                    cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
+                                    minHeight: 30,
+                                    padding: '0 12px',
+                                    fontSize: 12,
+                                    cursor: trustedAllowlistBusy ? 'wait' : undefined,
                                   }}
                                 >
                                   Remove
@@ -22338,6 +20454,7 @@ export default function TransactStudio({
                           authSession.agentCallName || authSession.googleName || null
                         }
                         isMobile={isMobile}
+                        onOpenKycSettings={() => openSettings('kyc', true)}
                         onQuickVaultSend={handleQuickOfframpVaultSend}
                         onOrderCompleted={() => {
                           void refreshProfileVaultData();
@@ -22371,9 +20488,10 @@ export default function TransactStudio({
                           . Incoming deposits are automatically credited to your spendable balance
                           with 0 gas.
                         </div>
-                        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
                           <button
                             type="button"
+                            className="iw-hig-btn-primary"
                             onClick={() => {
                               const target =
                                 authSession.iwalletSuinsName ||
@@ -22384,18 +20502,7 @@ export default function TransactStudio({
                               setCopiedReceiptField(target);
                               setTimeout(() => setCopiedReceiptField(''), 1500);
                             }}
-                            style={{
-                              flex: 1,
-                              minWidth: 200,
-                              background: '#d42b00',
-                              border: '1px solid #d42b00',
-                              color: '#ffffff',
-                              borderRadius: 11,
-                              padding: '10px 14px',
-                              fontWeight: 700,
-                              fontSize: 12.5,
-                              cursor: 'pointer',
-                            }}
+                            style={{ flex: 1, minWidth: 200, minHeight: 40, fontSize: 13 }}
                           >
                             {copiedReceiptField ===
                             (authSession.iwalletSuinsName ||
@@ -22406,18 +20513,10 @@ export default function TransactStudio({
                           </button>
                           <button
                             type="button"
+                            className="iw-hig-btn-secondary"
                             disabled={stagingReceived}
                             onClick={() => handleStageReceivedCoins()}
-                            style={{
-                              background: 'var(--hig-fill-tertiary)',
-                              border: '1px solid var(--hig-separator)',
-                              color: 'var(--hig-label)',
-                              borderRadius: 11,
-                              padding: '10px 14px',
-                              fontWeight: 600,
-                              fontSize: 12,
-                              cursor: 'pointer',
-                            }}
+                            style={{ minHeight: 40 }}
                           >
                             {stagingReceived ? 'Syncing…' : 'Sync Balance'}
                           </button>
@@ -22436,21 +20535,13 @@ export default function TransactStudio({
                               <>
                                 <button
                                   type="button"
+                                  className="iw-hig-btn-secondary"
                                   onClick={() => {
                                     navigator.clipboard.writeText(payUrl);
                                     setCopiedReceiptField(payUrl);
                                     setTimeout(() => setCopiedReceiptField(''), 1500);
                                   }}
-                                  style={{
-                                    background: 'var(--hig-green-soft)',
-                                    border: '1px solid var(--hig-green-border)',
-                                    color: 'var(--hig-green)',
-                                    borderRadius: 11,
-                                    padding: '10px 14px',
-                                    fontWeight: 650,
-                                    fontSize: 12,
-                                    cursor: 'pointer',
-                                  }}
+                                  style={{ minHeight: 40 }}
                                 >
                                   {copiedReceiptField === payUrl
                                     ? '✓ Copied Pay Link'
@@ -22460,18 +20551,8 @@ export default function TransactStudio({
                                   href={payPath}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  style={{
-                                    background: 'var(--hig-surface-secondary)',
-                                    border: '1px solid var(--hig-separator)',
-                                    color: 'var(--hig-label)',
-                                    borderRadius: 11,
-                                    padding: '10px 14px',
-                                    fontWeight: 600,
-                                    fontSize: 12,
-                                    textDecoration: 'none',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                  }}
+                                  className="iw-hig-btn-secondary"
+                                  style={{ minHeight: 40 }}
                                 >
                                   Create Invoice ↗
                                 </a>
@@ -22486,6 +20567,14 @@ export default function TransactStudio({
                   </>
                 )}
 
+                {settingsTab === 'kyc' && (
+                  <KycSettingsPanel
+                    userEmail={authSession.gmail || null}
+                    userDisplayName={authSession.googleName || authSession.agentCallName || null}
+                    isMobile={isMobile}
+                  />
+                )}
+
                 {settingsTab === 'watchers' && (
                   <WatchersSettingsTab
                     onAskAiInChat={(prompt) => {
@@ -22498,7 +20587,6 @@ export default function TransactStudio({
                         setSettingsTab('vault');
                         return;
                       }
-                      if (chain) setTreasuryRail(chain);
                       setSettingsTab('treasury');
                     }}
                     marketAlertsEnabled={marketAlertsEnabled}
@@ -22511,79 +20599,14 @@ export default function TransactStudio({
 
                 {settingsTab === 'treasury' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    <div
-                      role="tablist"
-                      aria-label="Select treasury chain"
-                      style={{
-                        display: 'inline-flex',
-                        alignSelf: 'flex-start',
-                        padding: 3,
-                        borderRadius: 11,
-                        background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
-                        border: `1px solid ${studioTheme.isDark ? '#272730' : '#e5e7eb'}`,
-                        gap: 3,
+                    <SuiMultisigTreasuryTab
+                      activeNetwork={chainNetworks.sui}
+                      onAskAiInChat={(prompt) => {
+                        setComposerDraftInjection({ text: prompt, nonce: Date.now() });
+                        navigateView('chat');
                       }}
-                    >
-                      {([
-                        ['sui', 'Sui MultiSig'],
-                        ['solana', 'Solana Squads V4'],
-                      ] as const).map(([id, label]) => {
-                        const active = treasuryRail === id;
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => setTreasuryRail(id)}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              padding: '6px 14px',
-                              borderRadius: 8,
-                              border: 'none',
-                              fontSize: 12.5,
-                              fontWeight: active ? 650 : 500,
-                              cursor: 'pointer',
-                              background: active ? (studioTheme.isDark ? '#111114' : '#ffffff') : 'transparent',
-                              color: active ? studioTheme.textPrimary : studioTheme.textMuted,
-                              boxShadow: active
-                                ? studioTheme.isDark
-                                  ? '0 1px 4px var(--hig-surface-secondary)'
-                                  : '0 1px 3px rgba(15,23,42,0.08)'
-                                : 'none',
-                            }}
-                          >
-                            {id === 'sui' ? (
-                              <SuiLogo size={13} variant="brand" />
-                            ) : (
-                              <SolanaLogo width={13} variant="gradient" />
-                            )}
-                            <span>{label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {treasuryRail === 'sui' ? (
-                      <SuiMultisigTreasuryTab
-                        activeNetwork={chainNetworks.sui}
-                        onAskAiInChat={(prompt) => {
-                          setComposerDraftInjection({ text: prompt, nonce: Date.now() });
-                          navigateView('chat');
-                        }}
-                        isMobile={isMobile}
-                      />
-                    ) : (
-                      <SquadsTreasuryTab
-                        activeCluster={chainNetworks.solana}
-                        onAskAiInChat={(prompt) => {
-                          setComposerDraftInjection({ text: prompt, nonce: Date.now() });
-                          navigateView('chat');
-                        }}
-                        isMobile={isMobile}
-                      />
-                    )}
+                      isMobile={isMobile}
+                    />
                   </div>
                 )}
 
@@ -22659,7 +20682,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ color: '#fff1ec', fontWeight: 700, fontSize: 15 }}>
+                        <span style={{ color: 'var(--hig-label)', fontWeight: 700, fontSize: 15 }}>
                           Import ZK Key to This Device
                         </span>
                         <span
@@ -23567,7 +21590,7 @@ export default function TransactStudio({
                                 passkeyRebindBusy ||
                                 (Boolean(passkeyRebindStatus?.oldVaultHasFunds) && !acknowledgeOldVaultBalance)
                                   ? 'rgba(255, 255, 255, 0.08)'
-                                  : 'linear-gradient(135deg, #fb3401 0%, #c82500 100%)',
+                                  : 'var(--hig-tint)',
                               border: '1px solid var(--hig-tint-border)',
                               color: 'var(--hig-label)',
                               borderRadius: 11,
@@ -24517,9 +22540,7 @@ export default function TransactStudio({
                   pendingConfirmation ||
                     pendingOwnerSend ||
                     pendingTrustedRecipient ||
-                    pendingSolanaPtbPolicy ||
                     pendingStellarZkIntent ||
-                    pendingSolanaZkIntent ||
                     pendingNearIntentsSwap ||
                     pendingZkIntents.length > 0
                 )}
@@ -24729,9 +22750,9 @@ export default function TransactStudio({
               disabled={signingPolicy}
               style={{
                 flex: 1,
-                background: '#d42b00',
-                color: '#ffffff',
-                border: '1px solid #d42b00',
+                background: 'var(--hig-tint)',
+                color: 'var(--hig-tint-fg, #ffffff)',
+                border: '1px solid var(--hig-tint-border)',
                 borderRadius: 12,
                 fontWeight: 600,
                 fontSize: 13,
@@ -25008,9 +23029,9 @@ export default function TransactStudio({
                 type="submit"
                 disabled={provisioningBot || !effectiveUserAddress}
                 style={{
-                  background: '#d42b00',
-                  color: '#ffffff',
-                  border: '1px solid #d42b00',
+                  background: 'var(--hig-tint)',
+                  color: 'var(--hig-tint-fg, #ffffff)',
+                  border: '1px solid var(--hig-tint-border)',
                   borderRadius: 12,
                   padding: '11px 14px',
                   fontWeight: 600,
@@ -25124,27 +23145,21 @@ export default function TransactStudio({
                 <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--hig-label-secondary)' }}>
                   Send from iWallet
                 </span>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <select
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <AppleOptionPicker
+                    title="Select Asset"
+                    ariaLabel="Asset to send from iWallet"
                     value={transferAsset}
-                    onChange={(e) => setTransferAsset(e.target.value)}
-                    style={{
-                      background: 'var(--hig-surface-secondary)',
-                      border: '1px solid var(--hig-separator)',
-                      borderRadius: 10,
-                      padding: '8px 10px',
-                      color: 'var(--hig-label)',
-                      fontSize: 12,
-                    }}
-                  >
-                    <option value="SUI">SUI</option>
-                    <option value="USDC">USDC</option>
-                    {agentPortfolio.tokens?.map((t) => (
-                      <option key={t.coinType} value={t.symbol}>
-                        {t.symbol}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setTransferAsset(val)}
+                    style={{ width: 112, flexShrink: 0 }}
+                    options={[
+                      { value: 'SUI', label: 'SUI' },
+                      { value: 'USDC', label: 'USDC' },
+                      ...(agentPortfolio.tokens || [])
+                        .filter((t) => t.symbol !== 'SUI' && t.symbol !== 'USDC')
+                        .map((t) => ({ value: t.symbol, label: t.symbol })),
+                    ]}
+                  />
                   <input
                     type="text"
                     value={transferAmount}
@@ -25180,9 +23195,8 @@ export default function TransactStudio({
                   type="submit"
                   disabled={sendingAsset}
                   style={{
-                    background: '#d42b00',
-                    border: '1px solid #d42b00',
-                    color: '#ffffff',
+                    background: 'var(--hig-tint)',
+                    color: 'var(--hig-tint-fg, #ffffff)',
                     borderRadius: 10,
                     padding: '9px 12px',
                     fontWeight: 600,
@@ -25361,7 +23375,7 @@ export default function TransactStudio({
                 }}
               />
               <span style={{ fontSize: 14, fontWeight: 700, letterSpacing: '-0.01em' }}>
-                Multi-Rail Market, Solana Guard & NFT Terminal
+                Multi-Rail Market &amp; NFT Terminal
               </span>
             </div>
             <button
@@ -25377,7 +23391,6 @@ export default function TransactStudio({
             {(
               [
                 ['tokens', '📈 Tokens & DEX'],
-                ['solana', '⚡ Solana · CG'],
                 ['nfts', '🖼️ Sui NFTs'],
                 ['curves', '◈ Curves'],
               ] as const
@@ -25391,7 +23404,7 @@ export default function TransactStudio({
                   style={{
                     flex: 1,
                     background: isTabActive
-                      ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.26), rgba(179, 35, 0, 0.24))'
+                      ? 'var(--hig-tint-soft)'
                       : 'rgba(255,255,255,0.03)',
                     border: isTabActive
                       ? '1px solid var(--hig-tint-border)'
@@ -25413,17 +23426,6 @@ export default function TransactStudio({
           {marketDrawerView === 'tokens' ? (
             <SuiMarketIntelTerminal
               mode="tokens"
-              onAskCopilot={(prompt) => {
-                setActiveDrawer('none');
-                void sendVoiceOrChatPrompt(prompt);
-              }}
-            />
-          ) : marketDrawerView === 'solana' ? (
-            <SolanaRailPanel
-              mode="terminal"
-              isMobile={isMobile}
-              userKey={workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || 'default'}
-              passkeyPublicKey={authSession.passkeyPublicKey || null}
               onAskCopilot={(prompt) => {
                 setActiveDrawer('none');
                 void sendVoiceOrChatPrompt(prompt);
@@ -25512,9 +23514,9 @@ export default function TransactStudio({
               <button
                 onClick={() => setActiveDrawer('launch')}
                 style={{
-                  background: '#d42b00',
-                  color: '#ffffff',
-                  border: '1px solid #d42b00',
+                  background: 'var(--hig-tint)',
+                  color: 'var(--hig-tint-fg, #ffffff)',
+                  border: '1px solid var(--hig-tint-border)',
                   padding: '8px 16px',
                   borderRadius: 999,
                   fontSize: 12,
@@ -25540,7 +23542,7 @@ export default function TransactStudio({
                         onClick={() => setSelectedTokenSymbol(t.token_symbol)}
                         style={{
                           background: isSel
-                            ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.26))'
+                            ? 'var(--hig-tint-soft)'
                             : 'rgba(255,255,255,0.04)',
                           border: isSel
                             ? '1px solid var(--hig-tint-border)'
@@ -25555,7 +23557,7 @@ export default function TransactStudio({
                         }}
                       >
                         ${t.token_symbol}{' '}
-                        {isMine && <span style={{ color: '#ff5c2b' }}>★ </span>}
+                        {isMine && <span style={{ color: 'var(--hig-tint)' }}>★ </span>}
                         <span style={{ opacity: 0.7, fontWeight: 400 }}>
                           ({t.reserveSui.toFixed(2)} SUI)
                         </span>
@@ -25621,7 +23623,7 @@ export default function TransactStudio({
                           href={`${getSuiExplorerBaseUrlClient()}/tx/${activeToken.tunnel_digest}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#ff5c2b', textDecoration: 'underline' }}
+                          style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
                           title={`Open Tunnel Tx: ${activeToken.tunnel_digest}`}
                         >
                           Tunnel Tx ↗
@@ -25662,7 +23664,7 @@ export default function TransactStudio({
                         activeToken.status === 'ACTIVE_TUNNEL'
                           ? 'rgba(52, 211, 153, 0.14)'
                           : 'var(--hig-tint-soft)',
-                      color: activeToken.status === 'ACTIVE_TUNNEL' ? '#34d399' : '#ff8d69',
+                      color: activeToken.status === 'ACTIVE_TUNNEL' ? '#34d399' : 'var(--hig-tint)',
                       border:
                         activeToken.status === 'ACTIVE_TUNNEL'
                           ? '1px solid var(--hig-green-border)'
@@ -25728,7 +23730,7 @@ export default function TransactStudio({
                     }}
                   >
                     <span>Cetus CLMM Graduation Target (500 SUI)</span>
-                    <span style={{ color: '#ff5c2b', fontWeight: 600 }}>
+                    <span style={{ color: 'var(--hig-tint)', fontWeight: 600 }}>
                       {activeToken.graduationProgressPct.toFixed(2)}%
                     </span>
                   </div>
@@ -25745,7 +23747,7 @@ export default function TransactStudio({
                       style={{
                         height: '100%',
                         width: `${Math.max(3, activeToken.graduationProgressPct)}%`,
-                        background: 'linear-gradient(90deg, #b32300, #fb3401, #ff8d69)',
+                        background: 'var(--hig-tint)',
                         borderRadius: 999,
                         transition: 'width 0.4s ease',
                       }}
@@ -25889,13 +23891,13 @@ export default function TransactStudio({
                         style={{
                           background:
                             tradeAmountSui === preset
-                              ? 'rgba(251, 52, 1, 0.2)'
+                              ? 'var(--hig-tint-soft)'
                               : 'rgba(255,255,255,0.05)',
                           border:
                             tradeAmountSui === preset
                               ? '1px solid var(--hig-tint-border)'
                               : '1px solid var(--hig-separator)',
-                          color: tradeAmountSui === preset ? '#ff8d69' : '#cbd5e1',
+                          color: tradeAmountSui === preset ? 'var(--hig-tint)' : '#cbd5e1',
                           padding: '3px 8px',
                           borderRadius: 6,
                           fontSize: 10,
@@ -25992,7 +23994,7 @@ export default function TransactStudio({
                     onClick={() => handleDirectCurveTrade('SELL', activeToken)}
                     style={{
                       flex: 1,
-                      background: 'rgba(179, 35, 0, 0.18)',
+                      background: 'var(--hig-tint-soft)',
                       color: 'var(--hig-tint)',
                       border: '1px solid rgba(255, 92, 43, 0.36)',
                       borderRadius: 10,
@@ -26034,7 +24036,7 @@ export default function TransactStudio({
                     style={{
                       flex: 1,
                       background: activeToken.isGraduated
-                        ? '#d42b00'
+                        ? 'var(--hig-tint)'
                         : 'rgba(255,255,255,0.03)',
                       color: activeToken.isGraduated ? '#ffffff' : '#475569',
                       border: '1px solid var(--hig-separator)',
@@ -26125,7 +24127,7 @@ export default function TransactStudio({
                                         ? '#34d399'
                                         : tr.side === 'SELL'
                                         ? '#f43f5e'
-                                        : '#ff5c2b',
+                                        : 'var(--hig-tint)',
                                   }}
                                 >
                                   {tr.side}
@@ -26288,9 +24290,6 @@ export default function TransactStudio({
               chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
             )}`}
             stellarComingSoon={portfolioSummary.stellarComingSoon}
-            solanaDepositAddress={boundSolanaMainnetAddress}
-            solanaClusterLabel="Solana Mainnet"
-            solanaComingSoon={false}
             payHandle={authSession.iwalletSuinsName || null}
             evmDepositAddress={boundEvmAddress}
             cardanoDepositAddress={boundCardanoAddress}
@@ -26299,22 +24298,34 @@ export default function TransactStudio({
               setVaultChainTab('evm');
               openSettings('vault', true);
             }}
-            onOpenSolanaBind={() => {
-              setOnboardingFlowOpen(false);
-              setVaultChainTab('solana');
-              openSettings('vault', true);
-            }}
             onOpenCardanoBind={() => {
               setOnboardingFlowOpen(false);
               setVaultChainTab('cardano');
               openSettings('vault', true);
             }}
+            onOpenKycSettings={() => {
+              setOnboardingFlowOpen(false);
+              setDepositOpenedFromPortfolio(false);
+              openSettings('kyc', true);
+            }}
+            onBack={
+              depositOpenedFromPortfolio
+                ? () => {
+                    setOnboardingFlowOpen(false);
+                    setDepositOpenedFromPortfolio(false);
+                    setPortfolioModalOpen(true);
+                  }
+                : undefined
+            }
             onQuickVaultSend={handleQuickOfframpVaultSend}
             initialMarketEmailsOptIn={marketUpdateEmailsOptIn}
             initialCashWaitlist={cashOnrampWaitlist}
             isMobile={isMobile}
             onSavePreferences={handleSaveOnboardingPreferences}
-            onClose={() => setOnboardingFlowOpen(false)}
+            onClose={() => {
+              setOnboardingFlowOpen(false);
+              setDepositOpenedFromPortfolio(false);
+            }}
           />
         )}
 
@@ -26336,23 +24347,17 @@ export default function TransactStudio({
           totalUsd={portfolioSummary.totalUsd}
           suiTotalUsd={portfolioSummary.suiTotalUsd}
           stellarTotalUsd={portfolioSummary.stellarTotalUsd}
-          solanaTotalUsd={portfolioSummary.solanaTotalUsd}
           evmTotalUsd={portfolioSummary.evmTotalUsd}
           cardanoTotalUsd={portfolioSummary.cardanoTotalUsd}
           suiNetworkLabel={formatSuiNetworkLabel(chainNetworks.sui)}
           stellarNetworkLabel={formatStellarNetworkLabel(
             chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
           )}
-          solanaClusterLabel="Mainnet"
-          solanaBound={Boolean(boundSolanaMainnetAddress)}
           evmBound={Boolean(boundEvmAddress)}
           cardanoBound={Boolean(boundCardanoAddress)}
           stellarComingSoon={portfolioSummary.stellarComingSoon}
-          solanaComingSoon={false}
           stellarTestingAssets={portfolioSummary.stellarTestingAssets}
           stellarTestingTotalUsd={portfolioSummary.stellarTestingTotalUsd}
-          solanaTestingAssets={portfolioSummary.solanaTestingAssets}
-          solanaTestingTotalUsd={portfolioSummary.solanaTestingTotalUsd}
           assets={portfolioSummary.assets}
           loading={profileHoldingsLoading && allProfileBalances.length === 0}
           isMobile={isMobile}
@@ -26362,10 +24367,14 @@ export default function TransactStudio({
             refreshZeroDeployPortfolios();
           }}
           onOpenDeposit={() => {
+            setDepositOpenedFromPortfolio(true);
             setOnboardingInitialStep('deposit');
             setOnboardingFlowOpen(true);
           }}
-          onOpenCrossChainSwap={() => setNearIntentsModalOpen(true)}
+          onOpenCrossChainSwap={() => {
+            setSwapOpenedFromPortfolio(true);
+            setNearIntentsModalOpen(true);
+          }}
           onOpenVaultSettings={() => openSettings('vault', true)}
           onAskAiPortfolio={() => {
             navigateView('chat');
@@ -26377,21 +24386,32 @@ export default function TransactStudio({
         />
       )}
 
-      {/* NEAR Intents 1Click Cross-Chain Swap Modal (Sui <-> Stellar <-> Solana <-> 39+ Chains) */}
+      {/* NEAR Intents 1Click Cross-Chain Swap Modal (Sui <-> Stellar <-> 39+ Chains) */}
       {authSession && (
         <NearIntentsSwapModal
           open={nearIntentsModalOpen}
           passkeyPublicKey={authSession.passkeyPublicKey || null}
           passkeyAddress={verifiedPasskeyOwner || authSession.passkeyAddress || null}
           stellarDeviceOwner={stellarVault.deviceOwner || null}
-          solanaOwnerAddress={solanaVault.ownerAddress || null}
+          vaultBalances={portfolioSummary.assets}
           isMobile={isMobile}
+          onBack={
+            swapOpenedFromPortfolio
+              ? () => {
+                  setNearIntentsModalOpen(false);
+                  setSwapOpenedFromPortfolio(false);
+                  setPortfolioModalOpen(true);
+                }
+              : undefined
+          }
           onSwapSettled={() => {
             void refreshProfileVaultData(chainNetworks.sui);
             void stellarVault.refreshStellarVault();
-            void solanaVault.refreshSolVault();
           }}
-          onClose={() => setNearIntentsModalOpen(false)}
+          onClose={() => {
+            setNearIntentsModalOpen(false);
+            setSwapOpenedFromPortfolio(false);
+          }}
         />
       )}
 
@@ -26956,10 +24976,10 @@ export default function TransactStudio({
                     style={{
                       background: isBlockedByCheck
                         ? 'rgba(255, 255, 255, 0.12)'
-                        : '#d42b00',
+                        : 'var(--hig-tint)',
                       border: isBlockedByCheck
                         ? '1px solid rgba(253, 164, 175, 0.35)'
-                        : '1px solid #d42b00',
+                        : '1px solid var(--hig-tint-border)',
                       color: '#ffffff',
                       borderRadius: 12,
                       padding: '12px 18px',
@@ -27356,9 +25376,8 @@ export default function TransactStudio({
                     disabled={sweepBusy || !sweepDestinationInput.trim()}
                     onClick={handlePrepareAssetSweep}
                     style={{
-                      background: '#d42b00',
-                      border: '1px solid #d42b00',
-                      color: '#ffffff',
+                      background: 'var(--hig-tint)',
+                      color: 'var(--hig-tint-fg, #ffffff)',
                       borderRadius: 12,
                       padding: '11px 16px',
                       fontSize: 13,
@@ -27496,7 +25515,6 @@ export default function TransactStudio({
                 openSettings('vault', true);
                 return;
               }
-              if (chain) setTreasuryRail(chain);
               openSettings('treasury', true);
             }}
             onOpenFullWatchersSettings={() => openSettings('watchers', true)}

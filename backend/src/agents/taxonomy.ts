@@ -64,20 +64,14 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'render_data_visualization',
     owner: 'market',
-    grantedTo: ['wallet', 'payroll', 'deepbook', 'perps', 'yield', 'prediction', 'launchpad', 'nft', 'policy', 'solana', 'stellar'],
+    grantedTo: ['wallet', 'payroll', 'deepbook', 'perps', 'yield', 'prediction', 'launchpad', 'nft', 'policy', 'stellar'],
     reason: 'read-only Apache ECharts 6 diagram rendering so any specialist can visualize its domain data directly in the conversation',
   },
   {
     tool: 'coingecko_mcp_execute',
     owner: 'market',
-    grantedTo: ['solana', 'stellar'],
-    reason: 'read-only cross-chain CoinGecko Official MCP queries for global market comparisons alongside Solana analytics',
-  },
-  {
-    tool: 'coingecko_mcp_search_docs',
-    owner: 'market',
-    grantedTo: ['solana'],
-    reason: 'read-only CoinGecko Official MCP SDK documentation lookup',
+    grantedTo: ['stellar'],
+    reason: 'read-only cross-chain CoinGecko Official MCP queries for global market comparisons alongside Stellar analytics',
   },
 ];
 
@@ -360,24 +354,6 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'validate_agent_trade',
       'sui_manage_alerts',
       'sui_multisig_treasury',
-    ],
-  },
-  solana: {
-    id: 'solana',
-    kind: 'core',
-    name: 'Solana Rail & CoinGecko Guard Agent',
-    summary:
-      'Isolated Solana ZK Vault PDA, Pinocchio Atomic PTB Router & CoinGecko Analyst AI specialist: audits Solana tokens for rug risks, checks Jupiter quotes against CoinGecko prices, explains why Solana tokens moved, scouts pools via CoinGecko Megafilter, audits Solana RPC treasuries, inspects on-chain Solana Groth16 ZK vaults, and composes/simulates atomic multi-step Solana PTBs with dynamic BalanceDelta/ReturnData piping and cost-optimized compute budgets.',
-    specialization: 'Solana ZK Vault PDAs, Pinocchio Atomic PTBs, and CoinGecko-grounded market risk guardrails',
-    capabilities: [
-      'solana_coingecko_due_diligence',
-      'solana_coingecko_price_guard',
-      'solana_coingecko_why_moved',
-      'solana_coingecko_pool_scout',
-      'solana_treasury_audit',
-      'solana_get_zk_vault',
-      'solana_prepare_zk_transfer',
-      'solana_execute_atomic_ptb',
     ],
   },
   stellar: {
@@ -909,7 +885,6 @@ export type LegacyTurnDomain =
   | 'nft'
   | 'memory_persona'
   | 'sui_guard'
-  | 'solana_rail'
   | 'stellar_rail'
   | 'near_intents'
   | 'naira_onramp'
@@ -1006,7 +981,6 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...pick('policy', ['sui_manage_alerts', 'sui_multisig_treasury']),
       ...pick('wallet', ['sui_treasury_audit']),
     ],
-    solana_rail: [...canonical('solana')],
     stellar_rail: [...canonical('stellar')],
     near_intents: pick('wallet', [
       'near_intents_list_tokens',

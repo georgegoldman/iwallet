@@ -8,7 +8,6 @@ import {
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
   selectNearIntentsSubIntentTools,
-  selectSolanaSubIntentTools,
   selectStellarSubIntentTools,
   type TurnDomain,
 } from '../agent/context-engine.js';
@@ -111,6 +110,9 @@ export interface FastLaneMatch {
   domain: TurnDomain;
 }
 
+const EXPLICIT_PREDICTION_BET_QUERY_RE =
+  /\b(?:prediction\s+markets?|polymarket|kelly(?:\s+sizing)?|on-chain\s+prediction|place\s+a\s+bet|\bbets?\b|\bwagers?\b|yes\s*\/\s*no|\bodds\b)\b/i;
+
 const SINGLE_READ_FAST_LANE_MAP: Partial<Record<TurnDomain, { specialist: AgentId; capability: string }>> = {
   wallet_balance: { specialist: 'wallet', capability: 'check_balance' },
   history: { specialist: 'wallet', capability: 'view_history' },
@@ -120,7 +122,6 @@ const SINGLE_READ_FAST_LANE_MAP: Partial<Record<TurnDomain, { specialist: AgentI
   chart_viz: { specialist: 'market', capability: 'render_chart' },
   nft: { specialist: 'nft', capability: 'monitor_nfts' },
   launchpad_curve: { specialist: 'launchpad', capability: 'token_market_feed' },
-  solana_rail: { specialist: 'solana', capability: 'solana_coingecko_due_diligence' },
   stellar_rail: { specialist: 'stellar', capability: 'stellar_get_zk_vault' },
 };
 
@@ -344,7 +345,6 @@ export function normalizeMisroutedSpotCurveTasks(
 
 const FAST_LANE_COMMIT_CAPABILITIES = new Set<string>([
   'stellar_prepare_zk_transfer',
-  'solana_prepare_zk_transfer',
   'near_intents_prepare_swap',
   'naira_offramp_create',
 ]);
@@ -391,19 +391,9 @@ export function detectReadOnlyFastLane(
   sourceTool?: string,
   selectedNftArtwork?: any
 ): FastLaneMatch | null {
-  // Pure Solana + CoinGecko, Stellar/XLM, and cross-chain NEAR Intents READ-ONLY turns route
+  // Pure Stellar/XLM and cross-chain NEAR Intents READ-ONLY turns route
   // to their isolated specialist before Sui-only fast-paths or `delegate_market_research`.
   const preDomains = classifyTurnDomains(request, history);
-  if (preDomains.size === 1 && preDomains.has('solana_rail')) {
-    const pickedSolTools = selectSolanaSubIntentTools(request, history);
-    const capability = pickedSolTools[0] || 'solana_coingecko_due_diligence';
-    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) return null;
-    return {
-      specialist: 'solana',
-      capability,
-      domain: 'solana_rail',
-    };
-  }
   if (preDomains.size === 1 && preDomains.has('stellar_rail')) {
     const pickedStellarTools = selectStellarSubIntentTools(request);
     const capability = pickedStellarTools[0] || 'stellar_get_zk_vault';
@@ -506,6 +496,14 @@ export function detectReadOnlyFastLane(
   const [onlyDomain] = Array.from(domains);
   if (!onlyDomain) return null;
 
+  if (onlyDomain === 'market_forecast' && EXPLICIT_PREDICTION_BET_QUERY_RE.test(request)) {
+    return {
+      specialist: 'prediction',
+      capability: 'list_prediction_markets',
+      domain: 'market_forecast',
+    };
+  }
+
   if (onlyDomain === 'launchpad_curve') {
     // Only fast-lane explicit read-only bonding curve / token feed requests
     if (!/\b(?:feed|market\s+feed|reserves?|spot\s+price|graduation|bonding\s*curve|launched\s+tokens?|token\s+feed)\b/i.test(request)) {
@@ -547,22 +545,6 @@ export function detectDirectSingleCommitFastLane(
       return {
         id: 'fast_stellar_1',
         specialist: 'stellar',
-        capability,
-        goal: clean,
-        inputs: {},
-        dependsOn: [],
-        kind: 'commit',
-      };
-    }
-    return null;
-  }
-  if (preDomains.size === 1 && preDomains.has('solana_rail')) {
-    const pickedSol = selectSolanaSubIntentTools(clean, history);
-    const capability = pickedSol[0] || 'solana_coingecko_due_diligence';
-    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
-      return {
-        id: 'fast_solana_1',
-        specialist: 'solana',
         capability,
         goal: clean,
         inputs: {},
@@ -625,12 +607,8 @@ export function detectDirectSingleCommitFastLane(
 
   if (clean.length > 160) return null;
   if (DIRECT_COMMIT_COMPOUND_OR_ALIAS_RE.test(clean)) return null;
-  // Never hijack multi-domain Stellar/XLM, Solana/SOL, or cross-chain NEAR Intents requests onto Sui-only direct commits
-  if (
-    preDomains.has('stellar_rail') ||
-    preDomains.has('solana_rail') ||
-    preDomains.has('near_intents')
-  ) {
+  // Never hijack multi-domain Stellar/XLM or cross-chain NEAR Intents requests onto Sui-only direct commits
+  if (preDomains.has('stellar_rail') || preDomains.has('near_intents')) {
     return null;
   }
 
@@ -1079,7 +1057,6 @@ export class OrchestratorScheduler {
       const domains = classifyTurnDomains(input.request, input.history);
       if (
         domains.has('stellar_rail') ||
-        domains.has('solana_rail') ||
         domains.has('near_intents') ||
         isPlatformBuyDiscoveryQuery(input.request) ||
         isConversationalConfirmationOrFollowup(input.request) ||

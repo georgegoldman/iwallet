@@ -17,10 +17,6 @@ import {
   type DeviceStellarOwner,
 } from './stellarZkClient';
 import {
-  proveSolanaSplWithdrawOnDevice,
-  proveSolanaWithdrawOnDevice,
-} from './solanaZkClient';
-import {
   executeStellarPasskeyGuardedActionApi,
   getStellarPasskeyAccountApi,
 } from './stellarPasskeyClient';
@@ -89,26 +85,6 @@ export interface NearIntentsPostBridgeSuiSendClient {
   finalRecipientHandle?: string | null;
   finalRecipientDomain?: string | null;
   finalRecipientDisplay: string;
-}
-
-export interface NearIntentsPostBridgeSolanaSendClient {
-  cluster: 'mainnet-beta';
-  ownerAddress: string;
-  vaultPda: string;
-  treasuryPda: string;
-  isNative: boolean;
-  mintAddress?: string | null;
-  tokenProgramId?: string | null;
-  symbol: 'SOL' | 'USDC';
-  decimals: number;
-  bridgedAmountUi: number;
-  transferAmountUi: number;
-  transferAmountBaseUnits: string;
-  finalRecipientAddress: string;
-  finalRecipientHandle?: string | null;
-  finalRecipientDomain?: string | null;
-  finalRecipientDisplay: string;
-  explorerVaultUrl?: string | null;
 }
 
 export interface StellarSdexSwapPlanClient {
@@ -366,7 +342,6 @@ export async function requestUnifiedSwapQuote(params: {
   recipient?: string;
   refundTo?: string;
   stellarOwnerAddress?: string | null;
-  solanaOwnerAddress?: string | null;
 }): Promise<UnifiedSwapQuoteClient> {
   const res = await backendFetch(`${getBackendBaseUrl()}/api/near-intents/unified-quote`, {
     method: 'POST',
@@ -613,7 +588,6 @@ export async function requestNearIntentsQuote(params: {
   recipient?: string;
   refundTo?: string;
   stellarOwnerAddress?: string | null;
-  solanaOwnerAddress?: string | null;
 }): Promise<NearIntentsQuoteClient> {
   const res = await backendFetch(`${getBackendBaseUrl()}/api/near-intents/quote`, {
     method: 'POST',
@@ -1996,115 +1970,6 @@ export async function executePostBridgeSuiSend(params: {
     transferTxDigest,
     transferExplorerUrl,
   };
-}
-
-/**
- * Automates final 0-gas Solana BN254 Groth16 ZK delivery after NEAR Intents complements a partial
- * Solana AI Vault balance (bridges shortfall into `treasuryPda`, then sends the full transferAmountUi).
- */
-export async function executePostBridgeSolanaSend(params: {
-  postBridge: NearIntentsPostBridgeSolanaSendClient;
-  onStage?: (stage: string) => void;
-  onStepDone?: (completedLine: string) => void;
-}): Promise<{
-  transferSignature: string;
-  transferExplorerUrl: string;
-}> {
-  const { postBridge, onStage, onStepDone } = params;
-  const baseUrl = getBackendBaseUrl();
-  const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const isIndexingLagError = (msg: string) =>
-    /insufficient|not enough|lamports|balance|account not found|0x1\b/i.test(msg);
-
-  onStage?.(`Confirming bridged ${postBridge.symbol} arrival in your Solana AI Vault…`);
-  await waitMs(3_000);
-
-  onStage?.(
-    `Generating Solana BN254 Groth16 ZK proof & sending ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay} (0 Gas)…`
-  );
-
-  let lastErr: Error | null = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      let res: Response;
-      if (postBridge.isNative || !postBridge.mintAddress) {
-        const proof = await proveSolanaWithdrawOnDevice({
-          ownerAddress: postBridge.ownerAddress,
-          vaultPda: postBridge.vaultPda,
-          recipient: postBridge.finalRecipientAddress,
-          amountLamports: BigInt(postBridge.transferAmountBaseUnits),
-        });
-        res = await backendFetch(`${baseUrl}/api/solana/vault/execute-zk-withdraw`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ownerAddress: postBridge.ownerAddress,
-            recipientAddress: postBridge.finalRecipientAddress,
-            amountLamports: postBridge.transferAmountBaseUnits,
-            nonceHex: proof.nonceHex,
-            proofAHex: proof.proofAHex,
-            proofBHex: proof.proofBHex,
-            proofCHex: proof.proofCHex,
-            cluster: postBridge.cluster,
-          }),
-        });
-      } else {
-        const proof = await proveSolanaSplWithdrawOnDevice({
-          ownerAddress: postBridge.ownerAddress,
-          vaultPda: postBridge.vaultPda,
-          mintAddress: postBridge.mintAddress,
-          recipientAddress: postBridge.finalRecipientAddress,
-          amountBaseUnits: BigInt(postBridge.transferAmountBaseUnits),
-          tokenProgramId: postBridge.tokenProgramId || undefined,
-        });
-        res = await backendFetch(`${baseUrl}/api/solana/vault/execute-zk-withdraw-spl`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ownerAddress: postBridge.ownerAddress,
-            mintAddress: postBridge.mintAddress,
-            recipientAddress: postBridge.finalRecipientAddress,
-            amountBaseUnits: postBridge.transferAmountBaseUnits,
-            decimals: postBridge.decimals,
-            nonceHex: proof.nonceHex,
-            proofAHex: proof.proofAHex,
-            proofBHex: proof.proofBHex,
-            proofCHex: proof.proofCHex,
-            tokenProgramId: postBridge.tokenProgramId || undefined,
-            cluster: postBridge.cluster,
-          }),
-        });
-      }
-
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json?.error) {
-        throw new Error(
-          json?.message || json?.error || `Solana BN254 Groth16 transfer of ${postBridge.symbol} rejected.`
-        );
-      }
-
-      const transferSignature = String(json.signature || json.txHash || '').trim();
-      const transferExplorerUrl = String(
-        json.explorerUrl ||
-          (transferSignature ? `https://solscan.io/tx/${transferSignature}` : '')
-      ).trim();
-
-      onStepDone?.(
-        `Sent ${postBridge.transferAmountUi} ${postBridge.symbol} to ${postBridge.finalRecipientDisplay} on Solana (0 Gas)`
-      );
-      return { transferSignature, transferExplorerUrl };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      lastErr = err instanceof Error ? err : new Error(msg);
-      if (attempt < 4 && isIndexingLagError(msg)) {
-        onStage?.(`Waiting for bridged ${postBridge.symbol} finality in your Solana AI Vault…`);
-        await waitMs(3_500);
-        continue;
-      }
-      throw lastErr;
-    }
-  }
-  throw lastErr || new Error('Solana post-bridge delivery failed.');
 }
 
 const PERSISTED_POST_BRIDGE_PREFIX = 'iwallet:pending_post_bridge:v1:';

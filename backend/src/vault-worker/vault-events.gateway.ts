@@ -25,11 +25,8 @@ export interface VaultEventsGatewayDeps {
 
 export interface SystemAlertWsPayload {
   id: string;
-  chain?: 'sui' | 'solana' | 'stellar';
+  chain?: 'sui' | 'stellar';
   source:
-    | 'solana_bg_cron'
-    | 'solana_ai_agent'
-    | 'solana_manual'
     | 'sui_bg_cron'
     | 'sui_ai_agent'
     | 'sui_manual'

@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import AppleOptionPicker from './AppleOptionPicker';
+import { CryptoAssetEmblem } from './CryptoAssetPickerSheet';
 import { backendFetch } from '../lib/backendFetch';
 import {
   executeOwnerDirectSend,
@@ -423,9 +425,8 @@ export function VaultSendAssetsCard({
   return (
     <div
       style={{
-        background:
-          'var(--hig-surface)',
-        border: '1px solid var(--hig-green-border)',
+        background: 'var(--hig-surface)',
+        border: '1px solid var(--hig-separator)',
         borderRadius: 20,
         padding: isMobile ? 18 : 22,
         display: 'flex',
@@ -443,27 +444,27 @@ export function VaultSendAssetsCard({
         }}
       >
         <div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-green)' }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--hig-label)' }}>
             Send Assets (On &amp; Off Platform)
           </div>
-          <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: 'var(--hig-label-secondary)', marginTop: 2 }}>
             Send to any <code>@username</code>, <code>.iwallet.sui</code>, external{' '}
             <code>.sui</code> domain, saved contact, or external <code>0x…</code> Sui address.
           </div>
         </div>
         <span
           style={{
-            fontSize: 10.5,
-            fontWeight: 700,
-            padding: '3px 9px',
+            fontSize: 11,
+            fontWeight: 600,
+            padding: '3px 10px',
             borderRadius: 999,
             background: effectiveUsePasskey
-              ? 'rgba(255, 148, 41, 0.16)'
+              ? 'var(--hig-fill-secondary)'
               : 'var(--hig-green-soft)',
             border: effectiveUsePasskey
-              ? '1px solid rgba(253, 186, 116, 0.42)'
+              ? '1px solid var(--hig-separator)'
               : '1px solid var(--hig-green-border)',
-            color: effectiveUsePasskey ? 'var(--hig-orange)' : 'var(--hig-green)',
+            color: effectiveUsePasskey ? 'var(--hig-label-secondary)' : 'var(--hig-green)',
           }}
         >
           {effectiveUsePasskey ? 'Passkey Direct (No Cap)' : 'ZK Proof (Within Cap)'}
@@ -472,7 +473,7 @@ export function VaultSendAssetsCard({
 
       {/* Recipient input */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-orange)' }}>
+        <label style={{ fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)' }}>
           Recipient (@username, external .sui, or 0x… Sui address)
         </label>
         <input
@@ -483,14 +484,15 @@ export function VaultSendAssetsCard({
           placeholder="0x… or alice.sui or @david"
           style={{
             width: '100%',
+            minHeight: 42,
             boxSizing: 'border-box',
             background: 'var(--hig-surface-secondary)',
             border: '1px solid var(--hig-separator)',
-            borderRadius: 11,
-            padding: '10px 12px',
+            borderRadius: 12,
+            padding: '10px 13px',
             color: 'var(--hig-label)',
-            fontSize: 12.5,
-            fontFamily: 'monospace',
+            fontSize: 13,
+            fontFamily: 'var(--iw-font-mono)',
             outline: 'none',
           }}
         />
@@ -498,47 +500,37 @@ export function VaultSendAssetsCard({
         {/* Quick-pick platform users */}
         {platformUsers.length > 0 && !preparedPasskeySend && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {platformUsers.map((u) => (
-              <button
-                key={u.domain}
-                type="button"
-                disabled={busy}
-                onClick={() => setRecipientInput(u.handle)}
-                style={{
-                  padding: '3px 9px',
-                  borderRadius: 999,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  background:
-                    recipientInput.trim().toLowerCase() === u.handle.toLowerCase()
-                      ? 'var(--hig-green-soft)'
-                      : 'rgba(255, 255, 255, 0.06)',
-                  border:
-                    recipientInput.trim().toLowerCase() === u.handle.toLowerCase()
-                      ? '1px solid var(--hig-green-border)'
-                      : '1px solid var(--hig-separator)',
-                  color: 'var(--hig-label)',
-                  cursor: 'pointer',
-                }}
-              >
-                {u.handle}
-              </button>
-            ))}
+            {platformUsers.map((u) => {
+              const active = recipientInput.trim().toLowerCase() === u.handle.toLowerCase();
+              return (
+                <button
+                  key={u.domain}
+                  type="button"
+                  className="iw-hig-chip"
+                  data-active={active ? 'true' : 'false'}
+                  disabled={busy}
+                  onClick={() => setRecipientInput(u.handle)}
+                  style={{ minHeight: 28, padding: '0 10px', fontSize: 11.5 }}
+                >
+                  {u.handle}
+                </button>
+              );
+            })}
           </div>
         )}
 
         {/* Live on-chain verification badge */}
         {resolvingRecipient && (
           <div style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>
-            Verifying recipient on Sui Testnet…
+            Verifying recipient on Sui…
           </div>
         )}
         {!resolvingRecipient && resolvedRecipient && resolvedRecipient.status !== 'empty' && (
           <div
             style={{
-              borderRadius: 10,
-              padding: '7px 10px',
-              fontSize: 11.5,
+              borderRadius: 11,
+              padding: '8px 11px',
+              fontSize: 12,
               lineHeight: 1.45,
               display: 'flex',
               justifyContent: 'space-between',
@@ -547,19 +539,19 @@ export function VaultSendAssetsCard({
               flexWrap: 'wrap',
               background: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? 'var(--hig-tint-soft)'
+                  ? 'var(--hig-fill-tertiary)'
                   : 'var(--hig-green-soft)'
-                : 'rgba(244, 63, 94, 0.12)',
+                : 'rgba(215, 0, 21, 0.08)',
               border: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? '1px solid var(--hig-tint-border)'
+                  ? '1px solid var(--hig-separator)'
                   : '1px solid var(--hig-green-border)'
-                : '1px solid rgba(244, 63, 94, 0.35)',
+                : '1px solid rgba(215, 0, 21, 0.28)',
               color: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? '#ffddd1'
-                  : '#a7f3d0'
-                : '#fda4af',
+                  ? 'var(--hig-label)'
+                  : 'var(--hig-green)'
+                : 'var(--hig-red)',
             }}
           >
             <span>
@@ -614,17 +606,9 @@ export function VaultSendAssetsCard({
               resolvedRecipient.suggestions?.[0] && (
                 <button
                   type="button"
+                  className="iw-hig-btn-secondary"
                   onClick={() => setRecipientInput(resolvedRecipient.suggestions![0].name)}
-                  style={{
-                    background: 'rgba(16, 185, 129, 0.2)',
-                    border: '1px solid var(--hig-green-border)',
-                    color: 'var(--hig-green)',
-                    borderRadius: 7,
-                    padding: '3px 9px',
-                    fontSize: 11,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
+                  style={{ minHeight: 28, padding: '0 10px', fontSize: 11.5 }}
                 >
                   Use @{resolvedRecipient.suggestions[0].label}
                 </button>
@@ -642,40 +626,33 @@ export function VaultSendAssetsCard({
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-orange)' }}>Asset</label>
-          <select
+          <label style={{ fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)' }}>Asset</label>
+          <AppleOptionPicker
+            title="Select Asset"
+            ariaLabel="Select asset to send"
             disabled={busy || Boolean(preparedPasskeySend)}
             value={selectedBalance?.coinType || ''}
-            onChange={(e) => {
-              setSelectedCoinType(e.target.value);
+            onChange={(val) => {
+              setSelectedCoinType(val);
               setSendAll(false);
             }}
-            style={{
-              background: 'var(--hig-surface-secondary)',
-              border: '1px solid var(--hig-separator)',
-              borderRadius: 11,
-              padding: '10px 11px',
-              color: 'var(--hig-label)',
-              fontSize: 12.5,
-              fontWeight: 600,
-              outline: 'none',
-            }}
-          >
-            {(nonZeroBalances.length > 0 ? nonZeroBalances : balances).map((b) => (
-              <option
-                key={b.coinType}
-                value={b.coinType}
-                style={{ background: '#141218', color: 'var(--hig-label)' }}
-              >
-                {b.symbol} — {b.formattedBalance}
-              </option>
-            ))}
-          </select>
+            options={(nonZeroBalances.length > 0 ? nonZeroBalances : balances).map((b) => ({
+              value: b.coinType,
+              label: b.symbol,
+              subtitle: `Balance: ${b.formattedBalance}`,
+              icon: <CryptoAssetEmblem symbol={b.symbol} chain="sui" size={22} showChainBadge={false} />,
+              trailing: (
+                <span style={{ fontSize: 12, fontFamily: 'var(--iw-font-mono)', color: 'var(--hig-label-secondary)' }}>
+                  {b.formattedBalance}
+                </span>
+              ),
+            }))}
+          />
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-orange)' }}>
+            <label style={{ fontSize: 12, fontWeight: 560, color: 'var(--hig-label-secondary)' }}>
               Amount ({selectedBalance?.symbol || 'SUI'})
             </label>
             <div style={{ display: 'flex', gap: 4 }}>
@@ -687,21 +664,11 @@ export function VaultSendAssetsCard({
                 <button
                   key={q.label}
                   type="button"
+                  className="iw-hig-chip"
+                  data-active={q.pct === 1 && sendAll ? 'true' : 'false'}
                   disabled={busy || Boolean(preparedPasskeySend) || availableHuman <= 0}
                   onClick={() => applyPercent(q.pct)}
-                  style={{
-                    background:
-                      q.pct === 1 && sendAll
-                        ? 'rgba(16, 185, 129, 0.28)'
-                        : 'rgba(255, 255, 255, 0.08)',
-                    border: '1px solid var(--hig-separator)',
-                    color: 'var(--hig-orange)',
-                    borderRadius: 6,
-                    padding: '2px 7px',
-                    fontSize: 10,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
+                  style={{ minHeight: 24, padding: '0 9px', fontSize: 10.5 }}
                 >
                   {q.label}
                 </button>
@@ -756,7 +723,7 @@ export function VaultSendAssetsCard({
                 autonomously via ZK proof with zero Passkey validation.
               </span>
             ) : exceedsAgentCap ? (
-              <span style={{ color: '#fcd34d' }}>
+              <span style={{ color: 'var(--hig-orange)' }}>
                 Exceeds remaining agent limit (
                 {formatTrimmedAmount(remainingPolicyInfo.remainingHuman, selectedBalance.decimals) ||
                   '0'}{' '}
@@ -782,10 +749,10 @@ export function VaultSendAssetsCard({
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
+                gap: 6,
                 cursor: 'pointer',
-                color: 'var(--hig-orange)',
-                fontWeight: 600,
+                color: 'var(--hig-label)',
+                fontWeight: 560,
               }}
             >
               <input
@@ -793,6 +760,7 @@ export function VaultSendAssetsCard({
                 checked={forcePasskeyMode}
                 disabled={busy}
                 onChange={(e) => setForcePasskeyMode(e.target.checked)}
+                style={{ accentColor: 'var(--hig-tint)' }}
               />
               <span>Sign directly with Passkey</span>
             </label>
@@ -852,21 +820,10 @@ export function VaultSendAssetsCard({
       {!effectiveUsePasskey ? (
         <button
           type="button"
+          className="iw-hig-btn-primary"
           disabled={!canAct}
           onClick={() => void handleZkSend()}
-          style={{
-            width: '100%',
-            background: canAct
-              ? '#d42b00'
-              : 'rgba(255, 255, 255, 0.08)',
-            border: canAct ? '1px solid #d42b00' : 'none',
-            color: canAct ? '#ffffff' : '#94a3b8',
-            borderRadius: 12,
-            padding: '11px 16px',
-            fontSize: 13,
-            fontWeight: 700,
-            cursor: busy ? 'wait' : canAct ? 'pointer' : 'not-allowed',
-          }}
+          style={{ width: '100%', cursor: busy ? 'wait' : undefined }}
         >
           {busy
             ? 'Proving & Sending…'
@@ -877,22 +834,10 @@ export function VaultSendAssetsCard({
       ) : !preparedPasskeySend ? (
         <button
           type="button"
+          className="iw-hig-btn-primary"
           disabled={!canAct || !passkeyPublicKey}
           onClick={() => void handlePreparePasskeySend()}
-          style={{
-            width: '100%',
-            background:
-              canAct && passkeyPublicKey
-                ? '#d42b00'
-                : 'rgba(255, 255, 255, 0.08)',
-            border: canAct && passkeyPublicKey ? '1px solid #d42b00' : 'none',
-            color: canAct && passkeyPublicKey ? '#ffffff' : '#94a3b8',
-            borderRadius: 12,
-            padding: '11px 16px',
-            fontSize: 13,
-            fontWeight: 700,
-            cursor: busy ? 'wait' : canAct && passkeyPublicKey ? 'pointer' : 'not-allowed',
-          }}
+          style={{ width: '100%', cursor: busy ? 'wait' : undefined }}
         >
           {busy
             ? 'Building Sponsored Transaction…'
@@ -906,10 +851,10 @@ export function VaultSendAssetsCard({
             style={{
               background: 'var(--hig-tint-soft)',
               border: '1px solid var(--hig-tint-border)',
-              borderRadius: 10,
-              padding: '8px 11px',
-              fontSize: 11.5,
-              color: 'var(--hig-tint)',
+              borderRadius: 12,
+              padding: '9px 12px',
+              fontSize: 12,
+              color: 'var(--hig-label)',
               lineHeight: 1.45,
             }}
           >
@@ -921,36 +866,19 @@ export function VaultSendAssetsCard({
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
+              className="iw-hig-btn-primary"
               disabled={busy}
               onClick={() => void handleExecutePasskeySend()}
-              style={{
-                flex: 1,
-                background: '#d42b00',
-                border: '1px solid #d42b00',
-                color: '#ffffff',
-                borderRadius: 12,
-                padding: '11px 16px',
-                fontSize: 13,
-                fontWeight: 700,
-                cursor: busy ? 'wait' : 'pointer',
-              }}
+              style={{ flex: 1, cursor: busy ? 'wait' : undefined }}
             >
               {busy ? 'Signing with Passkey & Sending…' : '2. Authenticate Passkey & Send ↗'}
             </button>
             <button
               type="button"
+              className="iw-hig-btn-secondary"
               disabled={busy}
               onClick={() => setPreparedPasskeySend(null)}
-              style={{
-                background: 'var(--hig-fill-tertiary)',
-                border: '1px solid var(--hig-separator)',
-                color: 'var(--hig-orange)',
-                borderRadius: 12,
-                padding: '11px 14px',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
+              style={{ minHeight: 44, padding: '0 18px' }}
             >
               Edit
             </button>

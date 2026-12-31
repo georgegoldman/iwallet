@@ -7,7 +7,6 @@
  */
 
 export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
-export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
 export type StellarNetworkId = 'testnet' | 'mainnet';
 
 function stripQuotes(raw: string | undefined): string {
@@ -25,17 +24,6 @@ export function normalizeSuiNetworkClient(
   if (clean === 'mainnet') return 'mainnet';
   if (clean === 'devnet') return 'devnet';
   if (clean === 'testnet') return 'testnet';
-  return fallback;
-}
-
-export function normalizeSolanaClusterClient(
-  raw: string | undefined | null,
-  fallback: SolanaClusterId = 'devnet'
-): SolanaClusterId {
-  const clean = stripQuotes(raw ?? undefined).toLowerCase();
-  if (clean === 'mainnet' || clean === 'mainnet-beta') return 'mainnet-beta';
-  if (clean === 'testnet') return 'testnet';
-  if (clean === 'devnet') return 'devnet';
   return fallback;
 }
 
@@ -62,11 +50,6 @@ export const GOOGLE_REDIRECT_URI =
 export const NEXT_PUBLIC_SUI_NETWORK: SuiNetworkId = normalizeSuiNetworkClient(
   process.env.NEXT_PUBLIC_SUI_NETWORK,
   'mainnet'
-);
-
-export const NEXT_PUBLIC_SOLANA_CLUSTER: SolanaClusterId = normalizeSolanaClusterClient(
-  process.env.NEXT_PUBLIC_SOLANA_CLUSTER,
-  'devnet'
 );
 
 // Per-network Sui package IDs (Next.js requires static property access on `process.env.NEXT_PUBLIC_*`)
@@ -163,35 +146,6 @@ export const NEXT_PUBLIC_IWALLET_STRUCT_PACKAGE_ID =
 
 export const NEXT_PUBLIC_SUINS_PARENT_DOMAIN =
   stripQuotes(process.env.NEXT_PUBLIC_SUINS_PARENT_DOMAIN) || 'iwallet.sui';
-
-// Solana standard runtime program IDs (overridable via NEXT_PUBLIC_* env vars)
-export const SOLANA_SPL_TOKEN_PROGRAM_ID =
-  stripQuotes(process.env.NEXT_PUBLIC_SOLANA_SPL_TOKEN_PROGRAM_ID) ||
-  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-
-export const SOLANA_TOKEN_2022_PROGRAM_ID =
-  stripQuotes(process.env.NEXT_PUBLIC_SOLANA_TOKEN_2022_PROGRAM_ID) ||
-  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
-
-export const SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID =
-  stripQuotes(process.env.NEXT_PUBLIC_SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID) ||
-  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
-
-const SOLANA_USDC_MINT_BY_CLUSTER: Record<SolanaClusterId, string> = {
-  devnet:
-    stripQuotes(process.env.NEXT_PUBLIC_SOLANA_USDC_MINT_DEVNET) ||
-    '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
-  testnet:
-    stripQuotes(process.env.NEXT_PUBLIC_SOLANA_USDC_MINT_TESTNET) ||
-    '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
-  'mainnet-beta':
-    stripQuotes(process.env.NEXT_PUBLIC_SOLANA_USDC_MINT_MAINNET) ||
-    'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
-};
-
-export function getSolanaUsdcMintClient(cluster: SolanaClusterId = NEXT_PUBLIC_SOLANA_CLUSTER): string {
-  return SOLANA_USDC_MINT_BY_CLUSTER[cluster];
-}
 
 export const NEXT_PUBLIC_STELLAR_NETWORK: StellarNetworkId = normalizeStellarNetworkClient(
   process.env.NEXT_PUBLIC_STELLAR_NETWORK,

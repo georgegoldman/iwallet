@@ -1,15 +1,14 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import AppleOptionPicker from './AppleOptionPicker';
+import { ChainIcon, CryptoAssetEmblem } from './CryptoAssetPickerSheet';
 import { TokenLogo, type SupportedTokenLogoId } from './TokenLogo';
 import {
   ZERO_DEPLOY_EVM_CHAINS,
   bindZeroDeployEvmAccount,
-  bindZeroDeploySolanaAccount,
   fetchMyZeroDeployEvmAccount,
-  fetchMyZeroDeploySolanaAccount,
   fetchZeroDeployEvmPortfolio,
-  fetchZeroDeploySolanaStatus,
   isValidEvmAddress,
   prepareZeroDeployEvmTransfer,
   sendPreparedEvmTransferViaInjectedWallet,
@@ -52,22 +51,11 @@ interface EvmChainSnapshot {
   error?: string;
 }
 
-interface SolanaBalanceRow {
-  symbol: string;
-  decimals: number;
-  isNative: boolean;
-  mint: string | null;
-  rawBalance: string;
-  balance: number;
-}
-
 export interface ZeroDeployMultiChainCardProps {
-  mode: 'evm' | 'solana_mainnet' | 'cardano_mainnet';
+  mode: 'evm' | 'cardano_mainnet';
   payHandle?: string | null;
-  existingSolanaAddress?: string | null;
   isMobile?: boolean;
   onEvmBoundChange?: (address: string | null) => void;
-  onSolanaBoundChange?: (address: string | null) => void;
   onCardanoBoundChange?: (address: string | null) => void;
 }
 
@@ -134,10 +122,8 @@ function ExternalArrowIcon() {
 export default function ZeroDeployMultiChainCard({
   mode,
   payHandle,
-  existingSolanaAddress,
   isMobile = false,
   onEvmBoundChange,
-  onSolanaBoundChange,
   onCardanoBoundChange,
 }: ZeroDeployMultiChainCardProps) {
   const cleanHandle = String(payHandle || '')
@@ -168,12 +154,6 @@ export default function ZeroDeployMultiChainCard({
     explorerUrl: string;
     feeText: string;
   } | null>(null);
-
-  // Solana Mainnet state
-  const [solAddress, setSolAddress] = useState<string | null>(null);
-  const [solManualInput, setSolManualInput] = useState(existingSolanaAddress || '');
-  const [solBalances, setSolBalances] = useState<SolanaBalanceRow[]>([]);
-  const [solSquadsId, setSolSquadsId] = useState<string | null>(null);
 
   // Cardano Mainnet state ($0 Deploy + CIP-30)
   const [adaAddress, setAdaAddress] = useState<string | null>(null);
@@ -225,47 +205,6 @@ export default function ZeroDeployMultiChainCard({
     }
   }, [onEvmBoundChange]);
 
-  const loadSolanaMainnet = useCallback(
-    async (ownerOverride?: string | null) => {
-      setLoading(true);
-      setError(null);
-      try {
-        if (!ownerOverride) {
-          const mine = await fetchMyZeroDeploySolanaAccount('mainnet-beta');
-          if (mine.bound && mine.address) {
-            setSolAddress(mine.address);
-            setSolManualInput(mine.address);
-            onSolanaBoundChange?.(mine.address);
-            setSolSquadsId(mine.preDeployedInfrastructure?.squadsV4ProgramId || null);
-            if (Array.isArray(mine.portfolio?.balances)) {
-              setSolBalances(mine.portfolio.balances as SolanaBalanceRow[]);
-            } else {
-              setSolBalances([]);
-            }
-            return;
-          }
-          setSolAddress(null);
-          setSolBalances([]);
-          const status = await fetchZeroDeploySolanaStatus(undefined, 'mainnet-beta').catch(() => null);
-          setSolSquadsId(status?.preDeployedInfrastructure?.squadsV4ProgramId || null);
-          return;
-        }
-        const res = await fetchZeroDeploySolanaStatus(ownerOverride, 'mainnet-beta');
-        setSolSquadsId(res?.preDeployedInfrastructure?.squadsV4ProgramId || null);
-        if (Array.isArray(res?.portfolio?.balances)) {
-          setSolBalances(res.portfolio.balances as SolanaBalanceRow[]);
-        } else {
-          setSolBalances([]);
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to load Solana Mainnet status.');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [onSolanaBoundChange]
-  );
-
   const loadCardanoMainnet = useCallback(
     async (addrOverride?: string | null) => {
       setLoading(true);
@@ -299,12 +238,10 @@ export default function ZeroDeployMultiChainCard({
   useEffect(() => {
     if (mode === 'evm') {
       void loadEvmAccount();
-    } else if (mode === 'solana_mainnet') {
-      void loadSolanaMainnet();
     } else {
       void loadCardanoMainnet();
     }
-  }, [mode, loadEvmAccount, loadSolanaMainnet, loadCardanoMainnet]);
+  }, [mode, loadEvmAccount, loadCardanoMainnet]);
 
   const handleBindEvmAddress = async (rawAddr: string) => {
     setError(null);
@@ -407,57 +344,6 @@ export default function ZeroDeployMultiChainCard({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Transfer could not be completed.');
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleBindSolanaAddress = async (rawAddr: string) => {
-    setError(null);
-    setSuccessMsg(null);
-    const clean = rawAddr.trim();
-    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean)) {
-      setError('Enter a valid base58 Solana Mainnet address.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await bindZeroDeploySolanaAccount(clean, 'mainnet-beta');
-      setSolAddress(clean);
-      setSolManualInput(clean);
-      setShowManualInput(false);
-      onSolanaBoundChange?.(clean);
-      setSuccessMsg(
-        `Activated on Solana Mainnet.${res?.handle ? ` Live on /pay/@${res.handle}.` : ''}`
-      );
-      await loadSolanaMainnet(clean);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to bind Solana address.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleConnectInjectedSolanaWallet = async () => {
-    setError(null);
-    setSuccessMsg(null);
-    const solana =
-      typeof window !== 'undefined'
-        ? (window as unknown as { solana?: any; phantom?: { solana?: any } }).phantom?.solana ||
-          (window as unknown as { solana?: any }).solana
-        : null;
-    if (!solana || typeof solana.connect !== 'function') {
-      setShowManualInput(true);
-      setError('No browser Solana wallet detected. Paste your base58 Solana address below.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const resp = await solana.connect();
-      const pubkey = resp?.publicKey?.toBase58?.() || solana.publicKey?.toBase58?.();
-      if (!pubkey) throw new Error('Wallet did not expose a public key.');
-      await handleBindSolanaAddress(pubkey);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Wallet connection was cancelled.');
       setBusy(false);
     }
   };
@@ -583,7 +469,7 @@ export default function ZeroDeployMultiChainCard({
     borderRadius: 'var(--hig-radius-pill, 9999px)',
     border: 'none',
     background: 'var(--hig-tint)',
-    color: '#ffffff',
+    color: 'var(--hig-tint-fg, #ffffff)',
     fontSize: 14,
     fontWeight: 600,
     letterSpacing: '-0.01em',
@@ -1022,242 +908,6 @@ export default function ZeroDeployMultiChainCard({
   }
 
   // ===========================================================================
-  // MODE: Solana Mainnet ($0 Deploy)
-  // ===========================================================================
-  if (mode === 'solana_mainnet') {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div style={sectionHeaderLabel}>Solana Mainnet · Zero-Deploy</div>
-        <div style={groupCard}>
-          <div
-            style={{
-              padding: isMobile ? 16 : 20,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 14,
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 12,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <TokenLogo token="SOLANA" size={32} />
-                <div>
-                  <div
-                    style={{
-                      fontSize: 16,
-                      fontWeight: 650,
-                      letterSpacing: '-0.015em',
-                      color: 'var(--hig-label)',
-                    }}
-                  >
-                    Solana Mainnet
-                  </div>
-                  <div style={{ fontSize: 13, color: 'var(--hig-label-secondary)', marginTop: 1 }}>
-                    Receive SOL, USDC, and USDT at $0 deployment cost
-                  </div>
-                </div>
-              </div>
-              <span
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  color: solAddress ? 'var(--hig-green)' : 'var(--hig-label-tertiary)',
-                }}
-              >
-                {solAddress ? 'Active' : 'Not set up'}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleConnectInjectedSolanaWallet()}
-                style={primaryBtn}
-              >
-                {busy
-                  ? 'Connecting…'
-                  : solAddress
-                    ? 'Switch Solana Wallet'
-                    : 'Connect Phantom / Solflare'}
-              </button>
-              {existingSolanaAddress && existingSolanaAddress !== solAddress && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleBindSolanaAddress(existingSolanaAddress)}
-                  style={secondaryBtn}
-                >
-                  Use iWallet Key ({shortAddr(existingSolanaAddress)})
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowManualInput((v) => !v)}
-                style={secondaryBtn}
-              >
-                {showManualInput ? 'Hide Address Field' : 'Paste Address'}
-              </button>
-            </div>
-
-            {showManualInput && (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <input
-                  type="text"
-                  value={solManualInput}
-                  onChange={(e) => setSolManualInput(e.target.value)}
-                  placeholder="Paste Solana Mainnet base58 address"
-                  style={{ ...inputStyle, flex: 1, minWidth: 220, fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
-                />
-                <button
-                  type="button"
-                  disabled={busy || !solManualInput.trim()}
-                  onClick={() => void handleBindSolanaAddress(solManualInput)}
-                  style={secondaryBtn}
-                >
-                  Save
-                </button>
-              </div>
-            )}
-
-            {error && (
-              <div style={{ fontSize: 13, color: 'var(--hig-red)', lineHeight: 1.45 }}>
-                {error}
-              </div>
-            )}
-            {successMsg && (
-              <div style={{ fontSize: 13, color: 'var(--hig-green)', lineHeight: 1.45 }}>
-                {successMsg}
-              </div>
-            )}
-          </div>
-
-          {solAddress && (
-            <div style={{ borderTop: '1px solid var(--hig-separator)' }}>
-              <div
-                style={{
-                  padding: '13px 18px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                  borderBottom: '1px solid var(--hig-separator)',
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12, color: 'var(--hig-label-tertiary)' }}>Address</div>
-                  <div
-                    style={{
-                      fontFamily: 'var(--iw-font-mono)',
-                      fontSize: 13,
-                      color: 'var(--hig-label)',
-                      marginTop: 2,
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    {shortAddr(solAddress)}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    onClick={() => copyText('sol-addr', solAddress)}
-                    style={compactActionBtn}
-                  >
-                    {copiedKey === 'sol-addr' ? 'Copied' : 'Copy'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void loadSolanaMainnet(solAddress)}
-                    aria-label="Refresh Solana balances"
-                    style={compactActionBtn}
-                  >
-                    <RefreshIcon />
-                  </button>
-                </div>
-              </div>
-
-              {solBalances.map((b, idx) => (
-                <div
-                  key={b.symbol}
-                  style={{
-                    padding: '12px 18px',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    borderBottom:
-                      idx < solBalances.length - 1 || solSquadsId
-                        ? '1px solid var(--hig-separator)'
-                        : 'none',
-                  }}
-                >
-                  <span style={{ fontSize: 14, fontWeight: 550, color: 'var(--hig-label)' }}>
-                    {b.symbol}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: 'var(--iw-font-mono)',
-                      fontSize: 14,
-                      fontWeight: 600,
-                      color: b.balance > 0 ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
-                    }}
-                  >
-                    {b.balance}
-                  </span>
-                </div>
-              ))}
-
-              {solSquadsId && (
-                <div
-                  style={{
-                    padding: '11px 18px',
-                    fontSize: 12,
-                    color: 'var(--hig-label-tertiary)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <span>Squads v4 Mainnet · {shortAddr(solSquadsId)}</span>
-                  {payPath && (
-                    <a
-                      href={payPath}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{
-                        color: 'var(--hig-tint)',
-                        textDecoration: 'none',
-                        fontWeight: 550,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                      }}
-                    >
-                      <span>{payPath}</span>
-                      <ExternalArrowIcon />
-                    </a>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // ===========================================================================
   // MODE: EVM Mainnets (BNB Chain · Base · Polygon · Arbitrum — $0 Deploy)
   // ===========================================================================
   const selectedChainMeta =
@@ -1479,35 +1129,35 @@ export default function ZeroDeployMultiChainCard({
                   gap: 8,
                 }}
               >
-                <select
+                <AppleOptionPicker
+                  title="Select Network"
+                  ariaLabel="Select EVM network"
                   value={sendChain}
-                  onChange={(e) => {
-                    const next = e.target.value as ZeroDeployEvmChainId;
+                  onChange={(val) => {
+                    const next = val as ZeroDeployEvmChainId;
                     setSendChain(next);
                     const meta = EVM_CHAIN_ORDER.find((c) => c.id === next);
                     if (meta && !meta.assets.includes(sendAsset)) {
                       setSendAsset(meta.assets[0]!);
                     }
                   }}
-                  style={inputStyle}
-                >
-                  {EVM_CHAIN_ORDER.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-                <select
+                  options={EVM_CHAIN_ORDER.map((c) => ({
+                    value: c.id,
+                    label: c.label,
+                    icon: <ChainIcon chain={c.id} size={18} />,
+                  }))}
+                />
+                <AppleOptionPicker
+                  title="Select Asset"
+                  ariaLabel="Select EVM asset"
                   value={sendAsset}
-                  onChange={(e) => setSendAsset(e.target.value)}
-                  style={inputStyle}
-                >
-                  {selectedChainMeta.assets.map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSendAsset(val)}
+                  options={selectedChainMeta.assets.map((a) => ({
+                    value: a,
+                    label: a,
+                    icon: <CryptoAssetEmblem symbol={a} chain={sendChain} size={20} showChainBadge={false} />,
+                  }))}
+                />
               </div>
               <div
                 style={{

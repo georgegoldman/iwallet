@@ -24,7 +24,7 @@ export interface GradedOutcomeClient {
 export interface GradedPredictionMarketClient {
   id: string;
   slug: string;
-  venue: 'polymarket' | 'sui' | 'solana';
+  venue: 'polymarket' | 'sui';
   chainLabel: string;
   question: string;
   category: string;
@@ -73,7 +73,7 @@ export interface GradedPredictionMarketClient {
       chancesSummary: string;
       bullCase: string;
       bearCase: string;
-      executionChains: Array<'sui' | 'solana' | 'polygon'>;
+      executionChains: Array<'sui' | 'stellar' | 'polygon'>;
     };
   };
 }
@@ -104,9 +104,9 @@ function formatCompactUsd(v: number): string {
 function gradePalette(grade: string, isDark: boolean) {
   if (grade === 'S') {
     return {
-      bg: isDark ? 'var(--hig-tint-soft)' : '#ffefe9',
-      border: isDark ? 'rgba(251, 52, 1, 0.36)' : 'rgba(251, 52, 1, 0.3)',
-      color: isDark ? '#ff8d69' : '#d42b00',
+      bg: isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
+      border: isDark ? 'var(--hig-tint-border)' : 'var(--hig-tint-soft)',
+      color: isDark ? 'var(--hig-tint)' : 'var(--hig-tint)',
     };
   }
   if (grade === 'A') {
@@ -171,7 +171,7 @@ export default function PredictionMarketBoardCard({
     () => board.featuredMarketId || (board.markets?.length === 1 ? board.markets[0]!.id : null)
   );
   const [selectedSide, setSelectedSide] = useState<'YES' | 'NO'>('YES');
-  const [selectedChain, setSelectedChain] = useState<'sui' | 'solana' | 'polygon'>('sui');
+  const [selectedChain, setSelectedChain] = useState<'sui' | 'polygon'>('sui');
   const [stakeUsd, setStakeUsd] = useState<string>('25');
 
   const queryLiveMarkets = useCallback(
@@ -241,7 +241,7 @@ export default function PredictionMarketBoardCard({
                 width: 7,
                 height: 7,
                 borderRadius: '50%',
-                background: '#fb3401',
+                background: 'var(--hig-tint)',
                 boxShadow: '0 0 8px rgba(16, 185, 129, 0.65)',
               }}
             />
@@ -604,7 +604,7 @@ export default function PredictionMarketBoardCard({
                         {m.grading.aiAnalysis.chancesSummary}
                       </div>
                       <div style={{ fontSize: 11.5, color: mutedText, lineHeight: 1.45 }}>
-                        <strong style={{ color: isDark ? '#ff8d69' : '#d42b00' }}>Edge:</strong> {m.grading.aiAnalysis.bullCase}
+                        <strong style={{ color: isDark ? 'var(--hig-tint)' : 'var(--hig-tint)' }}>Edge:</strong> {m.grading.aiAnalysis.bullCase}
                       </div>
                       <div style={{ fontSize: 11.5, color: mutedText, lineHeight: 1.45 }}>
                         <strong style={{ color: '#f59e0b' }}>Risk:</strong> {m.grading.aiAnalysis.bearCase}
@@ -632,7 +632,7 @@ export default function PredictionMarketBoardCard({
                               style={{
                                 height: '100%',
                                 width: `${Math.max(6, Math.min(100, f.score))}%`,
-                                background: f.score >= 75 ? '#fb3401' : f.score >= 55 ? (isDark ? '#e4e4e7' : '#111827') : '#94a3b8',
+                                background: f.score >= 75 ? 'var(--hig-tint)' : f.score >= 55 ? (isDark ? '#e4e4e7' : '#111827') : '#94a3b8',
                                 borderRadius: 999,
                               }}
                             />
@@ -685,7 +685,7 @@ export default function PredictionMarketBoardCard({
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                           <span style={{ fontSize: 11, color: mutedText }}>Chain:</span>
-                          {(['sui', 'solana', 'polygon'] as const).map((ch) => {
+                          {(['sui', 'polygon'] as const).map((ch) => {
                             const active = selectedChain === ch;
                             return (
                               <button
@@ -719,9 +719,9 @@ export default function PredictionMarketBoardCard({
                               style={{
                                 padding: '3px 7px',
                                 borderRadius: 6,
-                                border: `1px solid ${stakeUsd === amt ? '#fb3401' : border}`,
-                                background: stakeUsd === amt ? (isDark ? 'var(--hig-tint-soft)' : '#ffefe9') : 'transparent',
-                                color: stakeUsd === amt ? (isDark ? '#ff8d69' : '#d42b00') : mutedText,
+                                border: `1px solid ${stakeUsd === amt ? 'var(--hig-tint)' : border}`,
+                                background: stakeUsd === amt ? (isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)') : 'transparent',
+                                color: stakeUsd === amt ? (isDark ? 'var(--hig-tint)' : 'var(--hig-tint)') : mutedText,
                                 fontSize: 10.5,
                                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                                 cursor: 'pointer',

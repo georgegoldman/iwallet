@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AuthUser } from '../../auth/user-context.js';
-import { CoinGeckoAnalystService } from '../../solana/coingecko-analyst.service.js';
+import { CoinGeckoAnalystService } from '../../coingecko/coingecko-analyst.service.js';
 import { StellarVaultService } from '../../stellar/stellar-vault.service.js';
 import { MCP_TOOLS, resolveMcpServerDomain } from '../tools/index.js';
 import { createDomainMcpServer } from './create-domain-mcp-server.js';

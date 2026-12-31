@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 import { useStudioTheme } from '../providers';
-import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
@@ -126,17 +125,13 @@ export default function SystemAlertNotificationFrame({
         const isTreasury = alert.kind === 'treasury_alert';
         const isVault = alert.kind === 'system_notice';
         const isFading = Boolean(fadingIds[alert.id]);
-        const accentColor = '#fb3401';
-        const alertChain: 'sui' | 'solana' | 'stellar' =
+        const accentColor = 'var(--hig-tint)';
+        const alertChain: 'sui' | 'stellar' =
           alert.chain ||
-          (String(alert.source || '').startsWith('stellar_')
-            ? 'stellar'
-            : String(alert.source || '').startsWith('sui_') || isVault
-              ? 'sui'
-              : 'solana');
+          (String(alert.source || '').startsWith('stellar_') ? 'stellar' : 'sui');
 
         const compactTitle = String(alert.title || '')
-          .replace(/^iWallet\s+(?:Solana|Sui|Stellar)\s+(?:Spike Alert|Breaking Headline|Pool Scout):\s*/i, '')
+          .replace(/^iWallet\s+(?:Sui|Stellar)\s+(?:Spike Alert|Breaking Headline|Pool Scout):\s*/i, '')
           .trim() || alert.title;
         const compactSub = String(alert.summary || '')
           .replace(/\s+/g, ' ')
@@ -152,7 +147,7 @@ export default function SystemAlertNotificationFrame({
             const payloadToken = (alert as { payload?: { token?: string } }).payload?.token;
             if (payloadToken) {
               onInspectInChat(
-                `Why did $${payloadToken} move on ${alertChain === 'sui' ? 'Sui' : alertChain === 'stellar' ? 'Stellar' : 'Solana'}?`
+                `Why did $${payloadToken} move on ${alertChain === 'stellar' ? 'Stellar' : 'Sui'}?`
               );
             }
           }
@@ -206,12 +201,10 @@ export default function SystemAlertNotificationFrame({
                 flexShrink: 0,
               }}
             >
-              {alertChain === 'sui' ? (
-                <SuiLogo size={12} variant="brand" />
-              ) : alertChain === 'stellar' ? (
+              {alertChain === 'stellar' ? (
                 <StellarLogo size={11} variant="light" />
               ) : (
-                <SolanaLogo width={11} variant="gradient" />
+                <SuiLogo size={12} variant="brand" />
               )}
             </div>
 

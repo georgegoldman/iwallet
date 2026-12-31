@@ -6,7 +6,7 @@ import {
   getProtocolObjectId,
   saveProtocolObjectId,
 } from '../db.js';
-import { getUserRecordByAddressOrEmail } from '../user_data.js';
+import { getUserRecordByAddressOrEmail, saveUserRecordToDb } from '../user_data.js';
 import {
   autoMigrateReservedTestnetUserToMainnet,
   fetchOnChainIWalletForAddress,
@@ -18,7 +18,11 @@ import {
 import { SUI_NETWORK, getAppleClientId } from '../utils/constants.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
 import { verifyAppleIdToken } from './apple-jwt.js';
-import { sendAuthOtpEmail } from './email-delivery.service.js';
+import {
+  dispatchNewAccountWelcomeEmail,
+  sendAccountWelcomeEmail,
+  sendAuthOtpEmail,
+} from './email-delivery.service.js';
 import { verifyGoogleIdToken } from './google-jwt.js';
 import { getBackendHmacSecret } from './hmac-secret.js';
 import { SessionRegistry } from './session-registry.js';
@@ -77,11 +81,19 @@ interface AppleOAuthPendingState {
   expiresAt: number;
 }
 
+interface PendingGoogleProfile {
+  sub: string;
+  email: string;
+  name?: string;
+  picture?: string;
+}
+
 interface EmailOtpChallenge {
   challengeId: string;
   email: string;
   codeHash: string;
   intent: AuthIntent;
+  pendingGoogleProfile?: PendingGoogleProfile;
   attempts: number;
   maxAttempts: number;
   createdAt: number;
@@ -92,6 +104,31 @@ const APPLE_STATE_TTL_MS = 10 * 60 * 1000;
 const EMAIL_OTP_TTL_MS = 10 * 60 * 1000;
 const EMAIL_OTP_MAX_ATTEMPTS = 5;
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export interface GoogleSignupVerificationRequired {
+  requiresEmailVerification: true;
+  provider: 'google';
+  challengeId: string;
+  email: string;
+  name?: string;
+  picture?: string;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'brevo' | 'dev_console';
+  devCode?: string;
+  isExistingAccount: boolean;
+  hasOnChainVault: boolean;
+}
+
+export type GoogleLoginResult = Session | GoogleSignupVerificationRequired;
+
+export function isGoogleVerificationRequired(
+  result: GoogleLoginResult
+): result is GoogleSignupVerificationRequired {
+  return (
+    'requiresEmailVerification' in result &&
+    result.requiresEmailVerification === true
+  );
+}
 
 export interface Session {
   token: string;
@@ -389,8 +426,9 @@ export class AuthService {
       userAgent?: string | null;
       verifyFn?: typeof verifyGoogleIdToken;
       resolveFn?: (gmail: string) => Promise<{ address: string; agentId?: string; agentName?: string }>;
+      sendOtpFn?: typeof sendAuthOtpEmail;
     }
-  ): Promise<Session> {
+  ): Promise<GoogleLoginResult> {
     const cleanToken = (idToken || '').trim();
     if (!cleanToken) {
       throw new UnauthorizedException({
@@ -426,6 +464,37 @@ export class AuthService {
     const resolveFn = loginOpts?.resolveFn ?? ((email: string) => this.resolveUserByGmail(email));
     const resolved = await resolveFn(verified.email);
     const hasOnChainVault = Boolean(resolved.address && resolved.agentId);
+
+    // Confirm email ownership with a 6-digit verification code during signup
+    // (whether the user clicked Sign up with Google or is creating a brand-new account).
+    if (loginOpts?.intent === 'signup' || !hasOnChainVault) {
+      const otp = await this.createAndSendEmailOtpChallenge({
+        email: verified.email,
+        intent: 'signup',
+        pendingGoogleProfile: {
+          sub: verified.sub,
+          email: verified.email,
+          ...(verified.name ? { name: verified.name } : {}),
+          ...(verified.picture ? { picture: verified.picture } : {}),
+        },
+        sendFn: loginOpts?.sendOtpFn,
+        skipCooldown: true,
+      });
+
+      return {
+        requiresEmailVerification: true,
+        provider: 'google',
+        challengeId: otp.challengeId,
+        email: otp.email,
+        ...(verified.name ? { name: verified.name } : {}),
+        ...(verified.picture ? { picture: verified.picture } : {}),
+        expiresInSeconds: otp.expiresInSeconds,
+        deliveryMode: otp.deliveryMode,
+        ...(otp.devCode ? { devCode: otp.devCode } : {}),
+        isExistingAccount: hasOnChainVault,
+        hasOnChainVault,
+      };
+    }
 
     const session = await this.issueSessionForUser(
       {
@@ -587,10 +656,12 @@ export class AuthService {
       .digest('hex');
   }
 
-  async startEmailOtp(params: {
+  private async createAndSendEmailOtpChallenge(params: {
     email: string;
-    intent?: AuthIntent;
+    intent: AuthIntent;
+    pendingGoogleProfile?: PendingGoogleProfile;
     sendFn?: typeof sendAuthOtpEmail;
+    skipCooldown?: boolean;
   }): Promise<{
     challengeId: string;
     email: string;
@@ -606,15 +677,25 @@ export class AuthService {
     pruneExpiredEntries(this.emailOtpById, (c) => c.expiresAt, MAX_AUTH_MAP_ENTRIES);
 
     const prevId = this.latestOtpIdByEmail.get(cleanEmail);
+    let carriedGoogleProfile = params.pendingGoogleProfile;
     if (prevId) {
       const prev = this.emailOtpById.get(prevId);
-      const cooldownMs = this.ephemeralTestMode
-        ? 0
-        : process.env.NODE_ENV === 'production'
-          ? 30_000
-          : 5_000;
+      const cooldownMs =
+        params.skipCooldown || this.ephemeralTestMode
+          ? 0
+          : process.env.NODE_ENV === 'production'
+            ? 30_000
+            : 5_000;
       if (prev && Date.now() - prev.createdAt < cooldownMs) {
         throw new Error('EMAIL_OTP_COOLDOWN: Please wait a moment before requesting another code.');
+      }
+      if (
+        !carriedGoogleProfile &&
+        params.intent === 'signup' &&
+        prev?.pendingGoogleProfile &&
+        prev.expiresAt > Date.now()
+      ) {
+        carriedGoogleProfile = prev.pendingGoogleProfile;
       }
       this.emailOtpById.delete(prevId);
     }
@@ -628,7 +709,8 @@ export class AuthService {
       challengeId,
       email: cleanEmail,
       codeHash,
-      intent: params.intent === 'signup' ? 'signup' : 'login',
+      intent: params.intent,
+      ...(carriedGoogleProfile ? { pendingGoogleProfile: carriedGoogleProfile } : {}),
       attempts: 0,
       maxAttempts: EMAIL_OTP_MAX_ATTEMPTS,
       createdAt: now,
@@ -643,6 +725,8 @@ export class AuthService {
         to: cleanEmail,
         code,
         expiresMinutes: Math.round(EMAIL_OTP_TTL_MS / 60_000),
+        purpose: params.intent,
+        provider: carriedGoogleProfile ? 'google' : 'email',
       });
     } catch (err) {
       this.emailOtpById.delete(challengeId);
@@ -661,12 +745,96 @@ export class AuthService {
     };
   }
 
+  private async dispatchSignupWelcomeEmail(params: {
+    email: string;
+    displayName?: string | null;
+    authMethod: 'google' | 'email';
+    resolvedAddress?: string;
+    resolvedAgentName?: string;
+    welcomeSendFn?: typeof sendAccountWelcomeEmail;
+  }): Promise<void> {
+    const cleanEmail = params.email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) return;
+
+    // Keep offline unit tests fast & isolated unless a custom welcomeSendFn is supplied
+    if (this.ephemeralTestMode && !params.welcomeSendFn) {
+      return;
+    }
+
+    if (params.welcomeSendFn) {
+      await dispatchNewAccountWelcomeEmail({
+        to: cleanEmail,
+        displayName: params.displayName || null,
+        handle: params.resolvedAgentName || null,
+        authMethod: params.authMethod,
+        sendFn: params.welcomeSendFn,
+      });
+      return;
+    }
+
+    const existingRec = await getUserRecordByAddressOrEmail(cleanEmail).catch(() => null);
+    let alreadySentAt: string | null = null;
+    if (existingRec?.preferences_json) {
+      try {
+        const parsed = JSON.parse(existingRec.preferences_json);
+        if (typeof parsed?.welcomeEmailSentAt === 'string' && parsed.welcomeEmailSentAt) {
+          alreadySentAt = parsed.welcomeEmailSentAt;
+        }
+      } catch {
+        // ignore malformed prefs
+      }
+    }
+    if (alreadySentAt) return;
+
+    const existingHandle =
+      existingRec?.iwallet_suins_name ||
+      existingRec?.iwallet_agent_name ||
+      params.resolvedAgentName ||
+      null;
+
+    await dispatchNewAccountWelcomeEmail({
+      to: cleanEmail,
+      displayName: params.displayName || null,
+      handle: existingHandle,
+      suinsName: existingRec?.iwallet_suins_name || null,
+      authMethod: params.authMethod,
+      alreadySentAt,
+      markSent: async (sentAtIso) => {
+        await saveUserRecordToDb({
+          userAddress: params.resolvedAddress || `gmail:${cleanEmail}`,
+          gmailEmail: cleanEmail,
+          authMode: params.authMethod === 'google' ? 'google_oauth' : 'email_otp',
+          preferencesJson: JSON.stringify({ welcomeEmailSentAt: sentAtIso }),
+        });
+      },
+    });
+  }
+
+  async startEmailOtp(params: {
+    email: string;
+    intent?: AuthIntent;
+    sendFn?: typeof sendAuthOtpEmail;
+  }): Promise<{
+    challengeId: string;
+    email: string;
+    expiresInSeconds: number;
+    deliveryMode: 'resend' | 'brevo' | 'dev_console';
+    devCode?: string;
+  }> {
+    return this.createAndSendEmailOtpChallenge({
+      email: params.email,
+      intent: params.intent === 'signup' ? 'signup' : 'login',
+      sendFn: params.sendFn,
+    });
+  }
+
   async verifyEmailOtp(params: {
     email: string;
     code: string;
     challengeId?: string;
     userAgent?: string | null;
     resolveFn?: (email: string) => Promise<{ address: string; agentId?: string; agentName?: string }>;
+    welcomeSendFn?: typeof sendAccountWelcomeEmail;
   }): Promise<Session> {
     const cleanEmail = String(params.email || '').trim().toLowerCase();
     const cleanCode = String(params.code || '').replace(/\s+/g, '').trim();
@@ -715,26 +883,51 @@ export class AuthService {
     const resolveFn = params.resolveFn ?? ((email: string) => this.resolveUserByGmail(email));
     const resolved = await resolveFn(cleanEmail);
     const hasOnChainVault = Boolean(resolved.address && resolved.agentId);
-    const emailSub = `email:${crypto
-      .createHash('sha256')
-      .update(cleanEmail, 'utf8')
-      .digest('hex')
-      .slice(0, 32)}`;
+
+    const googleProfile = challenge.pendingGoogleProfile;
+    const authMethod: 'google' | 'email' = googleProfile ? 'google' : 'email';
+    const displayName = googleProfile?.name || cleanEmail.split('@')[0];
+    const sub =
+      googleProfile?.sub ||
+      `email:${crypto
+        .createHash('sha256')
+        .update(cleanEmail, 'utf8')
+        .digest('hex')
+        .slice(0, 32)}`;
 
     const session = await this.issueSessionForUser(
       {
         gmail: cleanEmail,
-        sub: emailSub,
-        name: cleanEmail.split('@')[0],
+        sub,
+        name: displayName,
+        ...(googleProfile?.picture ? { picture: googleProfile.picture } : {}),
         address: resolved.address,
         agentId: resolved.agentId,
         agentName: resolved.agentName,
         kind: 'user',
-        method: 'email',
+        method: authMethod,
       },
       USER_SESSION_SECONDS,
       { userAgent: params.userAgent }
     );
+
+    // Send a one-time welcome email as soon as signup email verification succeeds
+    // (for both Google signup and personal email signup).
+    if (challenge.intent === 'signup' || !hasOnChainVault) {
+      const welcomeWork = this.dispatchSignupWelcomeEmail({
+        email: cleanEmail,
+        displayName,
+        authMethod,
+        resolvedAddress: resolved.address,
+        resolvedAgentName: resolved.agentName,
+        welcomeSendFn: params.welcomeSendFn,
+      });
+      if (params.welcomeSendFn) {
+        await welcomeWork;
+      } else {
+        void welcomeWork.catch(() => {});
+      }
+    }
 
     return {
       ...session,

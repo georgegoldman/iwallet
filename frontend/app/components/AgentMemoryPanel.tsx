@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import AppleOptionPicker from './AppleOptionPicker';
 import {
   addAgentMemoryFact,
   type AgentMemoryFactItem,
@@ -279,7 +280,7 @@ export default function AgentMemoryPanel({
             onClick={() => setShowAddForm((v) => !v)}
             disabled={snapshot?.schemaReady === false}
             style={{
-              background: 'rgba(251, 52, 1, 0.2)',
+              background: 'var(--hig-tint-soft)',
               border: '1px solid var(--hig-tint-border)',
               color: '#fff1ec',
               borderRadius: 7,
@@ -347,24 +348,17 @@ export default function AgentMemoryPanel({
           }}
         >
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <select
+            <AppleOptionPicker
+              variant="pill"
+              title="Memory Category"
+              ariaLabel="Memory category"
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              style={{
-                background: 'var(--hig-surface)',
-                border: '1px solid var(--hig-separator)',
-                borderRadius: 7,
-                padding: '5px 7px',
-                color: 'var(--hig-label)',
-                fontSize: 11,
-              }}
-            >
-              {CATEGORIES.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setCategory(val)}
+              options={CATEGORIES.map((c) => ({
+                value: c.value,
+                label: c.label,
+              }))}
+            />
             <input
               type="text"
               value={factKey}
@@ -415,9 +409,9 @@ export default function AgentMemoryPanel({
             disabled={saving || !factKey.trim() || !factValue.trim()}
             style={{
               alignSelf: 'flex-end',
-              background: '#d42b00',
-              border: '1px solid #d42b00',
-              color: '#ffffff',
+              background: 'var(--hig-tint)',
+              border: '1px solid var(--hig-tint-border)',
+              color: 'var(--hig-tint-fg, #ffffff)',
               borderRadius: 7,
               padding: '5px 12px',
               fontSize: 11,

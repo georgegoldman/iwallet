@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import AppleOptionPicker from './AppleOptionPicker';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { useStudioTheme } from '../providers';
 import { ShimmerBar, ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
@@ -272,10 +273,10 @@ export default function SuiMultisigTreasuryTab({
   const emeraldBg = theme.isDark ? 'var(--hig-green-soft)' : '#ecfdf5';
   const emeraldBorder = theme.isDark ? 'rgba(16, 185, 129, 0.36)' : 'rgba(16, 185, 129, 0.44)';
   const emeraldText = theme.isDark ? '#6ee7b7' : '#059669';
-  const vermilionBg = theme.isDark ? 'var(--hig-tint-soft)' : '#ffefe9';
-  const vermilionBorder = theme.isDark ? 'rgba(251, 52, 1, 0.36)' : 'rgba(251, 52, 1, 0.32)';
-  const vermilionText = theme.isDark ? '#ff8d69' : '#d42b00';
-  const linkColor = theme.isDark ? '#ff8d69' : '#c2410c';
+  const vermilionBg = theme.isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)';
+  const vermilionBorder = theme.isDark ? 'var(--hig-tint-border)' : 'var(--hig-tint-soft)';
+  const vermilionText = theme.isDark ? 'var(--hig-tint)' : 'var(--hig-tint)';
+  const linkColor = theme.isDark ? 'var(--hig-tint)' : '#c2410c';
 
   if (loading && !status) {
     return (
@@ -590,9 +591,9 @@ export default function SuiMultisigTreasuryTab({
                 width: `${Math.max(stablePct > 0 ? 4 : 2, Math.min(100, stablePct))}%`,
                 height: '100%',
                 borderRadius: 999,
-                background: isStableBelowFloor ? '#fb3401' : '#10b981',
+                background: isStableBelowFloor ? 'var(--hig-tint)' : '#10b981',
                 boxShadow: isStableBelowFloor
-                  ? '0 4px 14px rgba(251, 52, 1, 0.28)'
+                  ? '0 4px 14px var(--hig-tint-soft)'
                   : '0 4px 14px rgba(16, 185, 129, 0.28)',
                 transition: 'width 0.35s ease',
               }}
@@ -762,9 +763,9 @@ export default function SuiMultisigTreasuryTab({
                   style={{
                     padding: '7px 14px',
                     borderRadius: 999,
-                    background: '#fb3401',
-                    border: '1px solid #fb3401',
-                    color: '#ffffff',
+                    background: 'var(--hig-tint)',
+                    border: '1px solid var(--hig-tint-border)',
+                    color: 'var(--hig-tint-fg, #ffffff)',
                     fontSize: 11.5,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -859,18 +860,20 @@ export default function SuiMultisigTreasuryTab({
                     style={inputStyle}
                   />
                 </label>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 10.5, fontWeight: 600 }}>Network</span>
-                  <select
+                  <AppleOptionPicker
+                    title="Select Sui Network"
+                    ariaLabel="Sui network"
                     value={network}
-                    onChange={(e) => setNetwork(e.target.value as 'devnet' | 'testnet' | 'mainnet')}
-                    style={inputStyle}
-                  >
-                    <option value="devnet">Sui Devnet</option>
-                    <option value="testnet">Sui Testnet</option>
-                    <option value="mainnet">Sui Mainnet</option>
-                  </select>
-                </label>
+                    onChange={(val) => setNetwork(val as 'devnet' | 'testnet' | 'mainnet')}
+                    options={[
+                      { value: 'mainnet', label: 'Sui Mainnet' },
+                      { value: 'testnet', label: 'Sui Testnet' },
+                      { value: 'devnet', label: 'Sui Devnet' },
+                    ]}
+                  />
+                </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(3, 1fr)', gap: 8 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>

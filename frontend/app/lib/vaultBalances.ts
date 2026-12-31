@@ -40,6 +40,8 @@ import { getSuiUsdcCoinTypeClient } from '../utils/constants';
 
 export const DEFAULT_SUI_COIN_TYPE = '0x2::sui::SUI';
 export const DEFAULT_USDC_TESTNET_COIN_TYPE = getSuiUsdcCoinTypeClient();
+export const DEFAULT_USDT_MAINNET_COIN_TYPE =
+  '0x375f70cf2ae4c00bf37117d0c85a2c71545e6ee05c4a5c7d282cd66a4504b068::usdt::USDT';
 
 /**
  * Canonicalizes any Sui `Coin<T>` Move type string so zero-padded variants
@@ -276,6 +278,21 @@ export function aggregateProfileBalances(params: {
         ? formatTokenAmount(usdcTotal, 6, 'USDC')
         : agentPortfolio?.usdc?.formattedBalance || '0.00 USDC',
     bagKeyCount: usdcStaged > 0n ? 1 : 0,
+  });
+
+  // 2b. Canonical USDT row (always supported in the Sui smart vault alongside USDC)
+  const usdtKey = normalizeCoinTypeKey(DEFAULT_USDT_MAINNET_COIN_TYPE);
+  byKey.set(usdtKey, {
+    symbol: 'USDT',
+    name: 'Tether USD',
+    coinType: DEFAULT_USDT_MAINNET_COIN_TYPE,
+    decimals: 6,
+    stagedRaw: '0',
+    receivingRaw: '0',
+    totalRaw: '0',
+    numericBalance: 0,
+    formattedBalance: '0.00 USDT',
+    bagKeyCount: 0,
   });
 
   // 3. All non-zero tokens discovered by live `/api/agent-portfolio` (DBUSDC, DEEP, WAL, launched coins)

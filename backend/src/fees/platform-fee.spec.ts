@@ -1,10 +1,8 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Keypair } from '@solana/web3.js';
 import {
   appendSuiPlatformFeeSplit,
   buildPlatformFeeReceipt,
-  buildSolanaPlatformFeeTransferIx,
   computePlatformFeeBigInt,
   computePlatformFeeFloat,
   getPlatformFeeLedgerSummary,
@@ -270,43 +268,6 @@ describe('USD-Notional Volume-Tiered Multi-Chain Platform Fee Engine', () => {
     assert.equal(skipped.collectedOnChain, false);
     assert.equal(skipped.feeRaw, 0n);
     assert.equal(calls.length, 0);
-  });
-
-  it('builds an atomic Solana SystemProgram fee transfer instruction with tiered rates', () => {
-    delete process.env.IWALLET_PLATFORM_FEE_TIERS_JSON;
-    const sender = Keypair.generate().publicKey;
-    const recipient = Keypair.generate().publicKey;
-    const treasury = Keypair.generate().publicKey;
-
-    // 10 SOL (~$1,000 notional -> active tier 0.0625% = 625 ppm -> 6_250_000 lamports)
-    const built = buildSolanaPlatformFeeTransferIx({
-      fromPubkey: sender,
-      grossLamports: 10_000_000_000n,
-      notionalUsd: 1_000,
-      treasuryPubkey: treasury,
-      skipIfRecipientMatches: recipient,
-      cluster: 'devnet',
-      service: 'solana_ptb',
-    });
-    assert.ok(built.instruction !== null);
-    assert.equal(built.feeLamports, 6_250_000n);
-    assert.equal(built.netLamports, 9_993_750_000n);
-    assert.equal(built.receipt.collectedOnChain, true);
-    assert.equal(built.receipt.tierId, 'active');
-    assert.equal(built.receipt.notionalUsd, 1_000);
-    assert.equal(built.receipt.treasuryAddress, treasury.toBase58());
-
-    // Self-transfer to treasury skips instruction
-    const self = buildSolanaPlatformFeeTransferIx({
-      fromPubkey: treasury,
-      grossLamports: 10_000_000_000n,
-      notionalUsd: 1_000,
-      treasuryPubkey: treasury,
-      cluster: 'devnet',
-      service: 'solana_ptb',
-    });
-    assert.equal(self.instruction, null);
-    assert.equal(self.feeLamports, 0n);
   });
 
   it('exposes progressive tier schedule on GET /api/platform/fees and matches quote to BigInt math', () => {

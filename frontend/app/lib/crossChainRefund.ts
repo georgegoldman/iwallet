@@ -27,8 +27,16 @@ const EVM_CHAINS = new Set([
   'avalanche',
   'gnosis',
   'bera',
+  'berachain',
   'monad',
   'scroll',
+  'xlayer',
+  'abs',
+  'abstract',
+  'plasma',
+  'hood',
+  'hypercore',
+  'adi',
 ]);
 
 export function getCrossChainRefundFamily(chain?: string | null): CrossChainRefundFamily {
@@ -59,6 +67,12 @@ export function getCrossChainDisplayLabel(chain?: string | null): string {
     case 'eth':
     case 'ethereum':
       return 'Ethereum';
+    case 'op':
+    case 'optimism':
+      return 'Optimism';
+    case 'avax':
+    case 'avalanche':
+      return 'Avalanche';
     case 'sol':
     case 'solana':
       return 'Solana';
@@ -68,13 +82,72 @@ export function getCrossChainDisplayLabel(chain?: string | null): string {
     case 'btc':
     case 'bitcoin':
       return 'Bitcoin';
+    case 'bch':
+      return 'Bitcoin Cash';
+    case 'ltc':
+      return 'Litecoin';
+    case 'doge':
+      return 'Dogecoin';
+    case 'zec':
+      return 'Zcash';
+    case 'dash':
+      return 'Dash';
+    case 'xrp':
+      return 'XRP Ledger';
     case 'stellar':
     case 'xlm':
       return 'Stellar';
     case 'sui':
       return 'Sui';
+    case 'near':
+      return 'NEAR';
+    case 'ton':
+      return 'TON';
+    case 'tron':
+    case 'trx':
+      return 'Tron';
+    case 'aptos':
+    case 'apt':
+      return 'Aptos';
+    case 'starknet':
+    case 'strk':
+      return 'Starknet';
+    case 'gnosis':
+      return 'Gnosis';
+    case 'scroll':
+      return 'Scroll';
+    case 'bera':
+    case 'berachain':
+      return 'Berachain';
+    case 'monad':
+      return 'Monad';
+    case 'xlayer':
+      return 'X Layer';
+    case 'abs':
+    case 'abstract':
+      return 'Abstract';
+    case 'aleo':
+      return 'Aleo';
+    case 'movement':
+      return 'Movement';
+    case 'hypercore':
+      return 'Hyperliquid';
+    case 'fogo':
+      return 'Fogo';
+    case 'plasma':
+      return 'Plasma';
+    case 'miden':
+      return 'Miden';
+    case 'adi':
+      return 'ADI';
+    case 'hood':
+      return 'Robinhood Chain';
+    case 'prl':
+      return 'Parallel';
+    case 'qtc':
+      return 'QTC';
     default:
-      return c ? c.toUpperCase() : 'Origin Chain';
+      return c ? c.charAt(0).toUpperCase() + c.slice(1) : 'Origin Chain';
   }
 }
 

@@ -270,11 +270,6 @@ test('Turn router routes cross-chain swaps strictly to near_intents without brea
   assert.ok(!suiSwap.has('near_intents'));
   assert.ok(suiSwap.has('deepbook_trade'));
 
-  // Single-chain Solana swap must stay on solana_rail (NOT near_intents)
-  const solSwap = classifyTurnDomains('Swap 1 SOL to JUP');
-  assert.ok(!solSwap.has('near_intents'));
-  assert.ok(solSwap.has('solana_rail'));
-
   // Regression: a brand-new `send 1 xlm to @test2` after a prior turn mentioning NEAR Intents + charts
   // MUST route cleanly to `stellar_rail` (NOT get hijacked by stale `near_intents` / `chart_viz` history!)
   const sendAfterPriorNearIntents = classifyTurnDomains('send 1 xlm to @test2', [
@@ -1293,29 +1288,8 @@ test('Direct-to-recipient 1-hop bridging across all assets never lands on sender
     assert.equal(directUsdc.postBridgeStellarSend, null);
   }
 
-  // 5. Sui USDC -> Solana SOL bridges DIRECTLY to recipient's Solana address in 1 hop
-  const directSol = await svc.planSolanaAutoBridgeFromSui({
-    principalKey: 'gmail:alice@example.com',
-    suiVaultId: SUI_VAULT,
-    suiUsdcBalance: 20,
-    suiNativeBalance: 0,
-    symbol: 'SOL',
-    transferAmountUi: 0.1,
-    finalRecipientAddress: RECIPIENT_SOL,
-    finalRecipientHandle: '@test2',
-    finalRecipientDisplay: '@test2 (5e3w…wC1d)',
-  });
-  assert.equal(directSol.kind, 'near_intents_auto_bridge');
-  if (directSol.kind === 'near_intents_auto_bridge') {
-    assert.equal(directSol.quote.recipientAddress, RECIPIENT_SOL);
-    assert.equal(directSol.quote.destinationToken.symbol, 'SOL');
-    assert.equal(directSol.quote.amountOut, '100000000'); // 0.1 SOL
-    assert.equal(directSol.pendingNearIntentsSwap.recipientAddress, RECIPIENT_SOL);
-    assert.equal(directSol.pendingNearIntentsSwap.autoExecute, true);
-  }
-
   // Verify ZERO live quotes ever routed to SENDER_G!
-  assert.deepEqual(seenRecipients, [RECIPIENT_G, RECIPIENT_G, RECIPIENT_TRUSTLINE_G, RECIPIENT_SOL]);
+  assert.deepEqual(seenRecipients, [RECIPIENT_G, RECIPIENT_G, RECIPIENT_TRUSTLINE_G]);
   assert.ok(!seenRecipients.includes(SENDER_G), 'Must NEVER route direct recipient bridge through sender address');
 });
 
@@ -1772,44 +1746,7 @@ test('Smart Vault-First & Shortfall Complement: Stellar, Sui, and Solana vaults 
     assert.match(suiComplement.guidedReply, /complementing your 0\.6 SUI/i);
   }
 
-  // 3. Solana shortfall complement + Stellar fallback: User has 0 Sui balance, 0.04 SOL in Solana AI Vault,
-  //    50 XLM in Stellar AI Vault, sends 0.1 SOL to @test2.
-  //    Must bridge ONLY 0.06 SOL shortfall from Stellar XLM into SOL_TREASURY_PDA + postBridgeSolanaSend for full 0.1 SOL!
-  const solComplement = await svc.planSolanaAutoBridgeFromSui({
-    principalKey: 'gmail:test@example.com',
-    suiVaultId: SUI_SENDER_VAULT,
-    suiUsdcBalance: 0,
-    suiNativeBalance: 0,
-    symbol: 'SOL',
-    transferAmountUi: 0.1,
-    existingSolanaVaultBalance: 0.04,
-    solanaVaultOwnerAddress: SOL_OWNER,
-    solanaVaultPda: SOL_VAULT_PDA,
-    solanaTreasuryPda: SOL_TREASURY_PDA,
-    solanaDecimals: 9,
-    stellarFallback: {
-      stellarDeviceG: SENDER_G,
-      stellarVaultOwnerAddress: SENDER_G,
-      stellarVaultContractId: SENDER_VAULT_C,
-      stellarVaultExists: true,
-      stellarVaultXlmBalance: 50,
-      stellarVaultUsdcBalance: 0,
-    },
-    finalRecipientAddress: SOL_RECIPIENT,
-    finalRecipientHandle: '@test2',
-    finalRecipientDisplay: '@test2',
-  });
-  assert.equal(solComplement.kind, 'near_intents_auto_bridge');
-  if (solComplement.kind === 'near_intents_auto_bridge') {
-    assert.equal(solComplement.quote.originToken.blockchain, 'stellar');
-    assert.equal(solComplement.quote.recipientAddress, SOL_TREASURY_PDA);
-    assert.equal(Number(solComplement.quote.amountOutFormatted), 0.06);
-    assert.equal(solComplement.postBridgeSolanaSend?.transferAmountUi, 0.1);
-    assert.equal(solComplement.postBridgeSolanaSend?.finalRecipientAddress, SOL_RECIPIENT);
-    assert.match(solComplement.guidedReply, /complementing your 0\.04 SOL/i);
-  }
-
-  assert.equal(liveQuotes.length, 3);
+  assert.equal(liveQuotes.length, 2);
 });
 
 test('Cross-chain equivalent sends ("send SUI equivalent to 1 XLM to @test") route to near_intents and unlock pre-funded Passkey Stellar vaults with 0 Sui balance', async () => {

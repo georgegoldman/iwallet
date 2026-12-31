@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import AppleOptionPicker from './AppleOptionPicker';
+import { CryptoAssetEmblem } from './CryptoAssetPickerSheet';
 import { useStudioTheme } from '../providers';
 import {
   buildNearIntentsBridgeProgressLine,
@@ -24,13 +26,21 @@ import {
 } from '../lib/nearIntentsClient';
 import type { DeviceStellarOwner } from '../lib/stellarZkClient';
 
+export interface SwapVaultBalanceHint {
+  chain: string;
+  symbol: string;
+  balanceNum: number;
+  formattedBalance: string;
+}
+
 export interface NearIntentsSwapModalProps {
   open: boolean;
   passkeyPublicKey?: string | null;
   passkeyAddress?: string | null;
   stellarDeviceOwner?: DeviceStellarOwner | null;
-  solanaOwnerAddress?: string | null;
+  vaultBalances?: SwapVaultBalanceHint[];
   isMobile?: boolean;
+  onBack?: () => void;
   onSwapSettled?: () => void;
   onClose: () => void;
 }
@@ -83,8 +93,9 @@ export default function NearIntentsSwapModal({
   passkeyPublicKey = null,
   passkeyAddress = null,
   stellarDeviceOwner = null,
-  solanaOwnerAddress = null,
+  vaultBalances = [],
   isMobile = false,
+  onBack,
   onSwapSettled,
   onClose,
 }: NearIntentsSwapModalProps) {
@@ -194,6 +205,16 @@ export default function NearIntentsSwapModal({
     () => tokens.find((t) => t.assetId === destAssetId) || null,
     [tokens, destAssetId]
   );
+  const originVaultBalance = useMemo(() => {
+    if (!originToken || vaultBalances.length === 0) return null;
+    const ch = originToken.blockchain.toLowerCase();
+    const sym = originToken.symbol.toUpperCase();
+    return (
+      vaultBalances.find(
+        (b) => b.chain.toLowerCase() === ch && b.symbol.toUpperCase() === sym
+      ) || null
+    );
+  }, [originToken, vaultBalances]);
 
   const originNeedsExternalRefund = Boolean(
     originToken && originToken.blockchain !== 'sui' && originToken.blockchain !== 'stellar'
@@ -201,8 +222,7 @@ export default function NearIntentsSwapModal({
   const destNeedsExternalRecipient = Boolean(
     destToken &&
       destToken.blockchain !== 'sui' &&
-      destToken.blockchain !== 'stellar' &&
-      !(destToken.blockchain === 'sol' && solanaOwnerAddress)
+      destToken.blockchain !== 'stellar'
   );
 
   // Debounced live dry quote preview
@@ -239,7 +259,6 @@ export default function NearIntentsSwapModal({
         ...(recipientInput.trim() ? { recipient: recipientInput.trim() } : {}),
         ...(refundInput.trim() ? { refundTo: refundInput.trim() } : {}),
         stellarOwnerAddress: stellarDeviceOwner?.ownerAddress || null,
-        solanaOwnerAddress,
       })
         .then((q) => {
           if (!cancelled) setDryQuote(q);
@@ -272,7 +291,6 @@ export default function NearIntentsSwapModal({
     originNeedsExternalRefund,
     destNeedsExternalRecipient,
     stellarDeviceOwner?.ownerAddress,
-    solanaOwnerAddress,
   ]);
 
   // Real-time 1Click settlement poller while a live swap is active
@@ -366,7 +384,6 @@ export default function NearIntentsSwapModal({
         ...(recipientInput.trim() ? { recipient: recipientInput.trim() } : {}),
         ...(refundInput.trim() ? { refundTo: refundInput.trim() } : {}),
         stellarOwnerAddress: stellarDeviceOwner?.ownerAddress || null,
-        solanaOwnerAddress,
       });
       setLiveUnifiedSwap(unified);
 
@@ -589,12 +606,40 @@ export default function NearIntentsSwapModal({
             gap: 10,
           }}
         >
-          <div>
-            <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: '-0.02em' }}>
-              Any-Asset Swap
-            </div>
-            <div style={{ fontSize: 12, color: textSecondary }}>
-              Gas-Optimized DEX · NEAR Intents Cross-Chain Routing
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                title="Back to Portfolio"
+                aria-label="Back to Portfolio"
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: 'var(--hig-fill-secondary)',
+                  color: textPrimary,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="19" y1="12" x2="5" y2="12" />
+                  <polyline points="12 19 5 12 12 5" />
+                </svg>
+              </button>
+            )}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: '-0.02em' }}>
+                Any-Asset Swap
+              </div>
+              <div style={{ fontSize: 12, color: textSecondary }}>
+                Gas-Optimized DEX · NEAR Intents Cross-Chain Routing
+              </div>
             </div>
           </div>
 
@@ -724,7 +769,7 @@ export default function NearIntentsSwapModal({
                       href={`https://explorer.near-intents.org/transactions/${encodeURIComponent(s.deposit_address)}`}
                       target="_blank"
                       rel="noreferrer"
-                      style={{ color: '#fb3401', textDecoration: 'underline' }}
+                      style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}
                     >
                       Track ↗
                     </a>
@@ -748,7 +793,7 @@ export default function NearIntentsSwapModal({
                 <div style={{ fontSize: 13, fontWeight: 700, color: '#10b981' }}>✓ Swap Confirmed</div>
                 <div style={{ fontSize: 12.5 }}>{sameChainDoneText}</div>
                 {originTxUrl && (
-                  <a href={originTxUrl} target="_blank" rel="noreferrer" style={{ fontSize: 11.5, color: '#fb3401', textDecoration: 'underline' }}>
+                  <a href={originTxUrl} target="_blank" rel="noreferrer" style={{ fontSize: 11.5, color: 'var(--hig-tint)', textDecoration: 'underline' }}>
                     View Transaction ↗
                   </a>
                 )}
@@ -922,7 +967,7 @@ export default function NearIntentsSwapModal({
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11.5 }}>
                 {originTxUrl && (
-                  <a href={originTxUrl} target="_blank" rel="noreferrer" style={{ color: '#fb3401', textDecoration: 'underline' }}>
+                  <a href={originTxUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--hig-tint)', textDecoration: 'underline' }}>
                     Origin Tx ↗
                   </a>
                 )}
@@ -1022,38 +1067,67 @@ export default function NearIntentsSwapModal({
                   gap: 8,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: textSecondary }}>
-                  <span>From</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 11.5, color: textSecondary }}>
                   <span>
-                    {originToken?.blockchain === 'sui'
-                      ? '0-Gas from Sui Mainnet Vault'
-                      : originToken?.blockchain === 'stellar'
-                        ? '0-Gas from Stellar Mainnet'
-                        : 'External Wallet Deposit'}
+                    From
+                    {originVaultBalance ? (
+                      <>
+                        {' · '}
+                        <strong style={{ color: textPrimary, fontWeight: 600 }}>
+                          {originVaultBalance.formattedBalance}
+                        </strong>
+                      </>
+                    ) : null}
                   </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {originVaultBalance && originVaultBalance.balanceNum > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAmount(
+                            String(Number(originVaultBalance.balanceNum.toFixed(6)))
+                          )
+                        }
+                        style={{
+                          padding: '1.5px 7px',
+                          borderRadius: 9999,
+                          border: `1px solid ${rowBorder}`,
+                          background: subtleBg,
+                          color: textPrimary,
+                          fontSize: 10.5,
+                          fontWeight: 650,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Max
+                      </button>
+                    )}
+                    <span>
+                      {originToken?.blockchain === 'sui'
+                        ? '0-Gas · Sui Vault'
+                        : originToken?.blockchain === 'stellar'
+                          ? '0-Gas · Stellar'
+                          : 'External Deposit'}
+                    </span>
+                  </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <select
+                  <AppleOptionPicker
+                    title="Swap From"
+                    ariaLabel="Select origin token"
+                    searchable
+                    searchPlaceholder="Search token or chain (SUI, SOL, TON, Base…)"
                     value={originAssetId}
-                    onChange={(e) => setOriginAssetId(e.target.value)}
+                    onChange={(val) => setOriginAssetId(val)}
                     disabled={loadingTokens}
-                    style={{
-                      flex: '1 1 175px',
-                      padding: '8px 10px',
-                      borderRadius: 10,
-                      border: `1px solid ${rowBorder}`,
-                      background: inputBg,
-                      color: textPrimary,
-                      fontSize: 12.5,
-                      fontWeight: 650,
-                    }}
-                  >
-                    {sortedTokens.map((t) => (
-                      <option key={t.assetId} value={t.assetId}>
-                        {t.symbol} · {labelForChain(t.blockchain)}{t.viaDexFallback ? ' (DEX)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                    style={{ flex: '1 1 175px', minWidth: 0 }}
+                    options={sortedTokens.map((t) => ({
+                      value: t.assetId,
+                      label: `${t.symbol} · ${labelForChain(t.blockchain)}`,
+                      subtitle: t.viaDexFallback ? `${labelForChain(t.blockchain)} · DEX` : labelForChain(t.blockchain),
+                      icon: <CryptoAssetEmblem symbol={t.symbol} chain={t.blockchain} iconUrl={(t as { iconUrl?: string | null }).iconUrl} size={22} />,
+                    }))}
+                  />
                   <input
                     type="text"
                     value={amount}
@@ -1123,27 +1197,22 @@ export default function NearIntentsSwapModal({
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <select
+                  <AppleOptionPicker
+                    title="Swap To"
+                    ariaLabel="Select destination token"
+                    searchable
+                    searchPlaceholder="Search token or chain (USDC, SUI, XLM, SOL…)"
                     value={destAssetId}
-                    onChange={(e) => setDestAssetId(e.target.value)}
+                    onChange={(val) => setDestAssetId(val)}
                     disabled={loadingTokens}
-                    style={{
-                      flex: '1 1 175px',
-                      padding: '8px 10px',
-                      borderRadius: 10,
-                      border: `1px solid ${rowBorder}`,
-                      background: inputBg,
-                      color: textPrimary,
-                      fontSize: 12.5,
-                      fontWeight: 650,
-                    }}
-                  >
-                    {sortedTokens.map((t) => (
-                      <option key={t.assetId} value={t.assetId}>
-                        {t.symbol} · {labelForChain(t.blockchain)}{t.viaDexFallback ? ' (DEX)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                    style={{ flex: '1 1 175px', minWidth: 0 }}
+                    options={sortedTokens.map((t) => ({
+                      value: t.assetId,
+                      label: `${t.symbol} · ${labelForChain(t.blockchain)}`,
+                      subtitle: t.viaDexFallback ? `${labelForChain(t.blockchain)} · DEX` : labelForChain(t.blockchain),
+                      icon: <CryptoAssetEmblem symbol={t.symbol} chain={t.blockchain} iconUrl={(t as { iconUrl?: string | null }).iconUrl} size={22} />,
+                    }))}
+                  />
                   <div
                     style={{
                       width: 116,
@@ -1231,8 +1300,8 @@ export default function NearIntentsSwapModal({
                         style={{
                           padding: '2px 7px',
                           borderRadius: 6,
-                          border: `1px solid ${slippageBps === bps ? '#fb3401' : rowBorder}`,
-                          background: slippageBps === bps ? 'rgba(251, 52, 1, 0.14)' : 'transparent',
+                          border: `1px solid ${slippageBps === bps ? 'var(--hig-tint-border)' : rowBorder}`,
+                          background: slippageBps === bps ? 'var(--hig-tint-soft)' : 'transparent',
                           color: slippageBps === bps ? textPrimary : textSecondary,
                           fontSize: 10.5,
                           fontWeight: 650,
@@ -1312,8 +1381,8 @@ export default function NearIntentsSwapModal({
                   padding: '11px 16px',
                   borderRadius: 12,
                   border: 'none',
-                  background: !dryQuote || execBusy ? 'rgba(251, 52, 1, 0.45)' : '#fb3401',
-                  color: '#ffffff',
+                  background: !dryQuote || execBusy ? 'var(--hig-fill-secondary)' : 'var(--hig-tint)',
+                  color: !dryQuote || execBusy ? 'var(--hig-label-tertiary)' : 'var(--hig-tint-fg, #ffffff)',
                   fontSize: 13,
                   fontWeight: 700,
                   cursor: execBusy ? 'wait' : !dryQuote ? 'not-allowed' : 'pointer',
