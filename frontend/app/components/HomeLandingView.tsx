@@ -127,6 +127,7 @@ export default function HomeLandingView() {
   const [userPicked, setUserPicked] = useState(false);
   const [pulseSeq, setPulseSeq] = useState(0);
   const [revealArmed, setRevealArmed] = useState(false);
+  const [activeChapterId, setActiveChapterId] = useState<string>('');
   const mainRef = useRef<HTMLElement | null>(null);
   const heroRef = useRef<HTMLElement | null>(null);
 
@@ -163,8 +164,55 @@ export default function HomeLandingView() {
     return () => io.disconnect();
   }, []);
 
-  // Apple HIG scroll choreography: smoothly lift, recede, and dissolve the main hero section
-  // as the user scrolls past the asset ticker dock into Chapter 01.
+  // Track active editorial chapter (matching /doc active kicker accent) and toggle frosted glass
+  // directly on each sticky chapter heading rail once it latches at top: 0 (zero React re-renders).
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!root) return;
+    const chapters = Array.from(root.querySelectorAll<HTMLElement>('.iws-chapter[id]'));
+    if (chapters.length === 0) return;
+
+    let rafId = 0;
+    const syncActiveChapter = () => {
+      rafId = 0;
+      const anchorLine = Math.min(260, (window.innerHeight || 800) * 0.34);
+      let currentId = '';
+      for (let i = 0; i < chapters.length; i += 1) {
+        const ch = chapters[i]!;
+        const rect = ch.getBoundingClientRect();
+        if (rect.top <= anchorLine && rect.bottom > 80) {
+          currentId = ch.id;
+        }
+        const rail = ch.querySelector<HTMLElement>('.iws-chapter-rail');
+        if (rail) {
+          const padTop = Number.parseFloat(window.getComputedStyle(ch).paddingTop) || 0;
+          const naturalRailTop = rect.top + padTop;
+          const nextStuck = naturalRailTop <= -1 && rect.bottom > 4 ? 'true' : 'false';
+          if (rail.getAttribute('data-stuck') !== nextStuck) {
+            rail.setAttribute('data-stuck', nextStuck);
+          }
+        }
+      }
+      setActiveChapterId((prev) => (prev === currentId ? prev : currentId));
+    };
+
+    const schedule = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(syncActiveChapter);
+    };
+
+    syncActiveChapter();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, []);
+
+  // Apple HIG scroll choreography: keep the hero & ticker dock crisp while onscreen,
+  // then softly lift and dissolve only as the ticker dock itself exits the top edge
+  // (preventing any premature blank gap above Chapter 01 during scroll).
   useEffect(() => {
     const heroEl = heroRef.current;
     if (!heroEl) return;
@@ -174,12 +222,12 @@ export default function HomeLandingView() {
     const applyHeroExit = () => {
       rafId = 0;
       const y = window.scrollY || 0;
-      const heroHeight = Math.max(420, heroEl.offsetHeight || 620);
-      const startY = 36;
-      const span = Math.max(240, heroHeight * 0.62);
-      const rawP = Math.min(1, Math.max(0, (y - startY) / span));
+      const parentTop =
+        heroEl.offsetParent instanceof HTMLElement ? heroEl.offsetParent.offsetTop : 0;
+      const layoutBottom = parentTop + heroEl.offsetTop + heroEl.offsetHeight - y;
+      const fadeZone = 160;
 
-      if (rawP <= 0.002) {
+      if (layoutBottom >= fadeZone) {
         heroEl.style.opacity = '';
         heroEl.style.transform = '';
         heroEl.style.filter = '';
@@ -187,12 +235,13 @@ export default function HomeLandingView() {
         return;
       }
 
+      const rawP = Math.min(1, Math.max(0, 1 - layoutBottom / fadeZone));
       // Smooth Apple cubic ease
       const eased = rawP * rawP * (3 - 2 * rawP);
-      const opacity = Math.max(0, 1 - Math.pow(eased, 1.15));
-      const liftY = -(eased * 44);
-      const scale = 1 - eased * 0.045;
-      const blurPx = eased * 9;
+      const opacity = Math.max(0, 1 - eased);
+      const liftY = -(eased * 14);
+      const scale = 1 - eased * 0.02;
+      const blurPx = eased * 4;
 
       heroEl.style.opacity = opacity.toFixed(3);
       heroEl.style.transform = `translate3d(0, ${liftY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
@@ -484,26 +533,38 @@ export default function HomeLandingView() {
           padding: 0 24px;
         }
 
-        /* SNUG APPLE HIG HERO — tight rhythm: copy → measured wave pocket → frosted ticker dock */
+        /* FULL-SCREEN APPLE HIG HERO BANNER — fills first viewport with centered headline + wave and bottom-docked ticker */
         .iws-hero {
-          padding: clamp(18px, 3.2vh, 36px) 0 clamp(24px, 4vh, 44px);
+          min-height: calc(100svh - 48px);
+          padding: 0 0 clamp(18px, 2.6vh, 28px);
           display: flex;
           flex-direction: column;
           align-items: center;
-          justify-content: flex-start;
+          justify-content: space-between;
           text-align: center;
           transform-origin: center top;
           will-change: transform, opacity, filter;
+        }
+        /* Vertically centered stage inside the banner so headline, subcopy, and orbital wave sit dead-center on the screen */
+        .iws-hero-stage {
+          width: 100%;
+          flex: 1 1 auto;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: clamp(16px, 2.8vh, 30px);
+          padding: clamp(16px, 3vh, 32px) 0;
         }
         .iws-hero-copy {
           display: flex;
           flex-direction: column;
           align-items: center;
         }
-        /* Measured open stage for the rightward wave + token logos — snug between "moving." & ticker */
+        /* Measured orbital wave pocket paired directly with the centered headline inside the banner stage */
         .iws-wave-pocket {
           width: 100%;
-          height: clamp(148px, 23vh, 216px);
+          height: clamp(228px, 35vh, 365px);
           flex-shrink: 0;
           pointer-events: none;
         }
@@ -570,7 +631,7 @@ export default function HomeLandingView() {
           animation: iwsSlotIn 0.32s var(--hig-ease, cubic-bezier(0.25, 0.1, 0.25, 1));
         }
         @keyframes iwsSlotIn {
-          from { opacity: 0; transform: translate3d(0, 4px, 0); }
+          from { opacity: 0.35; transform: translate3d(0, 3px, 0); }
           to { opacity: 1; transform: translate3d(0, 0, 0); }
         }
         .iws-ticker-rail {
@@ -619,35 +680,114 @@ export default function HomeLandingView() {
           color: var(--iws-ngn);
         }
 
-        /* OPEN EDITORIAL PROBLEM SECTIONS (Zero boxed cards — crisp hairlines & negative space) */
+        /* STICKY-HEADING FULL-WIDTH EDITORIAL PROBLEM CHAPTERS
+           Content renders full-width (wide visual strip + 2-column side-by-side items),
+           while each chapter heading hangs cleanly at the top edge until the next chapter pushes it up. */
         .iws-chapter {
-          padding: clamp(64px, 9vh, 108px) 0 0;
+          position: relative;
+          scroll-margin-top: 12px;
+          padding: clamp(44px, 6.5vh, 72px) 0 clamp(24px, 4vh, 44px);
+        }
+        .iws-chapter[data-first-chapter="true"] {
+          margin-top: clamp(12px, 2vh, 22px);
+          padding-top: clamp(20px, 3vh, 34px);
+        }
+        /* Sticky outer rail has NO transform/clip-path so native browser position:sticky hangs rock-solid */
+        .iws-chapter-rail {
+          position: sticky;
+          top: 0;
+          z-index: 20;
+          margin: 0 -24px 20px;
+          /* Reserve right clearance so the hanging heading never collides with the top-right nav pill */
+          padding: calc(18px + env(safe-area-inset-top, 0px)) 340px 18px 24px;
+          background: transparent;
+          transition:
+            background-color 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+            backdrop-filter 0.24s ease;
+        }
+        .iws-chapter-rail::before {
+          content: '';
+          position: absolute;
+          top: 0;
+          left: 24px;
+          right: 24px;
+          height: 1px;
+          background: var(--iws-border-hi);
+          opacity: 1;
+          transition: opacity 0.22s ease;
+          pointer-events: none;
+        }
+        .iws-chapter-rail::after {
+          content: '';
+          position: absolute;
+          bottom: 0;
+          left: 24px;
+          right: 24px;
+          height: 1px;
+          background: var(--iws-border);
+          opacity: 0;
+          transition: opacity 0.24s ease;
+          pointer-events: none;
+        }
+        .iws-chapter-rail[data-stuck="true"] {
+          background: var(--iws-surface);
+          background: color-mix(in srgb, var(--iws-bg) 86%, transparent);
+          backdrop-filter: saturate(180%) blur(20px);
+          -webkit-backdrop-filter: saturate(180%) blur(20px);
+        }
+        .iws-chapter-rail[data-stuck="true"]::before {
+          opacity: 0;
+        }
+        .iws-chapter-rail[data-stuck="true"]::after {
+          opacity: 1;
         }
         .iws-chapter-bar {
-          border-top: 1px solid var(--iws-border-hi);
-          padding-top: 26px;
-          margin-bottom: 34px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
         }
         .iws-chapter-meta {
           display: inline-flex;
           align-items: center;
-          gap: 10px;
+          gap: 8px;
           font-family: var(--iw-font-mono);
           font-size: 11px;
           font-weight: 600;
           letter-spacing: 0.08em;
           text-transform: uppercase;
+          color: var(--iws-subtle);
+          transition: color 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .iws-chapter-meta::before {
+          content: '';
+          width: 0;
+          height: 1.5px;
+          background: var(--iws-accent);
+          opacity: 0;
+          transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+        }
+        .iws-chapter[data-active="true"] .iws-chapter-meta {
           color: var(--iws-accent);
-          margin-bottom: 10px;
+        }
+        .iws-chapter[data-active="true"] .iws-chapter-meta::before {
+          width: 14px;
+          opacity: 1;
         }
         .iws-h2 {
           margin: 0;
-          font-size: clamp(26px, 3.8vw, 40px);
+          font-size: clamp(24px, 3.4vw, 38px);
           font-weight: 600;
           letter-spacing: -0.035em;
           line-height: 1.1;
           color: var(--iws-text);
           max-width: 720px;
+        }
+        .iws-chapter-body {
+          position: relative;
+          z-index: 1;
+          display: flex;
+          flex-direction: column;
+          min-width: 0;
         }
         .iws-grid-2 {
           display: grid;
@@ -930,31 +1070,147 @@ export default function HomeLandingView() {
           transform: scale(0.975);
         }
 
+        @media (max-width: 900px) {
+          .iws-chapter-rail {
+            padding-right: 320px;
+          }
+          .iws-h2 {
+            font-size: clamp(22px, 3vw, 30px);
+            line-height: 1.14;
+          }
+        }
         @media (max-width: 720px) {
           .iws-grid-2,
           .iws-graph-split {
             grid-template-columns: 1fr;
           }
+          .iws-chapter {
+            padding: 36px 0 24px;
+            scroll-margin-top: 8px;
+          }
+          .iws-chapter-rail {
+            margin: 0 -16px 14px;
+            /* Reserve right clearance so sticky mobile headings never collide with the top-right nav controls */
+            padding: calc(12px + env(safe-area-inset-top, 0px)) 124px 12px 16px;
+          }
+          .iws-chapter-rail::before,
+          .iws-chapter-rail::after {
+            left: 16px;
+            right: 16px;
+          }
+          .iws-h2 {
+            font-size: clamp(19px, 5vw, 26px);
+            line-height: 1.16;
+          }
           .iws-step-row {
             grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
           }
           .iws-top-mark {
-            padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 0;
+            padding: calc(18px + env(safe-area-inset-top, 0px)) 16px 0;
           }
           .iws-main {
             padding: 0 16px;
           }
           .iws-hero {
-            padding: 14px 0 24px;
+            min-height: calc(100svh - 48px);
+            padding: 0 0 calc(16px + env(safe-area-inset-bottom, 0px));
+          }
+          .iws-hero-stage {
+            gap: 12px;
+            padding: 10px 0 6px;
+          }
+          .iws-eyebrow {
+            font-size: 10px;
+            letter-spacing: 0.08em;
+            margin-bottom: 8px;
+          }
+          .iws-h1 {
+            font-size: clamp(28px, 7.6vw, 40px);
+            line-height: 1.06;
+            margin-bottom: 10px;
+          }
+          .iws-hero-sub {
+            font-size: 14px;
+            line-height: 1.44;
           }
           .iws-wave-pocket {
-            height: clamp(132px, 20vh, 176px);
+            height: clamp(160px, 26vh, 224px);
+          }
+          .iws-ticker-bar {
+            padding: 11px 13px 12px;
+            gap: 9px;
+            border-radius: 16px;
+          }
+          .iws-ticker-live {
+            font-size: 12px;
+            gap: 6px;
+          }
+          .iws-ticker-rail {
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+            padding-bottom: 2px;
+          }
+          .iws-ticker-rail::-webkit-scrollbar {
+            display: none;
+          }
+          .iws-rail-btn {
+            flex-shrink: 0;
+            min-height: 32px;
+            padding: 4px 10px;
+            font-size: 11.5px;
+          }
+          .iws-chapter[data-first-chapter="true"] {
+            margin-top: 6px;
+            padding-top: 18px;
+          }
+          .iws-graph-strip {
+            margin-bottom: 18px;
+            padding: 14px 0 16px;
+          }
+          .iws-graph-top {
+            font-size: 10.5px;
+            gap: 6px;
+          }
+          .iws-rail-convoy {
+            gap: 3px;
+            padding: 3px 6px;
+            max-width: calc(100% - 16px);
+          }
+          .iws-item {
+            padding: 4px 0 8px;
+          }
+          .iws-card-title {
+            font-size: 18px;
+          }
+          .iws-card-body {
+            font-size: 14.5px;
+          }
+          .iws-closing {
+            margin: 56px 0 48px;
+            padding: 36px 0 8px;
+          }
+          .iws-closing-actions {
+            width: 100%;
+          }
+          .iws-btn-primary,
+          .iws-btn-ghost {
+            flex: 1 1 140px;
+          }
+        }
+        @media (max-width: 520px) {
+          .iws-seed-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 6px;
           }
         }
       `}</style>
 
-      {/* Legible Rust/WASM Orbital Wave With Gliding Multi-Chain Logos */}
-      <RustHorizonCanvas key="chains-v7" mode={0} pulseSeq={pulseSeq} />
+      {/* Legible Rust/WASM Bidirectional Sand-Timer Wave — Mobile-Responsive Pushing Mascots */}
+      <RustHorizonCanvas key="chains-v21-mobile-responsive" mode={0} pulseSeq={pulseSeq} />
 
       {/* Consistent Right-Edge Sidebar Navigation */}
       <LiquidCurveNav context="home" />
@@ -972,18 +1228,20 @@ export default function HomeLandingView() {
         className="iws-main"
         data-reveal-armed={revealArmed ? 'true' : undefined}
       >
-        {/* MINIMALIST HERO — copy, snug measured wave pocket, and frosted ticker dock; animates out slickly on scroll */}
+        {/* FULL-SCREEN BANNER HERO — centered headline + wave stage, bottom-anchored ticker dock */}
         <section ref={heroRef} className="iws-hero" data-iws-hero="" aria-label="Overview">
-          <div className="iws-hero-copy">
-            <p className="iws-eyebrow">Nigeria First · Hands-Free · ₦ NGN · Stellar · Sui</p>
-            <h1 className="iws-h1">Your hands are full. Your money shouldn’t stop.</h1>
-            <p className="iws-hero-sub">
-              Driving in traffic, riding a bike, cooking, or in the shower—you can’t tap through
-              bank apps, P2P chats, bridges, or market charts while life is moving.
-            </p>
-          </div>
+          <div className="iws-hero-stage">
+            <div className="iws-hero-copy">
+              <p className="iws-eyebrow">Nigeria First · Hands-Free · ₦ NGN · Stellar · Sui</p>
+              <h1 className="iws-h1">Your hands are full. Your money shouldn’t stop.</h1>
+              <p className="iws-hero-sub">
+                Driving in traffic, riding a bike, cooking, or in the shower—you can’t tap through
+                bank apps, P2P chats, bridges, or market charts while life is moving.
+              </p>
+            </div>
 
-          <div className="iws-wave-pocket" data-iws-wave-pocket="" aria-hidden="true" />
+            <div className="iws-wave-pocket" data-iws-wave-pocket="" aria-hidden="true" />
+          </div>
 
           <div className="iws-ticker-bar" aria-live="polite">
             <div className="iws-ticker-live">
@@ -1022,8 +1280,8 @@ export default function HomeLandingView() {
           </div>
         </section>
 
-        {/* FOUR EDITORIAL PROBLEM CHAPTERS — each with a distinct entrance choreography */}
-        {CHAPTERS.map((chapter) => {
+        {/* FOUR EDITORIAL PROBLEM CHAPTERS — full-width visual & 2-col content with sticky top heading bar */}
+        {CHAPTERS.map((chapter, chapterIdx) => {
           const revealKind =
             chapter.id === 'problems'
               ? 'curtain-glide'
@@ -1037,41 +1295,47 @@ export default function HomeLandingView() {
               key={chapter.id}
               id={chapter.id}
               className="iws-chapter"
+              data-first-chapter={chapterIdx === 0 ? 'true' : undefined}
+              data-active={activeChapterId === chapter.id ? 'true' : undefined}
               aria-label={chapter.kicker}
               data-iws-reveal=""
               data-reveal-kind={revealKind}
             >
-              <div className="iws-chapter-bar">
-                <div className="iws-chapter-meta">
-                  <span>{chapter.index}</span>
-                  <span>·</span>
-                  <span>{chapter.kicker}</span>
+              <div className="iws-chapter-rail">
+                <div className="iws-chapter-bar">
+                  <div className="iws-chapter-meta">
+                    <span>{chapter.index}</span>
+                    <span>·</span>
+                    <span>{chapter.kicker}</span>
+                  </div>
+                  <h2 className="iws-h2">{chapter.heading}</h2>
                 </div>
-                <h2 className="iws-h2">{chapter.heading}</h2>
               </div>
 
-              <div className="iws-reveal-visual">
-                {chapter.id === 'problems' && (
-                  <ScrollHandsBusyVisual
-                    fromLabel={activeAsset.have}
-                    toLabel={activeAsset.need}
-                  />
-                )}
-                {chapter.id === 'chains' && <ScrollScheduleMemoryVisual />}
-                {chapter.id === 'markets' && <ScrollMarketSpeedVisual />}
-                {chapter.id === 'custody' && <ScrollCustodyVisual />}
-              </div>
+              <div className="iws-chapter-body">
+                <div className="iws-reveal-visual">
+                  {chapter.id === 'problems' && (
+                    <ScrollHandsBusyVisual
+                      fromLabel={activeAsset.have}
+                      toLabel={activeAsset.need}
+                    />
+                  )}
+                  {chapter.id === 'chains' && <ScrollScheduleMemoryVisual />}
+                  {chapter.id === 'markets' && <ScrollMarketSpeedVisual />}
+                  {chapter.id === 'custody' && <ScrollCustodyVisual />}
+                </div>
 
-              <div className="iws-grid-2">
-                {chapter.items.map((item) => (
-                  <article key={item.title} className="iws-item">
-                    <div>
-                      <h3 className="iws-card-title">{item.title}</h3>
-                      <p className="iws-card-body">{item.body}</p>
-                    </div>
-                    <span className="iws-card-context">{item.context}</span>
-                  </article>
-                ))}
+                <div className="iws-grid-2">
+                  {chapter.items.map((item) => (
+                    <article key={item.title} className="iws-item">
+                      <div>
+                        <h3 className="iws-card-title">{item.title}</h3>
+                        <p className="iws-card-body">{item.body}</p>
+                      </div>
+                      <span className="iws-card-context">{item.context}</span>
+                    </article>
+                  ))}
+                </div>
               </div>
             </section>
           );
