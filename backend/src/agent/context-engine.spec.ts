@@ -5,12 +5,15 @@ import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
   classifyTurnDomains,
+  detectCrossChainFundingClarification,
   groundCrossChainIntent,
   groundEntitiesFromMemory,
+  isCrossChainClarificationFollowup,
   isDirectWalletBalanceQuery,
   isPlatformBuyDiscoveryQuery,
   isPureLiveBalanceFastPathEligible,
   parseBrowseNftMarketplaceFastPath,
+  resolveCrossChainFundingFromContext,
   selectNearIntentsSubIntentTools,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
@@ -1029,5 +1032,173 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
     assert.match(niPacket, /"destinationAsset":"SUI"/);
     assert.match(niPacket, /"swapType":"EXACT_INPUT"/);
     assert.doesNotMatch(niPacket, /execute_atomic_ptb|get_agent_wallet_assets|remember_user_fact/);
+  });
+
+  it('asks for amount, source token, and preferred destination vault (Sui vs Stellar) before quoting incomplete external-chain funding, and executes cleanly on follow-up replies', () => {
+    const persona = normalizeUserVoicePersona({
+      gender: 'masculine',
+      voiceName: 'Charon',
+      dictionStyle: 'natural',
+      accentLocale: 'en-US',
+    });
+
+    // 1. Exact voice ASR regression: "Hi Uh , I want to form my wal let with some from Ethereum."
+    const turn1 = 'Hi Uh , I want to form my wal let with some from Ethereum.';
+    const turn1Domains = classifyTurnDomains(turn1);
+    assert.deepEqual([...turn1Domains], ['near_intents']);
+    const turn1Clarif = detectCrossChainFundingClarification(turn1);
+    assert.ok(turn1Clarif, 'Expected clarification when amount, token, and destination vault are missing');
+    assert.equal(turn1Clarif.originChain, 'eth');
+    assert.deepEqual(turn1Clarif.missing, ['originToken', 'amount', 'destinationVault']);
+
+    const clarifPacket = assembleAgentContextPacket({
+      agentCallName: 'CASPIANKEYES',
+      agentPronunciation: 'Caspian Keyes',
+      suinsName: 'caspian.iwallet.sui',
+      identityId: '0x377300000000000000000000000000000000000000000000000000000057ed05',
+      custodyMode: 'user-machine',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: turn1Domains,
+      groundedAliases: [],
+      memoryPromptBlock: '',
+      boundRails: { sui: true, stellar: true, solana: false },
+      crossChainClarification: turn1Clarif,
+    });
+    assert.match(clarifPacket, /CLARIFICATION REQUIRED/i);
+    assert.match(clarifPacket, /Sui vault|Stellar vault/i);
+    assert.match(clarifPacket, /NEVER invent or default an amount/i);
+
+    // 2. Amount + token given, destination vault still missing -> ask ONLY for Sui vs Stellar vault
+    const missingVault = detectCrossChainFundingClarification(
+      'I want to fund my wallet with 50 USDC from Ethereum'
+    );
+    assert.ok(missingVault);
+    assert.equal(missingVault.amount, 50);
+    assert.equal(missingVault.originAsset, 'USDC');
+    assert.deepEqual(missingVault.missing, ['destinationVault']);
+
+    const missingVaultBtc = detectCrossChainFundingClarification('Deposit 0.01 BTC into my wallet');
+    assert.ok(missingVaultBtc);
+    assert.equal(missingVaultBtc.originChain, 'btc');
+    assert.equal(missingVaultBtc.originAsset, 'BTC');
+    assert.equal(missingVaultBtc.amount, 0.01);
+    assert.deepEqual(missingVaultBtc.missing, ['destinationVault']);
+
+    // 3. Destination vault given, amount + token missing -> ask ONLY for token & amount
+    const missingAmount = detectCrossChainFundingClarification(
+      'I want to fund my Stellar vault from Ethereum'
+    );
+    assert.ok(missingAmount);
+    assert.equal(missingAmount.destinationChain, 'stellar');
+    assert.deepEqual(missingAmount.missing, ['originToken', 'amount']);
+
+    // 4. Paying @username without amount asks for token & amount
+    const missingPayAmount = detectCrossChainFundingClarification('Pay @test from Ethereum');
+    assert.ok(missingPayAmount);
+    assert.equal(missingPayAmount.recipient, '@test');
+    assert.deepEqual(missingPayAmount.missing, ['originToken', 'amount']);
+
+    // 5. Multi-turn follow-up: user replies "50 USDC to my Stellar vault" -> stays on near_intents & resolves!
+    const historyAfterTurn1: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      { role: 'user', content: turn1 },
+      {
+        role: 'assistant',
+        content:
+          'Sure! Which token and how much would you like to send from Ethereum (for example ETH or USDC), and which destination vault do you prefer — your Sui vault or your Stellar vault?',
+      },
+    ];
+    const replyStellar = '50 USDC to my Stellar vault';
+    assert.equal(isCrossChainClarificationFollowup(replyStellar, historyAfterTurn1), true);
+    assert.deepEqual([...classifyTurnDomains(replyStellar, historyAfterTurn1)], ['near_intents']);
+    assert.equal(detectCrossChainFundingClarification(replyStellar, historyAfterTurn1), null);
+    const resolvedStellar = resolveCrossChainFundingFromContext(replyStellar, historyAfterTurn1);
+    assert.equal(resolvedStellar?.originChain, 'eth');
+    assert.equal(resolvedStellar?.originAsset, 'USDC');
+    assert.equal(resolvedStellar?.amount, 50);
+    assert.equal(resolvedStellar?.destinationChain, 'stellar');
+    assert.equal(resolvedStellar?.destinationAsset, 'USDC');
+
+    // 6. Multi-turn follow-up to Sui vault ("0.05 ETH to my Sui vault" and "... in SUI")
+    const replySui = '0.05 ETH to my Sui vault';
+    assert.equal(isCrossChainClarificationFollowup(replySui, historyAfterTurn1), true);
+    assert.deepEqual([...classifyTurnDomains(replySui, historyAfterTurn1)], ['near_intents']);
+    assert.equal(detectCrossChainFundingClarification(replySui, historyAfterTurn1), null);
+    const resolvedSui = resolveCrossChainFundingFromContext(replySui, historyAfterTurn1);
+    assert.equal(resolvedSui?.originChain, 'eth');
+    assert.equal(resolvedSui?.originAsset, 'ETH');
+    assert.equal(resolvedSui?.amount, 0.05);
+    assert.equal(resolvedSui?.destinationChain, 'sui');
+    assert.equal(resolvedSui?.destinationAsset, 'USDC');
+
+    const resolvedSuiToken = resolveCrossChainFundingFromContext(
+      '0.05 ETH to my Sui vault in SUI',
+      historyAfterTurn1
+    );
+    assert.equal(resolvedSuiToken?.originAsset, 'ETH');
+    assert.equal(resolvedSuiToken?.destinationChain, 'sui');
+    assert.equal(resolvedSuiToken?.destinationAsset, 'SUI');
+
+    // 7. 3-turn progressive clarification: Turn 2 gives amount+token only, Turn 3 gives vault
+    const turn2Half = '50 USDC';
+    assert.deepEqual([...classifyTurnDomains(turn2Half, historyAfterTurn1)], ['near_intents']);
+    const turn2Clarif = detectCrossChainFundingClarification(turn2Half, historyAfterTurn1);
+    assert.ok(turn2Clarif);
+    assert.deepEqual(turn2Clarif.missing, ['destinationVault']);
+
+    const historyAfterTurn2: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...historyAfterTurn1,
+      { role: 'user', content: turn2Half },
+      {
+        role: 'assistant',
+        content:
+          'Got it — 50 USDC from Ethereum. Which destination vault would you prefer: your Sui vault or your Stellar vault?',
+      },
+    ];
+    const turn3Vault = 'Stellar';
+    assert.equal(isCrossChainClarificationFollowup(turn3Vault, historyAfterTurn2), true);
+    assert.deepEqual([...classifyTurnDomains(turn3Vault, historyAfterTurn2)], ['near_intents']);
+    assert.equal(detectCrossChainFundingClarification(turn3Vault, historyAfterTurn2), null);
+    const resolvedTurn3 = resolveCrossChainFundingFromContext(turn3Vault, historyAfterTurn2);
+    assert.equal(resolvedTurn3?.originChain, 'eth');
+    assert.equal(resolvedTurn3?.originAsset, 'USDC');
+    assert.equal(resolvedTurn3?.amount, 50);
+    assert.equal(resolvedTurn3?.destinationChain, 'stellar');
+
+    // 8. Unrelated Turn 2 pivot is NEVER hijacked back into near_intents
+    assert.equal(
+      isCrossChainClarificationFollowup('Actually never mind, send 1 XLM to @test2', historyAfterTurn1),
+      false
+    );
+    const pivotDomains = classifyTurnDomains(
+      'Actually never mind, send 1 XLM to @test2',
+      historyAfterTurn1
+    );
+    assert.equal(pivotDomains.has('stellar_rail'), true);
+    assert.equal(pivotDomains.has('near_intents'), false);
+    assert.equal(
+      isCrossChainClarificationFollowup('Check my balance', historyAfterTurn1),
+      false
+    );
+
+    // 9. Complete single-turn external & internal cross-chain requests execute immediately (null clarification)
+    const completeRequests = [
+      'Fund my Sui vault with 0.1 BNB',
+      'Deposit 50 USDC from Ethereum into my Stellar vault',
+      'Deposit 0.05 ETH into my Sui vault for USDC',
+      'Send 50 USDC on Ethereum to @test',
+      'Swap 5 XLM to SUI',
+      'Bridge 2 SUI to XLM',
+      'Send SUI equivalent to 1 XLM to @test',
+      'What cross-chain tokens are supported on NEAR Intents?',
+      'Check my cross-chain bridge status',
+    ];
+    for (const req of completeRequests) {
+      assert.equal(
+        detectCrossChainFundingClarification(req),
+        null,
+        `Expected NO clarification for complete request: "${req}"`
+      );
+    }
   });
 });

@@ -103,6 +103,7 @@ import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
   classifyTurnDomains,
+  detectCrossChainFundingClarification,
   EXPLICIT_IMAGE_URL_RE,
   EXPLICIT_NFT_STYLE_RE,
   groundCrossChainIntent,
@@ -114,6 +115,7 @@ import {
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
+  resolveCrossChainFundingFromContext,
   selectScopedToolsForSpecialist,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
@@ -121,6 +123,7 @@ import {
   SKIP_NFT_ART_PICKER_RE,
   tryDeterministicToolReply,
   type BoundChainRails,
+  type CrossChainClarificationNeeded,
   type GroundedCrossChainIntent,
   type OpenNftArtStudioFastPathParams,
   type PureDeepBookReadFastPath,
@@ -1562,6 +1565,8 @@ export class AgentService {
     selectedNftArtwork?: SelectedNftArtworkPayload | null;
     activeBulkPayoutDraft?: Record<string, any> | null;
     sharedMemory?: ImmutableSharedMemoryState | null;
+    recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
+    crossChainClarification?: CrossChainClarificationNeeded | null;
   }): Promise<string> {
     const { ctx, userInput, domains, recalledFacts, memoryPromptBlock } = params;
     const connectedUserAddr = ctx.suiAddress;
@@ -1642,7 +1647,12 @@ export class AgentService {
       : null;
     const groundedCrossChainIntent =
       domains.has('near_intents') || domains.has('transfer') || domains.has('stellar_rail')
-        ? groundCrossChainIntent(userInput, { groundedAliases, boundRails })
+        ? groundCrossChainIntent(userInput, { groundedAliases, boundRails }) ||
+          (domains.has('near_intents') && !params.crossChainClarification
+            ? resolveCrossChainFundingFromContext(userInput, params.recentHistory, {
+                groundedAliases,
+              })
+            : null)
         : null;
 
     return assembleAgentContextPacket({
@@ -1665,6 +1675,7 @@ export class AgentService {
       sharedMemory: params.sharedMemory,
       boundRails,
       groundedCrossChainIntent,
+      crossChainClarification: params.crossChainClarification ?? null,
     });
   }
 
@@ -4389,6 +4400,12 @@ export class AgentService {
       );
       emit('routing', 'running', "I'm checking your vault details…");
 
+      const crossChainClarification = domains.has('near_intents')
+        ? detectCrossChainFundingClarification(userInput, rawHistory, {
+            groundedAliases: groundEntitiesFromMemory(userInput, recalledMemory.facts || []),
+          })
+        : null;
+
       const specialist = options?.specialist;
       const baseContextPacket = await this.buildTurnContextPrompt({
         ctx,
@@ -4402,6 +4419,8 @@ export class AgentService {
         selectedNftArtwork: options?.selectedNftArtwork ?? null,
         activeBulkPayoutDraft,
         sharedMemory: options?.sharedMemory,
+        recentHistory: rawHistory,
+        crossChainClarification,
       });
 
       const contextPacket = specialist
@@ -4418,14 +4437,26 @@ export class AgentService {
       ];
 
       const steps: ToolExecutionStep[] = [];
-      const scopedTools = specialist
+      const rawScopedTools = specialist
         ? selectScopedToolsForSpecialist(
             this.mcp.getOpenAITools(),
             specialist.agentId,
             userInput,
-            options?.history
+            rawHistory
           )
-        : selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains, userInput, options?.history);
+        : selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains, userInput, rawHistory);
+      // Structural anti-hallucination gate: when external-chain funding is missing required
+      // parameters (amount, source token, or preferred Sui/Stellar destination vault), withhold
+      // `near_intents_prepare_swap` / `near_intents_quote_swap` for this turn so the LLM asks
+      // the user cleanly instead of fabricating a placeholder quote (e.g. 10 USDC -> SUI).
+      const scopedTools = crossChainClarification
+        ? rawScopedTools.filter(
+            (t) =>
+              t.type !== 'function' ||
+              (t.function.name !== 'near_intents_prepare_swap' &&
+                t.function.name !== 'near_intents_quote_swap')
+          )
+        : rawScopedTools;
       emit('routing', 'done', 'Loaded vault context');
 
       assertNotAborted();
@@ -4522,12 +4553,24 @@ export class AgentService {
         msg = response.choices[0]?.message;
       } else if (
         domains.has('near_intents') &&
+        !crossChainClarification &&
         (!msg?.tool_calls || msg.tool_calls.length === 0) &&
         scopedTools.length === 1 &&
         scopedTools[0]?.type === 'function' &&
         (scopedTools[0].function.name === 'near_intents_prepare_swap' ||
           scopedTools[0].function.name === 'near_intents_quote_swap') &&
-        groundCrossChainIntent(userInput) !== null
+        (() => {
+          const g =
+            groundCrossChainIntent(userInput) ||
+            resolveCrossChainFundingFromContext(userInput, rawHistory);
+          return Boolean(
+            g &&
+              typeof g.amount === 'number' &&
+              g.amount > 0 &&
+              g.originAsset &&
+              g.destinationAsset
+          );
+        })()
       ) {
         // Cross-chain execution integrity guard: never let an inferred cross-chain intent
         // turn into a hallucinated refusal without calling the mounted NEAR Intents tool.

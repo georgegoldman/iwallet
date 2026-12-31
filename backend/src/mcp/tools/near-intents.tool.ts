@@ -206,27 +206,27 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
     risk: 'F',
     readOnly: false,
     description:
-      'Creates a live executable NEAR Intents 1Click cross-chain swap quote (locks depositAddress + optional Stellar depositMemo + deadline, persists in D1) and returns REQUIRES_CLIENT_NEAR_INTENTS_SWAP so the user confirms & funds it non-custodially on-device (0-gas Passkey on Sui, 0-gas Fee-Bump on Stellar, or QR/deposit for external chains) with real-time settlement tracking. When bridging from Sui to a Stellar @username or C... Vault address with swapType="EXACT_OUTPUT", automatically bridges to the sender Stellar ZK Vault (auto-activating it if needed) and then ZK-sends to the destination vault address.',
+      'Creates a live executable NEAR Intents 1Click cross-chain swap quote (locks depositAddress + optional Stellar depositMemo + deadline, persists in D1) and returns REQUIRES_CLIENT_NEAR_INTENTS_SWAP so the user confirms & funds it non-custodially on-device (0-gas Passkey on Sui, 0-gas Fee-Bump on Stellar, or QR/deposit for external chains) with real-time settlement tracking. NEVER call this tool with a guessed/placeholder amount or an assumed Sui vs Stellar destination vault when the user has not specified them — ask the user first. When bridging from Sui to a Stellar @username or C... Vault address with swapType="EXACT_OUTPUT", automatically bridges to the sender Stellar ZK Vault (auto-activating it if needed) and then ZK-sends to the destination vault address.',
     schema: {
       originAsset: z
         .string()
-        .describe('Source token symbol or NEAR Intents assetId (e.g. SUI, XLM, USDC, SOL)'),
+        .describe('Source token symbol or NEAR Intents assetId explicitly chosen by the user (e.g. SUI, XLM, USDC, ETH, BNB, BTC, SOL)'),
       originChain: z
         .string()
         .optional()
-        .describe('Source blockchain (e.g. sui, stellar, sol, base, eth)'),
+        .describe('Source blockchain (e.g. sui, stellar, sol, base, eth, bsc, btc, cardano)'),
       destinationAsset: z
         .string()
-        .describe('Target token symbol or NEAR Intents assetId (e.g. XLM, SUI, SOL, USDC, ETH)'),
+        .describe('Target token symbol or NEAR Intents assetId (e.g. USDC, SUI, XLM, SOL)'),
       destinationChain: z
         .string()
         .optional()
-        .describe('Target blockchain (e.g. stellar, sui, sol, base, eth)'),
+        .describe('Target destination vault blockchain chosen by the user (e.g. sui or stellar); do not guess for self-funding if unspecified'),
       amount: z
         .number()
         .positive()
         .describe(
-          'Amount to swap in human units (originAsset amount for EXACT_INPUT, or destinationAsset amount for EXACT_OUTPUT)'
+          'Exact user-specified amount in human units (never fabricate a default amount like 10). Origin amount for EXACT_INPUT, or destination amount for EXACT_OUTPUT.'
         ),
       swapType: z
         .enum(['EXACT_INPUT', 'EXACT_OUTPUT'])

@@ -224,7 +224,7 @@ const DEFAULT_PAY_RATES: PublicPayRates = {
   },
 };
 
-const CROSS_CHAIN_ORIGINS: ReadonlyArray<{
+const CRYPTO_ORIGINS: ReadonlyArray<{
   id: string;
   asset: string;
   chain: string;
@@ -232,21 +232,22 @@ const CROSS_CHAIN_ORIGINS: ReadonlyArray<{
   shortChain: string;
   logoId?: SupportedTokenLogoId;
 }> = [
+  { id: 'sui:USDC', asset: 'USDC', chain: 'sui', label: 'USDC (Sui)', shortChain: 'Sui', logoId: 'USDC_SUI' },
+  { id: 'sui:SUI', asset: 'SUI', chain: 'sui', label: 'SUI (Sui)', shortChain: 'Sui', logoId: 'SUI' },
+  { id: 'sui:USDT', asset: 'USDT', chain: 'sui', label: 'USDT (Sui)', shortChain: 'Sui', logoId: 'USDT' },
+  { id: 'stellar:USDC', asset: 'USDC', chain: 'stellar', label: 'USDC (Stellar)', shortChain: 'Stellar', logoId: 'USDC_STELLAR' },
+  { id: 'stellar:XLM', asset: 'XLM', chain: 'stellar', label: 'XLM (Stellar)', shortChain: 'Stellar', logoId: 'XLM' },
   { id: 'bsc:BNB', asset: 'BNB', chain: 'bsc', label: 'BNB (BNB Chain)', shortChain: 'BNB Chain', logoId: 'BNB' },
   { id: 'sol:SOL', asset: 'SOL', chain: 'sol', label: 'SOL (Solana)', shortChain: 'Solana', logoId: 'SOLANA' },
   { id: 'cardano:ADA', asset: 'ADA', chain: 'cardano', label: 'ADA (Cardano)', shortChain: 'Cardano', logoId: 'CARDANO' },
+  { id: 'eth:ETH', asset: 'ETH', chain: 'eth', label: 'ETH (Ethereum)', shortChain: 'Ethereum' },
+  { id: 'eth:USDC', asset: 'USDC', chain: 'eth', label: 'USDC (Ethereum)', shortChain: 'Ethereum' },
+  { id: 'btc:BTC', asset: 'BTC', chain: 'btc', label: 'BTC (Bitcoin)', shortChain: 'Bitcoin' },
   { id: 'base:USDC', asset: 'USDC', chain: 'base', label: 'USDC (Base)', shortChain: 'Base', logoId: 'BASE' },
   { id: 'pol:USDC', asset: 'USDC', chain: 'pol', label: 'USDC (Polygon)', shortChain: 'Polygon', logoId: 'POLYGON' },
   { id: 'arb:USDC', asset: 'USDC', chain: 'arb', label: 'USDC (Arbitrum)', shortChain: 'Arbitrum', logoId: 'ARBITRUM' },
   { id: 'bsc:USDC', asset: 'USDC', chain: 'bsc', label: 'USDC (BNB Chain)', shortChain: 'BNB Chain', logoId: 'BNB' },
   { id: 'sol:USDC', asset: 'USDC', chain: 'sol', label: 'USDC (Solana)', shortChain: 'Solana', logoId: 'SOLANA' },
-  { id: 'eth:ETH', asset: 'ETH', chain: 'eth', label: 'ETH (Ethereum)', shortChain: 'Ethereum' },
-  { id: 'eth:USDC', asset: 'USDC', chain: 'eth', label: 'USDC (Ethereum)', shortChain: 'Ethereum' },
-  { id: 'btc:BTC', asset: 'BTC', chain: 'btc', label: 'BTC (Bitcoin)', shortChain: 'Bitcoin' },
-  { id: 'stellar:XLM', asset: 'XLM', chain: 'stellar', label: 'XLM (Stellar)', shortChain: 'Stellar', logoId: 'XLM' },
-  { id: 'stellar:USDC', asset: 'USDC', chain: 'stellar', label: 'USDC (Stellar)', shortChain: 'Stellar', logoId: 'USDC_STELLAR' },
-  { id: 'sui:SUI', asset: 'SUI', chain: 'sui', label: 'SUI (Sui)', shortChain: 'Sui', logoId: 'SUI' },
-  { id: 'sui:USDC', asset: 'USDC', chain: 'sui', label: 'USDC (Sui)', shortChain: 'Sui', logoId: 'USDC_SUI' },
 ];
 
 function getPresetsForCurrency(symbol: string): Array<{ value: string; label: string }> {
@@ -406,10 +407,10 @@ export default function PublicPayView({
   const [loadingInvoice, setLoadingInvoice] = useState(Boolean(initialInvoiceId));
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
 
-  // Create-invoice form state (sender chooses ₦ Naira, Direct Crypto, or Any Chain currency first!)
+  // Create-invoice form state (2 clean tabs: Fiat | Crypto)
   const [rates, setRates] = useState<PublicPayRates>(DEFAULT_PAY_RATES);
-  const [payMode, setPayMode] = useState<'naira' | 'direct' | 'any_crypto'>(() =>
-    prefillAsset || prefillChain ? 'direct' : 'naira'
+  const [payMode, setPayMode] = useState<'fiat' | 'crypto'>(() =>
+    prefillAsset || prefillChain ? 'crypto' : 'fiat'
   );
   const [amountInput, setAmountInput] = useState(() =>
     prefillAmount || (prefillAsset || prefillChain ? '25' : '25000')
@@ -423,8 +424,9 @@ export default function PublicPayView({
   const [creating, setCreating] = useState(false);
   const [showDirectAddresses, setShowDirectAddresses] = useState(false);
 
-  // Checkout tab state when invoice is active
-  const [activeTab, setActiveTab] = useState<'direct' | 'naira' | 'cross_chain' | 'iwallet'>('direct');
+  // Checkout tab state when invoice is active (2 clean tabs: Fiat | Crypto)
+  const [activeTab, setActiveTab] = useState<'fiat' | 'crypto'>('crypto');
+  const [cryptoInvoiceMode, setCryptoInvoiceMode] = useState<'direct' | 'cross_chain'>('direct');
   const [nairaSettleAsset, setNairaSettleAsset] = useState<'sui' | 'stellar' | 'xlm'>('sui');
   const [nairaLoading, setNairaLoading] = useState(false);
   const [nairaError, setNairaError] = useState<string | null>(null);
@@ -437,7 +439,14 @@ export default function PublicPayView({
   const [savedLinqCustomerRef, setSavedLinqCustomerRef] = useState<string>('');
   const [switchingRail, setSwitchingRail] = useState(false);
   const [railSwitchError, setRailSwitchError] = useState<string | null>(null);
-  const [crossOriginId, setCrossOriginId] = useState('bsc:BNB');
+  const [crossOriginId, setCrossOriginId] = useState(() => {
+    const preAsset = String(prefillAsset || '').trim().toUpperCase();
+    const preChain = String(prefillChain || '').trim().toLowerCase();
+    const matched = CRYPTO_ORIGINS.find(
+      (c) => (!preAsset || c.asset === preAsset) && (!preChain || c.chain === preChain)
+    );
+    return matched?.id || 'sui:USDC';
+  });
   const [crossRefundAddress, setCrossRefundAddress] = useState('');
   const [showCrossRefundInput, setShowCrossRefundInput] = useState(false);
   const [crossLoading, setCrossLoading] = useState(false);
@@ -546,7 +555,7 @@ export default function PublicPayView({
               const loadedProfile = json.profile as PublicPayProfile;
               setProfile(loadedProfile);
               if (!loadedProfile.rails.naira.available && !prefillAsset && !prefillChain) {
-                setPayMode('direct');
+                setPayMode('crypto');
                 if (!prefillAmount) setAmountInput('25');
               }
             }
@@ -620,6 +629,9 @@ export default function PublicPayView({
       settlementOptions.find((o) => preAsset && o.asset === preAsset) ||
       settlementOptions[0]!;
     setSelectedSettlementKey(match.key);
+    if (!prefillAsset && !prefillChain) {
+      setCrossOriginId(match.key);
+    }
   }, [settlementOptions, selectedSettlementKey, prefillAsset, prefillChain]);
 
   // Load invoice if `initialInvoiceId` is in route
@@ -656,14 +668,17 @@ export default function PublicPayView({
           const urlParams =
             typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
           if (loaded.nairaOrder || loaded.selectedRail === 'naira') {
-            setActiveTab('naira');
+            setActiveTab('fiat');
+            setCryptoInvoiceMode('direct');
             if (!loaded.nairaOrder && urlParams?.get('kyc') === '1') {
               setNairaKycRequired(true);
             }
           } else if (loaded.crossChainOrder || loaded.selectedRail === 'cross_chain') {
-            setActiveTab('cross_chain');
+            setActiveTab('crypto');
+            setCryptoInvoiceMode('cross_chain');
           } else {
-            setActiveTab('direct');
+            setActiveTab('crypto');
+            setCryptoInvoiceMode('direct');
           }
           setLastCheckedAt(Date.now());
         }
@@ -734,7 +749,7 @@ export default function PublicPayView({
       settlementOptions[0];
 
     const chosen =
-      payMode === 'naira'
+      payMode === 'fiat'
         ? nairaCompatibleSettlement
         : settlementOptions.find((o) => o.key === selectedSettlementKey) || settlementOptions[0];
     if (!chosen) {
@@ -742,25 +757,30 @@ export default function PublicPayView({
       return;
     }
 
-    const chosenCrossOrigin =
-      CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
+    const chosenCryptoOrigin =
+      CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
+    const isDirectCryptoMatch =
+      payMode === 'crypto' &&
+      chosenCryptoOrigin.chain === toNearIntentsChainCodeClient(chosen.chain) &&
+      chosenCryptoOrigin.asset === chosen.asset;
+    const isCrossChainCrypto = payMode === 'crypto' && !isDirectCryptoMatch;
 
     const effectiveCrossRefund = crossRefundAddress.trim();
-    if (payMode === 'any_crypto' && effectiveCrossRefund) {
-      if (!isValidCrossChainRefundAddress(chosenCrossOrigin.chain, effectiveCrossRefund)) {
+    if (isCrossChainCrypto && effectiveCrossRefund) {
+      if (!isValidCrossChainRefundAddress(chosenCryptoOrigin.chain, effectiveCrossRefund)) {
         setInvoiceError(
-          `Enter a valid ${getCrossChainRefundFormatHint(chosenCrossOrigin.chain)} refund address, or leave it blank so NEAR Intents handles refunds automatically.`
+          `Enter a valid ${getCrossChainRefundFormatHint(chosenCryptoOrigin.chain)} refund address, or leave it blank so NEAR Intents handles refunds automatically.`
         );
         return;
       }
-      saveCrossChainRefundAddress(chosenCrossOrigin.chain, effectiveCrossRefund);
+      saveCrossChainRefundAddress(chosenCryptoOrigin.chain, effectiveCrossRefund);
     }
 
     const inputCurrency =
-      payMode === 'naira'
+      payMode === 'fiat'
         ? 'NGN'
-        : payMode === 'any_crypto'
-          ? chosenCrossOrigin.asset
+        : isCrossChainCrypto
+          ? chosenCryptoOrigin.asset
           : chosen.asset;
 
     setCreating(true);
@@ -779,9 +799,9 @@ export default function PublicPayView({
           asset: chosen.asset,
           settlementChain: chosen.chain,
           selectedRail:
-            payMode === 'naira'
+            payMode === 'fiat'
               ? 'naira'
-              : payMode === 'any_crypto'
+              : isCrossChainCrypto
                 ? 'cross_chain'
                 : chosen.chain,
           title: titleInput.trim() || undefined,
@@ -798,7 +818,7 @@ export default function PublicPayView({
 
       // Immediately attach the sender's selected funding rail so there's zero extra click!
       let needsKycQuery = false;
-      if (payMode === 'naira') {
+      if (payMode === 'fiat') {
         const preferredLinqAsset: 'sui' | 'stellar' | 'xlm' =
           created.settlementChain === 'stellar'
             ? created.asset === 'XLM'
@@ -836,16 +856,16 @@ export default function PublicPayView({
           }
         }
         setInvoice(created);
-        setActiveTab('naira');
-      } else if (payMode === 'any_crypto') {
+        setActiveTab('fiat');
+      } else if (isCrossChainCrypto) {
         const xcRes = await fetch(
           `${base}/api/pay/invoices/${encodeURIComponent(created.id)}/cross-chain`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              originAsset: chosenCrossOrigin.asset,
-              originChain: chosenCrossOrigin.chain,
+              originAsset: chosenCryptoOrigin.asset,
+              originChain: chosenCryptoOrigin.chain,
               ...(effectiveCrossRefund ? { refundAddress: effectiveCrossRefund } : {}),
             }),
           }
@@ -859,10 +879,12 @@ export default function PublicPayView({
           }
         }
         setInvoice(created);
-        setActiveTab('cross_chain');
+        setActiveTab('crypto');
+        setCryptoInvoiceMode('cross_chain');
       } else {
         setInvoice(created);
-        setActiveTab('direct');
+        setActiveTab('crypto');
+        setCryptoInvoiceMode('direct');
       }
 
       setLastCheckedAt(Date.now());
@@ -1020,7 +1042,7 @@ export default function PublicPayView({
 
   const handleGenerateCrossChain = async () => {
     if (!invoice) return;
-    const chosen = CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
+    const chosen = CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
     const effectiveRefund = crossRefundAddress.trim();
     if (effectiveRefund) {
       if (!isValidCrossChainRefundAddress(chosen.chain, effectiveRefund)) {
@@ -1118,9 +1140,9 @@ export default function PublicPayView({
   }, [invoice]);
 
   const availableCrossChainOrigins = useMemo(() => {
-    if (!invoice) return CROSS_CHAIN_ORIGINS;
+    if (!invoice) return CRYPTO_ORIGINS;
     const destNiChain = toNearIntentsChainCodeClient(invoice.settlementChain);
-    return CROSS_CHAIN_ORIGINS.filter(
+    return CRYPTO_ORIGINS.filter(
       (c) => !(c.chain === destNiChain && c.asset === invoice.asset)
     );
   }, [invoice]);
@@ -1128,16 +1150,17 @@ export default function PublicPayView({
   useEffect(() => {
     if (
       invoice &&
+      cryptoInvoiceMode === 'cross_chain' &&
       !availableCrossChainOrigins.some((o) => o.id === crossOriginId) &&
       availableCrossChainOrigins[0]
     ) {
       setCrossOriginId(availableCrossChainOrigins[0].id);
     }
-  }, [invoice, availableCrossChainOrigins, crossOriginId]);
+  }, [invoice, cryptoInvoiceMode, availableCrossChainOrigins, crossOriginId]);
 
   useEffect(() => {
     const chosen =
-      CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
+      CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
     setCrossRefundAddress((prev) => {
       if (prev.trim() && isValidCrossChainRefundAddress(chosen.chain, prev)) {
         return prev;
@@ -2096,40 +2119,42 @@ export default function PublicPayView({
                 <div className="iwp-pill-row">
                   {profile.rails.naira.available && (
                     <span className="iwp-pill" data-tone="ngn">
-                      ₦ Naira
+                      Fiat
                     </span>
                   )}
-                  {profile.rails.sui.available && <span className="iwp-pill">Sui</span>}
-                  {profile.rails.stellar.available && <span className="iwp-pill">Stellar</span>}
-                  {profile.rails.crossChain.available && (
-                    <span className="iwp-pill">Any Crypto</span>
+                  {(profile.rails.sui.available ||
+                    profile.rails.stellar.available ||
+                    profile.rails.crossChain.available) && (
+                    <span className="iwp-pill">Crypto</span>
                   )}
                 </div>
               </div>
             </section>
 
-            {/* STATE A: Sender-First Multi-Currency Payment Form (₦ Naira | Direct Crypto | Any Crypto) */}
+            {/* STATE A: Sender-First Payment Form (2 clean tabs: Fiat | Crypto) */}
             {!invoice ? (() => {
               const selectedOrigin =
-                CROSS_CHAIN_ORIGINS.find((c) => c.id === crossOriginId) || CROSS_CHAIN_ORIGINS[0]!;
+                CRYPTO_ORIGINS.find((c) => c.id === crossOriginId) || CRYPTO_ORIGINS[0]!;
               const nairaSettleOpts = settlementOptions.filter(
                 (o) =>
                   (o.chain === 'sui' && o.asset === 'USDC') ||
                   (o.chain === 'stellar' && (o.asset === 'USDC' || o.asset === 'XLM'))
               );
               const effectiveSettleOpt =
-                payMode === 'naira'
+                payMode === 'fiat'
                   ? nairaSettleOpts.find((o) => o.key === selectedSettlementKey) ||
                     nairaSettleOpts[0] ||
                     activeSettlementOpt
                   : activeSettlementOpt;
 
+              const isDirectCryptoMatch =
+                payMode === 'crypto' &&
+                Boolean(effectiveSettleOpt) &&
+                selectedOrigin.chain === toNearIntentsChainCodeClient(effectiveSettleOpt!.chain) &&
+                selectedOrigin.asset === effectiveSettleOpt!.asset;
+
               const activeInputSymbol =
-                payMode === 'naira'
-                  ? 'NGN'
-                  : payMode === 'any_crypto'
-                    ? selectedOrigin.asset
-                    : effectiveSettleOpt?.asset || 'USDC';
+                payMode === 'fiat' ? 'NGN' : selectedOrigin.asset;
 
               const parsedAmt = Number(amountInput);
               const settleAsset = effectiveSettleOpt?.asset || 'USDC';
@@ -2141,16 +2166,16 @@ export default function PublicPayView({
               let estimatedUsd: number | null = null;
               let estimatedSettleAmount: number | null = null;
               if (Number.isFinite(parsedAmt) && parsedAmt > 0) {
-                if (payMode === 'naira') {
+                if (payMode === 'fiat') {
                   estimatedUsd = parsedAmt / (rates.ngnPerUsd || 1550);
                   estimatedSettleAmount = estimatedUsd / settleUsdPrice;
-                } else if (payMode === 'any_crypto') {
+                } else if (isDirectCryptoMatch) {
+                  estimatedSettleAmount = parsedAmt;
+                  estimatedUsd = parsedAmt * settleUsdPrice;
+                } else {
                   const originPx = Number(rates.usdPrices[selectedOrigin.asset] || 1);
                   estimatedUsd = parsedAmt * originPx;
                   estimatedSettleAmount = estimatedUsd / settleUsdPrice;
-                } else {
-                  estimatedSettleAmount = parsedAmt;
-                  estimatedUsd = parsedAmt * settleUsdPrice;
                 }
               }
 
@@ -2164,16 +2189,13 @@ export default function PublicPayView({
                     })
                   : null;
 
-              const handleSelectPayMode = (nextMode: 'naira' | 'direct' | 'any_crypto') => {
+              const handleSelectPayMode = (nextMode: 'fiat' | 'crypto') => {
                 setPayMode(nextMode);
                 setInvoiceError(null);
-                if (nextMode === 'naira') {
+                if (nextMode === 'fiat') {
                   setAmountInput('25000');
-                } else if (nextMode === 'any_crypto') {
-                  const nextPresets = getPresetsForCurrency(selectedOrigin.asset);
-                  setAmountInput(nextPresets[1]?.value || '25');
                 } else {
-                  const nextPresets = getPresetsForCurrency(effectiveSettleOpt?.asset || 'USDC');
+                  const nextPresets = getPresetsForCurrency(selectedOrigin.asset);
                   setAmountInput(nextPresets[1]?.value || '25');
                 }
               };
@@ -2188,7 +2210,7 @@ export default function PublicPayView({
                   <span className="iwp-label">Pay with</span>
                   {(() => {
                     const modeOptions: Array<{
-                      id: 'naira' | 'direct' | 'any_crypto';
+                      id: 'fiat' | 'crypto';
                       label: string;
                       sub: string;
                       tone?: 'ngn';
@@ -2196,22 +2218,17 @@ export default function PublicPayView({
                       ...(profile.rails.naira.available
                         ? [
                             {
-                              id: 'naira' as const,
-                              label: '₦ Naira Bank',
-                              sub: 'Pay from any Nigerian bank via NUBAN',
+                              id: 'fiat' as const,
+                              label: 'Fiat',
+                              sub: 'Pay in ₦ Naira from any Nigerian bank',
                               tone: 'ngn' as const,
                             },
                           ]
                         : []),
                       {
-                        id: 'direct',
-                        label: 'Direct Crypto',
-                        sub: 'Sui Vault & Stellar Vault direct transfer',
-                      },
-                      {
-                        id: 'any_crypto',
-                        label: 'Any Crypto',
-                        sub: 'BNB, SOL, ETH, BTC or cross-chain USDC',
+                        id: 'crypto',
+                        label: 'Crypto',
+                        sub: 'Sui, Stellar, ETH, BTC, BNB, SOL, ADA & USDC',
                       },
                     ];
                     const modeIdx = Math.max(
@@ -2248,7 +2265,7 @@ export default function PublicPayView({
                               data-active={payMode === opt.id ? 'true' : 'false'}
                               onClick={() => handleSelectPayMode(opt.id)}
                             >
-                              {opt.id === 'naira' ? '₦ Naira' : opt.label}
+                              {opt.label}
                             </button>
                           ))}
                         </div>
@@ -2337,17 +2354,15 @@ export default function PublicPayView({
                   })()}
                 </div>
 
-                {/* Sender Amount Input (in ₦ NGN, chosen Direct token, or Any Crypto token!) */}
+                {/* Sender Amount Input (in ₦ NGN for Fiat, or chosen Crypto token) */}
                 <div>
                   <span className="iwp-label">
-                    {payMode === 'naira'
+                    {payMode === 'fiat'
                       ? 'Amount in Naira (₦)'
-                      : payMode === 'any_crypto'
-                        ? `Amount in ${selectedOrigin.asset} (${selectedOrigin.shortChain})`
-                        : `Amount in ${effectiveSettleOpt?.asset || 'USDC'}`}
+                      : `Amount in ${selectedOrigin.asset} (${selectedOrigin.shortChain})`}
                   </span>
                   <div className="iwp-amount-wrap">
-                    {payMode === 'naira' && (
+                    {payMode === 'fiat' && (
                       <span
                         style={{
                           fontSize: 26,
@@ -2367,7 +2382,7 @@ export default function PublicPayView({
                       value={amountInput}
                       onChange={(e) => setAmountInput(e.target.value)}
                       className="iwp-amount-input"
-                      placeholder={payMode === 'naira' ? '25000' : '0.00'}
+                      placeholder={payMode === 'fiat' ? '25000' : '0.00'}
                       aria-label="Payment amount"
                     />
                     <span
@@ -2379,13 +2394,9 @@ export default function PublicPayView({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {payMode === 'naira'
+                      {payMode === 'fiat'
                         ? 'NGN'
-                        : payMode === 'any_crypto'
-                          ? `${selectedOrigin.asset} · ${selectedOrigin.shortChain}`
-                          : effectiveSettleOpt
-                            ? `${effectiveSettleOpt.asset} · ${effectiveSettleOpt.chainLabel}`
-                            : 'USDC'}
+                        : `${selectedOrigin.asset} · ${selectedOrigin.shortChain}`}
                     </span>
                   </div>
 
@@ -2403,7 +2414,7 @@ export default function PublicPayView({
                       }}
                     >
                       <span>
-                        {profile.handle} receives ≈{' '}
+                        {profile.handle} receives {isDirectCryptoMatch ? '' : '≈ '}
                         <strong style={{ color: 'var(--iwp-text)' }}>
                           {estimatedSettleAmount < 1
                             ? estimatedSettleAmount.toFixed(4)
@@ -2413,8 +2424,13 @@ export default function PublicPayView({
                           {settleAsset}
                         </strong>{' '}
                         ({effectiveSettleOpt?.chainLabel || 'Sui'})
+                        {payMode === 'crypto' && (
+                          <span style={{ color: 'var(--iwp-subtle)' }}>
+                            {isDirectCryptoMatch ? ' · Direct' : ' · Auto-swap'}
+                          </span>
+                        )}
                       </span>
-                      {payMode === 'naira' && (
+                      {payMode === 'fiat' && (
                         <span style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 12 }}>
                           ₦{rates.ngnPerUsd.toLocaleString('en-NG')}/USD
                           {previewPlatformFee?.enabled && previewPlatformFee.feeNgn > 0
@@ -2422,7 +2438,7 @@ export default function PublicPayView({
                             : ''}
                         </span>
                       )}
-                      {payMode !== 'naira' && estimatedUsd !== null && (
+                      {payMode === 'crypto' && estimatedUsd !== null && (
                         <span style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 12 }}>
                           ≈ ${estimatedUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}
                           {previewPlatformFee?.enabled && previewPlatformFee.feeUsd > 0
@@ -2448,12 +2464,12 @@ export default function PublicPayView({
                 </div>
 
                 {/* Mode-Specific Currency & Destination Vault Picker */}
-                {payMode === 'any_crypto' ? (
+                {payMode === 'crypto' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                     <div>
                       <span className="iwp-label">Currency You Send From</span>
                       <div className="iwp-chip-grid">
-                        {CROSS_CHAIN_ORIGINS.map((opt) => (
+                        {CRYPTO_ORIGINS.map((opt) => (
                           <button
                             key={opt.id}
                             type="button"
@@ -2462,7 +2478,7 @@ export default function PublicPayView({
                             onClick={() => {
                               setCrossOriginId(opt.id);
                               const nextPresets = getPresetsForCurrency(opt.asset);
-                              setAmountInput(nextPresets[1]?.value || '1');
+                              setAmountInput(nextPresets[1]?.value || '25');
                             }}
                           >
                             {opt.logoId && <TokenLogo token={opt.logoId} size={16} />}
@@ -2475,47 +2491,49 @@ export default function PublicPayView({
                       </div>
                     </div>
 
-                    <div>
-                      <button
-                        type="button"
-                        className="iwp-preset-btn"
-                        onClick={() => setShowCrossRefundInput((v) => !v)}
-                        style={{ fontSize: 12 }}
-                      >
-                        {showCrossRefundInput
-                          ? 'Hide optional refund address'
-                          : `+ Custom ${getCrossChainDisplayLabel(selectedOrigin.chain)} refund address (optional)`}
-                      </button>
-                      {showCrossRefundInput && (
-                        <div style={{ marginTop: 8 }}>
-                          <label className="iwp-label" htmlFor="iwp-xc-refund-create">
-                            {getCrossChainDisplayLabel(selectedOrigin.chain)} Refund Address{' '}
-                            <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
-                              (optional)
-                            </span>
-                          </label>
-                          <input
-                            id="iwp-xc-refund-create"
-                            type="text"
-                            className="iwp-input"
-                            style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
-                            value={crossRefundAddress}
-                            onChange={(e) => {
-                              setCrossRefundAddress(e.target.value);
-                              setInvoiceError(null);
-                            }}
-                            placeholder={getCrossChainRefundPlaceholder(selectedOrigin.chain)}
-                            spellCheck={false}
-                            autoComplete="off"
-                          />
-                          <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 5 }}>
-                            Leave blank to let NEAR Intents handle everything automatically with zero wallet extensions.
+                    {!isDirectCryptoMatch && (
+                      <div>
+                        <button
+                          type="button"
+                          className="iwp-preset-btn"
+                          onClick={() => setShowCrossRefundInput((v) => !v)}
+                          style={{ fontSize: 12 }}
+                        >
+                          {showCrossRefundInput
+                            ? 'Hide optional refund address'
+                            : `+ Custom ${getCrossChainDisplayLabel(selectedOrigin.chain)} refund address (optional)`}
+                        </button>
+                        {showCrossRefundInput && (
+                          <div style={{ marginTop: 8 }}>
+                            <label className="iwp-label" htmlFor="iwp-xc-refund-create">
+                              {getCrossChainDisplayLabel(selectedOrigin.chain)} Refund Address{' '}
+                              <span style={{ fontWeight: 450, color: 'var(--iwp-subtle)' }}>
+                                (optional)
+                              </span>
+                            </label>
+                            <input
+                              id="iwp-xc-refund-create"
+                              type="text"
+                              className="iwp-input"
+                              style={{ fontFamily: 'var(--iw-font-mono)', fontSize: 13 }}
+                              value={crossRefundAddress}
+                              onChange={(e) => {
+                                setCrossRefundAddress(e.target.value);
+                                setInvoiceError(null);
+                              }}
+                              placeholder={getCrossChainRefundPlaceholder(selectedOrigin.chain)}
+                              spellCheck={false}
+                              autoComplete="off"
+                            />
+                            <div style={{ fontSize: 11.5, color: 'var(--iwp-muted)', marginTop: 5 }}>
+                              Leave blank to let NEAR Intents handle everything automatically with zero wallet extensions.
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </div>
+                        )}
+                      </div>
+                    )}
 
-                    {settlementOptions.length > 1 && (
+                    {settlementOptions.length > 0 && (
                       <div>
                         <span className="iwp-label">Destination Vault ({profile.handle} receives)</span>
                         <div className="iwp-chip-grid">
@@ -2537,31 +2555,6 @@ export default function PublicPayView({
                         </div>
                       </div>
                     )}
-                  </div>
-                ) : payMode === 'direct' ? (
-                  <div>
-                    <span className="iwp-label">Destination Vault &amp; Currency</span>
-                    <div className="iwp-chip-grid">
-                      {settlementOptions.map((opt) => (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          className="iwp-asset-btn"
-                          data-active={selectedSettlementKey === opt.key ? 'true' : 'false'}
-                          onClick={() => {
-                            setSelectedSettlementKey(opt.key);
-                            const nextPresets = getPresetsForCurrency(opt.asset);
-                            if (!prefillAmount) setAmountInput(nextPresets[1]?.value || '25');
-                          }}
-                        >
-                          <TokenLogo token={opt.logoId} size={16} />
-                          <span>{opt.label}</span>
-                          <span style={{ fontSize: 10.5, color: 'var(--iwp-subtle)' }}>
-                            {opt.chainLabel}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 ) : (() => {
                   const hasSuiNaira = profile.rails.sui.available && Boolean(profile.rails.sui.address);
@@ -2764,16 +2757,14 @@ export default function PublicPayView({
                 <button
                   type="submit"
                   className="iwp-btn-primary"
-                  style={payMode === 'naira' ? { background: 'var(--iwp-ngn)', boxShadow: 'none' } : undefined}
+                  style={payMode === 'fiat' ? { background: 'var(--iwp-ngn)', boxShadow: 'none' } : undefined}
                   disabled={creating}
                 >
                   {creating
                     ? 'Preparing Checkout…'
-                    : payMode === 'naira'
+                    : payMode === 'fiat'
                       ? `Pay ₦${Number(amountInput || 0).toLocaleString('en-NG')} via Bank Transfer →`
-                      : payMode === 'any_crypto'
-                        ? `Pay ${amountInput || '0'} ${selectedOrigin.asset} (${selectedOrigin.shortChain}) →`
-                        : `Continue · Pay ${amountInput || '0'} ${effectiveSettleOpt?.asset || 'USDC'} →`}
+                      : `Pay ${amountInput || '0'} ${selectedOrigin.asset} (${selectedOrigin.shortChain}) →`}
                 </button>
 
                 <div
@@ -3199,35 +3190,29 @@ export default function PublicPayView({
                   </div>
                 </div>
 
-                {/* Desktop: Apple HIG Sliding Pill Switch · Mobile: iOS Pop-up Picker Row */}
+                {/* Desktop: Apple HIG Sliding Pill Switch (2 clean tabs: Fiat | Crypto) · Mobile: iOS Pop-up Picker Row */}
                 <div>
                   {(() => {
                     const tabOptions: Array<{
-                      id: 'direct' | 'naira' | 'cross_chain' | 'iwallet';
+                      id: 'fiat' | 'crypto';
                       label: string;
                       sub: string;
                       tone?: 'ngn';
                     }> = [
+                      ...(profile.rails.naira.available || Boolean(invoice.nairaOrder)
+                        ? [
+                            {
+                              id: 'fiat' as const,
+                              label: 'Fiat',
+                              sub: 'Pay in ₦ Naira from any Nigerian bank via NUBAN',
+                              tone: 'ngn' as const,
+                            },
+                          ]
+                        : []),
                       {
-                        id: 'direct',
-                        label: 'Direct Pay',
-                        sub: 'QR code & direct Sui / Stellar / on-chain address',
-                      },
-                      {
-                        id: 'naira',
-                        label: '₦ Naira Bank',
-                        sub: 'Instant NUBAN virtual account via Linq',
-                        tone: 'ngn',
-                      },
-                      {
-                        id: 'cross_chain',
-                        label: 'Any Crypto',
-                        sub: 'Pay in BNB, SOL, ETH, BTC or Base/Polygon USDC',
-                      },
-                      {
-                        id: 'iwallet',
-                        label: 'iWallet App',
-                        sub: 'Pay hands-free by voice or 1 tap inside Studio',
+                        id: 'crypto',
+                        label: 'Crypto',
+                        sub: 'Direct Sui / Stellar or any crypto (ETH, BTC, BNB, SOL, ADA)',
                       },
                     ];
                     const activeTabIdx = Math.max(
@@ -3352,8 +3337,8 @@ export default function PublicPayView({
                     );
                   })()}
 
-                  {/* TAB 1: Direct On-Chain (Sui / Stellar / active rails selector) */}
-                  {activeTab === 'direct' && (() => {
+                  {/* TAB 1 (Crypto - Direct): Direct On-Chain (Sui / Stellar) */}
+                  {activeTab === 'crypto' && cryptoInvoiceMode === 'direct' && (() => {
                     const directChains: Array<{
                       chain: PaySettlementChain;
                       label: string;
@@ -3506,12 +3491,36 @@ export default function PublicPayView({
                           </div>
                         )}
                       </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="iwp-preset-btn"
+                          onClick={() => setCryptoInvoiceMode('cross_chain')}
+                        >
+                          Pay from another chain (ETH, BTC, BNB, SOL, ADA…)
+                        </button>
+                        <Link
+                          href={`/login?next=${encodeURIComponent(`/?pay=${invoice.recipientUsername}&amount=${invoice.amount}&asset=${invoice.asset}`)}`}
+                          style={{ fontSize: 12, color: 'var(--iwp-accent)', fontWeight: 560, textDecoration: 'none' }}
+                        >
+                          Open in iWallet Studio →
+                        </Link>
+                      </div>
                     </div>
                     );
                   })()}
 
-                  {/* TAB 2: Naira Bank Transfer (Linq) */}
-                  {activeTab === 'naira' && (() => {
+                  {/* TAB 2: Fiat (₦ Naira Bank Transfer via Linq) */}
+                  {activeTab === 'fiat' && (() => {
                     const availableLinqOptions: Array<{
                       id: 'sui' | 'stellar' | 'xlm';
                       label: string;
@@ -4080,8 +4089,8 @@ export default function PublicPayView({
                     );
                   })()}
 
-                  {/* TAB 3: Cross-Chain (NEAR Intents) */}
-                  {activeTab === 'cross_chain' && (
+                  {/* TAB 1 (Crypto - Cross-Chain via NEAR Intents) */}
+                  {activeTab === 'crypto' && cryptoInvoiceMode === 'cross_chain' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                       {invoice.crossChainOrder ? (
                         <>
@@ -4169,8 +4178,8 @@ export default function PublicPayView({
                       ) : (
                         <>
                           <p style={{ margin: 0, fontSize: 13.5, color: 'var(--iwp-muted)', lineHeight: 1.6 }}>
-                            Hold SOL, ETH, BTC, or USDC on Base/Arbitrum/Polygon? Pick your token
-                            below—NEAR Intents converts and delivers exact{' '}
+                            Hold SOL, ETH, BTC, BNB, ADA, or USDC on Base/Arbitrum/Polygon? Pick
+                            your token below—NEAR Intents converts and delivers exact{' '}
                             <strong>
                               {invoice.amount} {invoice.asset}
                             </strong>{' '}
@@ -4200,7 +4209,7 @@ export default function PublicPayView({
                             const activeOrigin =
                               availableCrossChainOrigins.find((o) => o.id === crossOriginId) ||
                               availableCrossChainOrigins[0] ||
-                              CROSS_CHAIN_ORIGINS[0]!;
+                              CRYPTO_ORIGINS[0]!;
                             return (
                               <div>
                                 <button
@@ -4256,26 +4265,30 @@ export default function PublicPayView({
                           </button>
                         </>
                       )}
-                    </div>
-                  )}
 
-                  {/* TAB 4: Pay inside iWallet Studio */}
-                  {activeTab === 'iwallet' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                      <p style={{ margin: 0, fontSize: 13.5, color: 'var(--iwp-muted)', lineHeight: 1.6 }}>
-                        Already use iWallet? Open Studio to send{' '}
-                        <strong>
-                          {invoice.amount} {invoice.asset}
-                        </strong>{' '}
-                        to <strong>{invoice.recipientHandle}</strong> by voice or one tap—even if
-                        your balance is in a different token.
-                      </p>
-                      <Link
-                        href={`/login?next=${encodeURIComponent(`/?pay=${invoice.recipientUsername}&amount=${invoice.amount}&asset=${invoice.asset}`)}`}
-                        className="iwp-btn-primary"
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
                       >
-                        Open in iWallet Studio →
-                      </Link>
+                        <button
+                          type="button"
+                          className="iwp-preset-btn"
+                          onClick={() => setCryptoInvoiceMode('direct')}
+                        >
+                          Pay directly on {formatChainName(invoice.settlementChain)} instead
+                        </button>
+                        <Link
+                          href={`/login?next=${encodeURIComponent(`/?pay=${invoice.recipientUsername}&amount=${invoice.amount}&asset=${invoice.asset}`)}`}
+                          style={{ fontSize: 12, color: 'var(--iwp-accent)', fontWeight: 560, textDecoration: 'none' }}
+                        >
+                          Open in iWallet Studio →
+                        </Link>
+                      </div>
                     </div>
                   )}
                 </div>

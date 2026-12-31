@@ -177,6 +177,14 @@ export function normalizeCrossChainUtterance(raw: string): string {
   let out = String(raw || '').trim();
   if (!out) return '';
   out = out
+    .replace(/\bwal\s+let\b/gi, 'wallet')
+    .replace(
+      /\b(?:form|from)\s+(my|the)\s+wallet\b(?=\s+(?:with|from|using|via|on|in)\b)/gi,
+      'fund $1 wallet'
+    )
+    .replace(/\b(?:et\s*here\s*um|ether\s+eum|ether\s+ium)\b/gi, 'Ethereum')
+    .replace(/\bb\s+n\s+b\b/gi, 'BNB')
+    .replace(/\bc\s*ard\s*ano\b/gi, 'Cardano')
     .replace(/\bequi\s*vale\s*nt\b/gi, 'equivalent')
     .replace(/\bwha\s+tever\b/gi, 'whatever')
     .replace(/\bse\s+nd\b/gi, 'send')
@@ -187,11 +195,11 @@ export function normalizeCrossChainUtterance(raw: string): string {
     .replace(/\bu\s+s\s+d\s+c\b/gi, 'USDC')
     .replace(/\bs\s+o\s+l\b/gi, 'SOL')
     .replace(
-      /\b(\d+(?:\.\d+)?)(xlm|sui|sol|usdc|usdt|btc|eth|jup|bonk|wif|deep|wal)\b/gi,
+      /\b(\d+(?:\.\d+)?)(xlm|sui|sol|usdc|usdt|btc|eth|bnb|ada|jup|bonk|wif|deep|wal)\b/gi,
       (_m, amt: string, sym: string) => `${amt} ${sym.toUpperCase()}`
     )
     .replace(
-      /\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?=xlm\b|lumens?\b|sui\b|sol\b|usdc\b|usdt\b|deep\b|wal\b|btc\b|eth\b)/gi,
+      /\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?=xlm\b|lumens?\b|sui\b|sol\b|usdc\b|usdt\b|deep\b|wal\b|btc\b|eth\b|bnb\b|ada\b)/gi,
       (_m, word: string) => `${SPOKEN_NUMBER_WORDS[word.toLowerCase()] ?? word} `
     );
   return out;
@@ -676,5 +684,613 @@ export function hasCrossChainEquivalentSendCue(userInput: string): boolean {
     return true;
   }
   return false;
+}
+
+// =============================================================================
+// External-Chain Funding Clarification & Multi-Turn Follow-Up Resolution
+// =============================================================================
+
+export interface CrossChainClarificationNeeded {
+  originChain: string | null;
+  originChainLabel: string | null;
+  originAsset: string | null;
+  amount: number | null;
+  destinationChain: 'sui' | 'stellar' | null;
+  destinationAsset: string | null;
+  recipient: string | null;
+  missing: Array<'originToken' | 'amount' | 'destinationVault'>;
+  promptDirective: string;
+}
+
+const EXTERNAL_CHAIN_DISPLAY: Record<string, string> = {
+  eth: 'Ethereum',
+  bsc: 'BNB Chain',
+  btc: 'Bitcoin',
+  cardano: 'Cardano',
+  base: 'Base',
+  arb: 'Arbitrum',
+  op: 'Optimism',
+  pol: 'Polygon',
+  avax: 'Avalanche',
+  near: 'NEAR',
+  ton: 'TON',
+  tron: 'Tron',
+  sol: 'Solana',
+};
+
+const EXTERNAL_CHAIN_TOKEN_EXAMPLES: Record<string, string> = {
+  eth: 'ETH or USDC',
+  bsc: 'BNB or USDC',
+  base: 'USDC or ETH',
+  arb: 'USDC or ETH',
+  op: 'USDC or ETH',
+  pol: 'USDC or POL',
+  sol: 'SOL or USDC',
+  avax: 'AVAX or USDC',
+  near: 'NEAR or USDC',
+  ton: 'TON or USDT',
+  tron: 'USDT or TRX',
+};
+
+const MULTI_ASSET_EXTERNAL_CHAINS = new Set([
+  'eth',
+  'bsc',
+  'base',
+  'arb',
+  'op',
+  'pol',
+  'sol',
+  'avax',
+  'near',
+  'ton',
+  'tron',
+]);
+
+const CLARIFICATION_SPOKEN_AMOUNTS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  fifteen: 15,
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  hundred: 100,
+  thousand: 1000,
+};
+
+function stripTrailingDuplicateUserTurn(
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  currentUserInput?: string
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  if (!Array.isArray(recentHistory) || recentHistory.length === 0) return [];
+  const trimmed = recentHistory.slice(-10);
+  if (currentUserInput && trimmed.length > 0) {
+    const last = trimmed[trimmed.length - 1]!;
+    if (
+      last.role === 'user' &&
+      normalizeCrossChainUtterance(last.content).toLowerCase() ===
+        normalizeCrossChainUtterance(currentUserInput).toLowerCase()
+    ) {
+      return trimmed.slice(0, -1);
+    }
+  }
+  return trimmed;
+}
+
+function isAssistantCrossChainClarificationMessage(content: string): boolean {
+  const clean = String(content || '').trim();
+  if (!clean) return false;
+  // Already prepared a live swap card -> not a pending clarification question
+  if (
+    /\b(?:external\s+cross[- ]?chain\s+swap\s+ready|deposit\s+address\s+shown\s+on\s+screen|near\s*intents\s+1click\s+quote:)\b/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  const looksLikeQuestion =
+    clean.includes('?') ||
+    /\b(?:which|how\s+much|what\s+(?:amount|token|asset|vault)|would\s+you\s+(?:like|prefer)|do\s+you\s+prefer|let\s+me\s+know)\b/i.test(
+      clean
+    );
+  if (!looksLikeQuestion) return false;
+
+  const asksAboutVaultChoice =
+    /\b(?:destination\s+vault|which\s+vault|preferred\s+vault|sui\s+vault|stellar\s+vault|sui\s*(?:\([^)]*\))?\s+or\s+(?:your\s+)?stellar|stellar\s*(?:\([^)]*\))?\s+or\s+(?:your\s+)?sui)\b/i.test(
+      clean
+    );
+  const asksAboutAmountOrToken =
+    /\b(?:how\s+much|what\s+amount|which\s+(?:token|asset|coin|chain)|what\s+(?:token|asset|coin))\b/i.test(
+      clean
+    );
+  const mentionsExternalOrCrossChain =
+    /\b(?:ethereum|eth\b|bnb|bsc|bitcoin|btc\b|cardano|ada\b|base\b|arbitrum|polygon|optimism|avalanche|solana|near\s*intents?|cross[- ]?chain|external\s+chain)\b/i.test(
+      clean
+    );
+
+  // Exclude Naira/Linq clarifications so Naira onramp replies stay on `naira_onramp`
+  if (
+    /\b(?:naira|ngn|₦|nuban|linq|bank\s+transfer|nigerian\s+bank)\b/i.test(clean) &&
+    !mentionsExternalOrCrossChain
+  ) {
+    return false;
+  }
+
+  return (
+    (asksAboutVaultChoice && (mentionsExternalOrCrossChain || asksAboutAmountOrToken)) ||
+    (asksAboutAmountOrToken && mentionsExternalOrCrossChain)
+  );
+}
+
+/**
+ * Returns true when the immediately preceding assistant turn asked the user to clarify
+ * missing external-chain funding parameters (amount, source token, or Sui vs Stellar vault).
+ */
+export function isPendingCrossChainClarificationHistory(
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  currentUserInput?: string
+): boolean {
+  const hist = stripTrailingDuplicateUserTurn(recentHistory, currentUserInput);
+  if (hist.length === 0) return false;
+  const last = hist[hist.length - 1]!;
+  if (last.role !== 'assistant') return false;
+  return isAssistantCrossChainClarificationMessage(last.content);
+}
+
+/**
+ * Detects whether `userInput` is answering a pending cross-chain funding clarification
+ * (e.g. "50 USDC to my Stellar vault", "0.05 ETH to Sui", "Stellar", "my Sui vault")
+ * rather than pivoting to a brand-new unrelated command.
+ */
+export function isCrossChainClarificationFollowup(
+  userInput: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
+): boolean {
+  if (!isPendingCrossChainClarificationHistory(recentHistory, userInput)) {
+    return false;
+  }
+  const clean = normalizeCrossChainUtterance(userInput);
+  if (!clean) return false;
+
+  // Explicit cancellation or pivot away
+  if (
+    /^\s*(?:no|nope|nah|cancel|stop|never\s*mind|forget\s+it|scratch\s+that|actually\s+(?:cancel|never\s*mind|stop))\b/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+
+  // Unrelated domain pivot (balances, prices, charts, NFTs, Naira bank, forecasts, etc.)
+  if (
+    /\b(?:balance|balances|price|prices|history|transactions?|txs?|chart|graph|plot|nft|nfts|mint|kiosk|forecast|predict|headline|breaking\s+news|voice|accent|persona|naira|ngn|₦|opay|palmpay|kuda|moniepoint|gtbank|uba|nuban|bank\s+account|off[- ]?ramp|cash\s*out|watch\s*list|rug\s*risk|coingecko)\b/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+
+  // Standalone native transfer to another person (e.g. "actually send 1 XLM to @test2") without external chain
+  const mentionsExternalChain =
+    /\b(?:ethereum|eth|bnb|bsc|bitcoin|btc|cardano|ada|arbitrum|arb|polygon|matic|pol|optimism|avalanche|avax|tron|trx|ton)\b/i.test(
+      clean
+    ) || /\b(?:on|from)\s+base\b/i.test(clean);
+  if (
+    !mentionsExternalChain &&
+    /\b(?:send|transfer|pay|tip|wire)\b/i.test(clean) &&
+    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b[GC][A-Z2-7]{55}\b)/i.test(clean) &&
+    /\b(?:xlm|lumens?|sui|sol)\b/i.test(clean)
+  ) {
+    return false;
+  }
+
+  // Must supply at least one relevant answer piece (amount, token, vault, chain, or @recipient)
+  return (
+    /\d/.test(clean) ||
+    /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|hundred|thousand)\b/i.test(
+      clean
+    ) ||
+    /\b(?:sui|stellar|xlm|lumens?|usdc|usdt|eth|ethereum|bnb|bsc|btc|bitcoin|ada|cardano|sol|solana|base|arbitrum|polygon|optimism|vault|wallet)\b/i.test(
+      clean
+    ) ||
+    /@[a-z0-9_-]{2,}/i.test(clean)
+  );
+}
+
+interface ParsedCrossChainFundingState {
+  originChain: string | null;
+  originAsset: string | null;
+  amount: number | null;
+  destinationChain: 'sui' | 'stellar' | null;
+  destinationAsset: string | null;
+  recipient: string | null;
+  isFollowup: boolean;
+  isQuoteOnly: boolean;
+}
+
+function collectCrossChainClarificationExchangeUsers(
+  userInput: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
+): string[] {
+  const hist = stripTrailingDuplicateUserTurn(recentHistory, userInput);
+  const collected: string[] = [];
+  // Walk backwards through contiguous clarification assistant turns + their preceding user turns (up to 2 prior user turns)
+  let idx = hist.length - 1;
+  while (idx >= 0 && collected.length < 2) {
+    const entry = hist[idx]!;
+    if (entry.role === 'assistant') {
+      if (!isAssistantCrossChainClarificationMessage(entry.content)) break;
+      idx--;
+      continue;
+    }
+    if (entry.role === 'user') {
+      const normalized = normalizeCrossChainUtterance(entry.content);
+      if (normalized) collected.unshift(normalized);
+      idx--;
+    }
+  }
+  collected.push(normalizeCrossChainUtterance(userInput));
+  return collected;
+}
+
+function parseCrossChainFundingState(
+  userInput: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  opts?: { groundedAliases?: ReadonlyArray<GroundedAlias> }
+): ParsedCrossChainFundingState | null {
+  const cleanCurrent = normalizeCrossChainUtterance(userInput);
+  if (!cleanCurrent) return null;
+
+  const isFollowup = isCrossChainClarificationFollowup(cleanCurrent, recentHistory);
+  const parts = isFollowup
+    ? collectCrossChainClarificationExchangeUsers(cleanCurrent, recentHistory)
+    : [cleanCurrent];
+  const combined = parts.join(' . ');
+
+  // Require an actionable funding/deposit/send/swap/bridge/quote cue (unless answering our clarification)
+  const hasActionCue =
+    /\b(?:fund|deposit|top\s*up|load|add|send|pay|transfer|bridge|swap|convert|exchange|quote|put|move|bring)\b/i.test(
+      combined
+    );
+  if (!isFollowup && !hasActionCue) {
+    return null;
+  }
+
+  const isQuoteOnly =
+    /\b(?:quote|rate|estimate|preview|dry\s*run|how\s+much\s+(?:would|will|do\s+i\s+get))\b/i.test(
+      combined
+    ) && !/\b(?:fund|deposit|top\s*up|load|send|transfer|pay|tip|wire|execute|confirm|proceed|do\s+it)\b/i.test(combined);
+
+  // Strip handles, addresses, and "1Click" before parsing amounts & tokens
+  const noHandles = combined
+    .replace(/@[a-z0-9_-]{2,40}/gi, ' __HANDLE__ ')
+    .replace(/\b[a-z0-9-]{2,40}\.(?:iwallet\.)?sui\b/gi, ' __HANDLE__ ')
+    .replace(/\b0x[a-f0-9]{10,64}\b/gi, ' __ADDR__ ')
+    .replace(/\b[GC][A-Z2-7]{55}\b/gi, ' __ADDR__ ')
+    .replace(/\b(?:1\s*click|one[- ]?click)\b/gi, ' __1CLICK__ ')
+    .replace(/\bnear\s*intents?\b/gi, ' __NEAR_INTENTS__ ');
+
+  // 1. Detect external origin chain
+  let originChain: string | null = null;
+  if (/\b(?:ethereum|eth|weth|ether)\b/i.test(noHandles)) originChain = 'eth';
+  else if (/\b(?:bnb\s+chain|bsc|binance\s+smart\s+chain|bnb)\b/i.test(noHandles)) originChain = 'bsc';
+  else if (/\b(?:bitcoin|btc)\b/i.test(noHandles)) originChain = 'btc';
+  else if (/\b(?:cardano|ada)\b/i.test(noHandles)) originChain = 'cardano';
+  else if (
+    /\bbase\b/i.test(noHandles) &&
+    /\b(?:from|on|in|using|via|chain|network|usdc|eth)\b/i.test(noHandles)
+  ) {
+    originChain = 'base';
+  } else if (/\b(?:arbitrum|arb)\b/i.test(noHandles)) originChain = 'arb';
+  else if (/\b(?:optimism|\bop\b)\b/i.test(noHandles)) originChain = 'op';
+  else if (/\b(?:polygon|matic|pol)\b/i.test(noHandles)) originChain = 'pol';
+  else if (/\b(?:avalanche|avax)\b/i.test(noHandles)) originChain = 'avax';
+  else if (/\b(?:tron|trx)\b/i.test(noHandles)) originChain = 'tron';
+  else if (/\b(?:toncoin|ton)\b/i.test(noHandles)) originChain = 'ton';
+  else if (/\bnear\b/i.test(noHandles)) originChain = 'near';
+  else if (
+    /\b(?:solana|sol)\b/i.test(noHandles) &&
+    /\b(?:from|on|in|using|via|with)\s+(?:my\s+|some\s+)?(?:[\d.,]+\s+)?(?:solana|sol)\b/i.test(
+      noHandles
+    )
+  ) {
+    originChain = 'sol';
+  }
+
+  // 2. Detect explicit numeric amount (digits or spoken amount word)
+  let amount: number | null = null;
+  const digitMatch = noHandles.match(/(?:^|[\s$,(])(\d+(?:,\d{3})*(?:\.\d+)?)(?=$|[\s.,!?%a-z])/i);
+  if (digitMatch?.[1]) {
+    const parsed = Number(digitMatch[1].replace(/,/g, ''));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      amount = parsed;
+    }
+  }
+  if (amount === null) {
+    const spokenMatch = noHandles.match(
+      /\b(one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|hundred|thousand)\s+(?:dollars?|usd|usdc|usdt|eth|bnb|btc|ada|sol|pol|avax|near|ton|trx|sui|xlm)\b/i
+    );
+    if (spokenMatch?.[1]) {
+      amount = CLARIFICATION_SPOKEN_AMOUNTS[spokenMatch[1].toLowerCase()] ?? null;
+    }
+  }
+
+  // 3. Detect explicit origin token (distinguishing chain name "Ethereum"/"BNB Chain"/"Base" from specific token!)
+  let originAsset: string | null = null;
+  // 3a. Highest priority: explicit `<amount> <TOKEN>` pair (e.g. "0.05 ETH", "50 USDC", "0.1 BNB")
+  const amountTokenMatch = noHandles.match(
+    /(?:^|[\s$,(])\d+(?:,\d{3})*(?:\.\d+)?\s+(usdc|usdt|eth|weth|ether|bnb|btc|bitcoin|ada|cardano|sol|avax|avalanche|pol|matic|trx|ton|toncoin)\b/i
+  );
+  if (amountTokenMatch?.[1]) {
+    const tok = amountTokenMatch[1].toUpperCase();
+    if (tok === 'WETH' || tok === 'ETHER') originAsset = 'ETH';
+    else if (tok === 'BITCOIN') originAsset = 'BTC';
+    else if (tok === 'CARDANO') originAsset = 'ADA';
+    else if (tok === 'AVALANCHE') originAsset = 'AVAX';
+    else if (tok === 'MATIC') originAsset = 'POL';
+    else if (tok === 'TONCOIN') originAsset = 'TON';
+    else originAsset = tok;
+  }
+
+  // 3b. Fallback: explicit token name outside destination-vault phrases (e.g. "fund my wallet with USDC from Ethereum")
+  if (!originAsset) {
+    const originAssetText = noHandles
+      .replace(
+        /\b(?:to|into|in|as|for)\s+(?:my\s+)?(?:sui|stellar)\s+(?:vault\s+)?(?:(?:in|as|for)\s+)?(?:usdc|usdt)\b/gi,
+        ' '
+      )
+      .replace(/\b(?:receive|get|want)\s+(?:in\s+)?(?:usdc|usdt)\b/gi, ' ')
+      .replace(/\b(?:as|for)\s+(?:usdc|usdt)\b/gi, ' ');
+
+    if (/\b(?:eth|weth|ether)\b/i.test(originAssetText)) originAsset = 'ETH';
+    else if (/\bbnb\b(?!\s+chain\b)/i.test(originAssetText)) originAsset = 'BNB';
+    else if (/\b(?:btc|bitcoin)\b/i.test(originAssetText)) originAsset = 'BTC';
+    else if (/\b(?:ada|cardano)\b/i.test(originAssetText)) originAsset = 'ADA';
+    else if (/\bsol\b/i.test(originAssetText)) originAsset = 'SOL';
+    else if (/\b(?:avax|avalanche)\b/i.test(originAssetText)) originAsset = 'AVAX';
+    else if (/\b(?:pol|matic)\b/i.test(originAssetText)) originAsset = 'POL';
+    else if (/\b(?:trx)\b/i.test(originAssetText)) originAsset = 'TRX';
+    else if (/\b(?:ton|toncoin)\b/i.test(originAssetText)) originAsset = 'TON';
+    else if (originChain === 'near' && /\b(?:near|wnear)\b/i.test(originAssetText)) originAsset = 'NEAR';
+    else if (/\b(?:usdc)\b/i.test(originAssetText)) originAsset = 'USDC';
+    else if (/\b(?:usdt)\b/i.test(originAssetText)) originAsset = 'USDT';
+  }
+
+  // 4. Detect destination vault (Sui vs Stellar), ignoring source clauses like "from my Sui balance"
+  const destText = noHandles.replace(
+    /\b(?:from|using)\s+(?:my\s+)?(?:sui|stellar)(?:\s+(?:vault|balance|wallet))?\b/gi,
+    ' '
+  );
+  let destinationChain: 'sui' | 'stellar' | null = null;
+  let destinationAsset: string | null = null;
+  if (/\b(?:stellar|xlm|lumens?)\b/i.test(destText)) {
+    destinationChain = 'stellar';
+    if (/\b(?:xlm|lumens?)\b/i.test(destText)) {
+      destinationAsset = 'XLM';
+    } else if (/\busdc\b/i.test(destText)) {
+      destinationAsset = 'USDC';
+    }
+  } else if (/\b(?:sui|deep|wal)\b/i.test(destText)) {
+    destinationChain = 'sui';
+    if (
+      /\b(?:(?:in|as|for)\s+sui\b|into\s+sui\s+tokens?|sui\s+tokens?|receive\s+sui|sui\s+sui\b)/i.test(
+        destText
+      )
+    ) {
+      destinationAsset = 'SUI';
+    } else if (/\b(?:sui\s+(?:vault\s+)?(?:(?:in|as|for)\s+)?usdc|(?:usdc)\s+(?:on|in)\s+sui|(?:as|for)\s+usdc)\b/i.test(destText)) {
+      destinationAsset = 'USDC';
+    } else if (/\b(?:sui\s+(?:vault\s+)?(?:(?:in|as|for)\s+)?usdt|(?:usdt)\s+(?:on|in)\s+sui|(?:as|for)\s+usdt)\b/i.test(destText)) {
+      destinationAsset = 'USDT';
+    } else if (/\b(?:deep)\b/i.test(destText)) {
+      destinationAsset = 'DEEP';
+    } else if (/\b(?:wal)\b/i.test(destText)) {
+      destinationAsset = 'WAL';
+    }
+  }
+
+  // 5. Detect external recipient (if paying another user rather than self-funding)
+  const recipientHit = extractRecipientCandidate(combined, opts?.groundedAliases);
+  const recipient = recipientHit?.recipient ?? null;
+
+  return {
+    originChain,
+    originAsset,
+    amount,
+    destinationChain,
+    destinationAsset,
+    recipient,
+    isFollowup,
+    isQuoteOnly,
+  };
+}
+
+/**
+ * Deterministically checks whether a cross-chain external funding / deposit / send turn
+ * is missing required user inputs (token, amount, or preferred destination vault: Sui vs Stellar).
+ *
+ * Returns `null` when all required parameters are present (or when the turn is read-only,
+ * a confirmation, or an already-grounded internal cross-chain swap/send).
+ * Otherwise returns a structured clarification packet so the agent asks concisely instead
+ * of inventing a placeholder amount (like 10 USDC) or assuming Sui vs Stellar.
+ */
+export function detectCrossChainFundingClarification(
+  userInput: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  opts?: { groundedAliases?: ReadonlyArray<GroundedAlias> }
+): CrossChainClarificationNeeded | null {
+  const cleanCurrent = normalizeCrossChainUtterance(userInput);
+  if (!cleanCurrent) return null;
+
+  // Read-only NEAR Intents tools (status / token list) never require amount or vault
+  const selectedTools = selectNearIntentsSubIntentTools(cleanCurrent, recentHistory);
+  if (
+    selectedTools.includes('near_intents_swap_status') ||
+    selectedTools.includes('near_intents_list_tokens')
+  ) {
+    return null;
+  }
+
+  // Never block bare confirmation replies
+  if (/^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|confirm|go\s+ahead|proceed|do\s+it)\s*[.!?]*\s*$/i.test(cleanCurrent)) {
+    return null;
+  }
+
+  // Already-complete grounded swaps/bridges/equivalent sends (e.g. "swap 5 XLM to SUI",
+  // "send SUI equivalent to 1 XLM to @test", "bridge 2 SUI to XLM") never need clarification
+  const exactGrounded = groundCrossChainIntent(cleanCurrent, {
+    groundedAliases: opts?.groundedAliases,
+  });
+  if (
+    exactGrounded &&
+    (exactGrounded.action === 'prepare_swap' || exactGrounded.action === 'quote_swap') &&
+    typeof exactGrounded.amount === 'number' &&
+    exactGrounded.amount > 0 &&
+    Boolean(exactGrounded.originAsset) &&
+    Boolean(exactGrounded.destinationAsset) &&
+    Boolean(exactGrounded.destinationChain)
+  ) {
+    return null;
+  }
+
+  const parsed = parseCrossChainFundingState(cleanCurrent, recentHistory, opts);
+  if (!parsed) return null;
+
+  // Only enforce external-chain clarification when the request involves an external chain
+  // (or unspecified cross-chain funding/deposit without internal Sui/Stellar origin pair).
+  const isExternalOrGenericFunding =
+    Boolean(parsed.originChain && EXTERNAL_CHAIN_DISPLAY[parsed.originChain]) ||
+    (!parsed.originChain &&
+      /\b(?:cross[- ]?chain|external|another\s+chain|near\s*intents?)\b/i.test(cleanCurrent));
+  if (!isExternalOrGenericFunding) {
+    return null;
+  }
+
+  const missing: Array<'originToken' | 'amount' | 'destinationVault'> = [];
+  const needsOriginToken =
+    !parsed.originAsset &&
+    (!parsed.originChain || MULTI_ASSET_EXTERNAL_CHAINS.has(parsed.originChain));
+  if (needsOriginToken) {
+    missing.push('originToken');
+  }
+  if (parsed.amount === null) {
+    missing.push('amount');
+  }
+  // For self-funding (no external @recipient), always confirm preferred destination vault (Sui vs Stellar)
+  if (!parsed.recipient && !parsed.destinationChain) {
+    missing.push('destinationVault');
+  }
+
+  if (missing.length === 0) {
+    return null;
+  }
+
+  const chainLabel = parsed.originChain ? EXTERNAL_CHAIN_DISPLAY[parsed.originChain] || parsed.originChain.toUpperCase() : null;
+  const tokenHint = parsed.originChain ? EXTERNAL_CHAIN_TOKEN_EXAMPLES[parsed.originChain] || 'USDC or native token' : 'token and chain';
+
+  const knownPieces: string[] = [];
+  if (parsed.amount !== null && parsed.originAsset) {
+    knownPieces.push(`${parsed.amount} ${parsed.originAsset}`);
+  } else if (parsed.originAsset) {
+    knownPieces.push(parsed.originAsset);
+  } else if (parsed.amount !== null) {
+    knownPieces.push(`amount ${parsed.amount}`);
+  }
+  if (chainLabel) {
+    knownPieces.push(`from ${chainLabel}`);
+  }
+  if (parsed.recipient) {
+    knownPieces.push(`to ${parsed.recipient}`);
+  } else if (parsed.destinationChain) {
+    knownPieces.push(
+      `into their ${parsed.destinationChain === 'stellar' ? 'Stellar' : 'Sui'} vault`
+    );
+  }
+
+  const missingDescriptions: string[] = [];
+  if (missing.includes('originToken') && missing.includes('amount')) {
+    missingDescriptions.push(
+      chainLabel
+        ? `which token on ${chainLabel} (e.g. ${tokenHint}) and how much they want to send`
+        : 'which external chain/token and how much they want to send'
+    );
+  } else if (missing.includes('originToken')) {
+    missingDescriptions.push(
+      chainLabel
+        ? `which token on ${chainLabel} (e.g. ${tokenHint})`
+        : 'which token and chain they are sending from'
+    );
+  } else if (missing.includes('amount')) {
+    missingDescriptions.push('how much they want to send');
+  }
+  if (missing.includes('destinationVault')) {
+    missingDescriptions.push(
+      'which destination vault they prefer: their Sui vault (USDC/SUI) or their Stellar vault (USDC/XLM)'
+    );
+  }
+
+  const promptDirective =
+    `CLARIFICATION REQUIRED (do NOT invent/default any amount, token, or destination vault, and do NOT claim a quote or deposit address is ready yet). ` +
+    `Known so far: ${knownPieces.length > 0 ? knownPieces.join(' ') : 'external-chain deposit request'}. ` +
+    `Ask the user concisely in 1 short, natural sentence for ONLY what is missing: ${missingDescriptions.join(' and ')}.` +
+    (parsed.recipient && !parsed.destinationChain
+      ? ' You may optionally mention it can settle to their Sui or Stellar vault.'
+      : '');
+
+  return {
+    originChain: parsed.originChain,
+    originChainLabel: chainLabel,
+    originAsset: parsed.originAsset,
+    amount: parsed.amount,
+    destinationChain: parsed.destinationChain,
+    destinationAsset: parsed.destinationAsset,
+    recipient: parsed.recipient,
+    missing,
+    promptDirective,
+  };
+}
+
+/**
+ * Resolves a complete external-chain funding/payment intent across single-turn OR multi-turn
+ * clarification replies (e.g. Turn 1: "fund my wallet from Ethereum", Turn 2: "50 USDC to my Stellar vault")
+ * once all required parameters have been supplied by the user.
+ */
+export function resolveCrossChainFundingFromContext(
+  userInput: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  opts?: { groundedAliases?: ReadonlyArray<GroundedAlias> }
+): GroundedCrossChainIntent | null {
+  if (detectCrossChainFundingClarification(userInput, recentHistory, opts) !== null) {
+    return null;
+  }
+  const parsed = parseCrossChainFundingState(userInput, recentHistory, opts);
+  if (!parsed) return null;
+  if (!parsed.originChain || !EXTERNAL_CHAIN_DISPLAY[parsed.originChain]) return null;
+  if (!parsed.originAsset || parsed.amount === null || parsed.amount <= 0) return null;
+  if (!parsed.recipient && !parsed.destinationChain) return null;
+
+  const destinationChain: 'sui' | 'stellar' = parsed.destinationChain || 'sui';
+  const destinationAsset = parsed.destinationAsset || 'USDC';
+
+  return {
+    action: parsed.isQuoteOnly ? 'quote_swap' : 'prepare_swap',
+    kind: parsed.recipient ? 'bridge_send' : 'cross_chain_swap',
+    originAsset: parsed.originAsset,
+    originChain: parsed.originChain,
+    destinationAsset,
+    destinationChain,
+    amount: parsed.amount,
+    swapType: 'EXACT_INPUT',
+    ...(parsed.recipient ? { recipient: parsed.recipient } : {}),
+    confidence: 'inferred',
+  };
 }
 

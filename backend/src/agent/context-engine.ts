@@ -27,22 +27,31 @@ import {
 } from './user-error-sanitizer.js';
 
 import {
+  detectCrossChainFundingClarification,
   groundCrossChainIntent,
   hasCrossChainEquivalentSendCue,
+  isCrossChainClarificationFollowup,
+  isPendingCrossChainClarificationHistory,
   normalizeCrossChainUtterance,
+  resolveCrossChainFundingFromContext,
   selectNearIntentsSubIntentTools,
   type BoundChainRails,
+  type CrossChainClarificationNeeded,
   type GroundedCrossChainIntent,
 } from './cross-chain-intent.js';
 
 export {
+  detectCrossChainFundingClarification,
   extractTargetFromFactValue,
   groundCrossChainIntent,
   hasCrossChainEquivalentSendCue,
+  isCrossChainClarificationFollowup,
+  isPendingCrossChainClarificationHistory,
   normalizeCrossChainUtterance,
+  resolveCrossChainFundingFromContext,
   selectNearIntentsSubIntentTools,
 };
-export type { BoundChainRails, GroundedCrossChainIntent };
+export type { BoundChainRails, CrossChainClarificationNeeded, GroundedCrossChainIntent };
 
 export type TurnDomain =
   | 'wallet_balance'
@@ -136,7 +145,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   stellar_rail:
     /(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|stellar\s*expert|fee[- ]?bump|stroops?|sac\s+token|aquarius|aqua|shx|yxlm|yusdc|blnd)\b|\b[GC][A-Z2-7]{55}\b)/i,
   near_intents:
-    /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote|deposit|pay(?:ment)?)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|ton|tron)|(?:send|pay|deposit|fund|transfer)\s+.+\s+(?:from|on|in|using|via)\s+(?:my\s+)?(?:base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|ton|tron)|(?:send|pay|deposit|fund|transfer)\s+(?:\d+(?:\.\d+)?\s+)?(?:btc|bitcoin|eth|ethereum|bnb|ada|cardano)\b)\b)/i,
+    /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote|deposit|fund(?:ing)?|pay(?:ment)?)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|ton|tron)|(?:send|pay|deposit|fund|top\s*up|load|transfer)\s+(?:.+\s+)?(?:from|on|in|using|via|with)\s+(?:my\s+|some\s+)?(?:base|eth|ethereum|arb|arbitrum|btc|bitcoin|bnb|bsc|cardano|ada|near|op|optimism|pol|polygon|avax|ton|tron)|(?:send|pay|deposit|fund|top\s*up|load|transfer)\s+(?:(?:some|my)\s+)?(?:\d+(?:\.\d+)?\s+)?(?:btc|bitcoin|eth|ethereum|bnb|ada|cardano)\b)\b)/i,
   naira_onramp:
     /\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|(?:deposit|fund|top\s*up|add|load|buy|purchase|pay|send)\s+(?:@\w+\s+)?(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui)\s+)?(?:to\s+@\w+\s+)?(?:with|via|from|in|using)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+transfer|ngn|naira|naira\s+cash|₦)|(?:deposit|fund|top\s*up|add|load)\s+(?:₦\s*[\d,]+|[\d,]+\s*(?:ngn|naira))|(?:pay|send)\s+(?:@\w+\s+)?(?:₦\s*[\d,]+|[\d,]+\s*(?:k\s*)?(?:ngn|naira)(?:\s+cash)?)(?:\s+to\s+@\w+)?|(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment))\b/i,
   naira_offramp:
@@ -521,7 +530,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   near_intents_quote_swap:
     'Fetch a live dry cross-chain swap quote via NEAR Intents 1Click (supports EXACT_INPUT and EXACT_OUTPUT across Sui, Stellar, Solana, ETH, Base, BTC, NEAR) with USD amounts, ETA, and Stellar trustline checks.',
   near_intents_prepare_swap:
-    'Lock & prepare a live NEAR Intents 1Click cross-chain swap or transfer (or same-chain Stellar SDEX swap) across Sui, Stellar, Solana, and 39+ chains.',
+    'Lock & prepare a live NEAR Intents 1Click cross-chain swap or transfer (or same-chain Stellar SDEX swap) across Sui, Stellar, Solana, and 39+ chains. Only call once the user has stated a specific amount (never invent a placeholder amount) and, for self-funding, their preferred destination vault (Sui or Stellar).',
   near_intents_swap_status:
     'Check real-time NEAR Intents cross-chain swap settlement status and origin/destination block explorer links.',
   naira_onramp_quote:
@@ -671,11 +680,13 @@ export function classifyTurnDomains(
     !CROSS_CHAIN_SWAP_VERB_RE.test(text) &&
     isSendVerb &&
     /(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\blumens?\b|\b[GC][A-Z2-7]{55}\b)/i.test(text);
+  const isCrossChainClarificationReply = isCrossChainClarificationFollowup(text, recentHistory);
   const currentTurnExplicitNearIntents =
     DOMAIN_PATTERNS.near_intents.test(text) ||
     currentTurnMentionedSwapChains.size >= 2 ||
     currentTurnIsStellarSdexSwap ||
-    isCrossChainMultiRailSend;
+    isCrossChainMultiRailSend ||
+    isCrossChainClarificationReply;
   const currentTurnIsStandaloneStellar =
     (hasExplicitStellarCue &&
       !hasExplicitSuiCue &&
@@ -1426,6 +1437,7 @@ export interface AgentContextPacketInput {
   sharedMemory?: ImmutableSharedMemoryState | null;
   boundRails?: BoundChainRails | null;
   groundedCrossChainIntent?: GroundedCrossChainIntent | null;
+  crossChainClarification?: CrossChainClarificationNeeded | null;
 }
 
 /**
@@ -1504,15 +1516,46 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
         )}`
       );
     }
+    if (input.crossChainClarification) {
+      niContextLines.push(
+        `clarification_needed: ${JSON.stringify({
+          missing: input.crossChainClarification.missing,
+          ...(input.crossChainClarification.originChainLabel
+            ? { originChain: input.crossChainClarification.originChainLabel }
+            : {}),
+          ...(input.crossChainClarification.originAsset
+            ? { originAsset: input.crossChainClarification.originAsset }
+            : {}),
+          ...(input.crossChainClarification.amount !== null
+            ? { amount: input.crossChainClarification.amount }
+            : {}),
+          ...(input.crossChainClarification.destinationChain
+            ? { destinationVault: input.crossChainClarification.destinationChain }
+            : {}),
+          ...(input.crossChainClarification.recipient
+            ? { recipient: input.crossChainClarification.recipient }
+            : {}),
+        })}`
+      );
+    }
     if (input.sessionDigest) {
       niContextLines.push(`session_digest: ${JSON.stringify(input.sessionDigest)}`);
     }
+    const niRules = input.crossChainClarification
+      ? [
+          `- ${input.crossChainClarification.promptDirective}`,
+          '- NEVER invent or default an amount (e.g. never guess 10 USDC) or assume Sui vs Stellar vault.',
+          '- Reply in 1 concise English sentence without raw JSON, hex hashes, or internal jargon.',
+        ]
+      : [
+          '- Execute the mounted NEAR Intents tool directly using grounded cross_chain_intent / grounded_aliases (never invent missing amount/vault); destination vault may hold 0 balance.',
+          '- Reply in 1 concise English sentence without raw JSON, hex hashes, or internal jargon.',
+        ];
     return [
       `You are ${name}${pronNote}, multi-chain iWallet assistant${handle ? ` (${handle})` : ''}.`,
       ...(input.voicePersona.customPersona ? [`Style note: "${input.voicePersona.customPersona}"`] : []),
       'RULES:',
-      '- Execute the mounted NEAR Intents tool directly using grounded cross_chain_intent / grounded_aliases; destination vault may hold 0 balance.',
-      '- Reply in 1 concise English sentence without raw JSON, hex hashes, or internal jargon.',
+      ...niRules,
       '<context>',
       ...niContextLines,
       '</context>',
@@ -1733,12 +1776,14 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('near_intents')
       ? [
-          '- Cross-Chain (NEAR Intents 1Click): Call near_intents_prepare_swap immediately to fund your own Sui/Stellar vault OR pay any @username directly from ANY external chain/token (ETH, Ethereum USDC, BNB, BSC USDC, SOL, BTC, Cardano ADA, Base/Polygon/Arbitrum USDC) with ZERO browser wallet or refund address required — NEAR Intents generates an instant QR + deposit address card right in chat/voice.',
+          input.crossChainClarification
+            ? `- Cross-Chain (NEAR Intents 1Click): ${input.crossChainClarification.promptDirective}`
+            : '- Cross-Chain (NEAR Intents 1Click): Supports funding the user own Sui/Stellar vault OR paying any @username from ANY external chain/token (ETH, Ethereum USDC, BNB, BSC USDC, SOL, BTC, Cardano ADA, Base/Polygon/Arbitrum USDC) with ZERO browser wallet or refund address required — near_intents_prepare_swap generates an instant QR + deposit address card right in chat/voice. NEVER guess/invent an amount (never default to 10 USDC), source token, or preferred destination vault (Sui vs Stellar) if omitted — ask concisely in 1 short sentence first, then call near_intents_prepare_swap immediately once the user specifies them.',
         ]
       : []),
     ...(input.domains.has('naira_onramp')
       ? [
-          '- Naira Onramp Specialist (Linq): Use naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering ₦ Naira cash directly into the user own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR directly into another @username vault (pass recipient="@username", e.g. "pay @test 25,000 naira"), naira_onramp_quote for rate/fee estimates, and naira_onramp_status for live deposit status. Always read back exact ₦ amount, bank name, NUBAN account number, recipient/destination vault, and expiry clearly. Only ask for NIN if the tool returns kycRequired=true.',
+          '- Naira Onramp Specialist (Linq): Use naira_onramp_create to generate a live Nigerian NUBAN virtual bank account delivering ₦ Naira cash directly into the user own Sui Vault (USDC) or Stellar Vault (USDC/XLM) OR directly into another @username vault (pass recipient="@username", e.g. "pay @test 25,000 naira"), naira_onramp_quote for rate/fee estimates, and naira_onramp_status for live deposit status. NEVER guess an amount or destination vault if the user has not stated how much or whether they prefer Sui or Stellar — ask concisely first. Always read back exact ₦ amount, bank name, NUBAN account number, recipient/destination vault, and expiry clearly. Only ask for NIN if the tool returns kycRequired=true.',
         ]
       : []),
     ...(input.domains.has('naira_offramp')
@@ -1790,6 +1835,7 @@ export interface LiveVoiceContextPacketInput {
   sharedMemory?: ImmutableSharedMemoryState | null;
   boundRails?: BoundChainRails | null;
   groundedCrossChainIntent?: GroundedCrossChainIntent | null;
+  crossChainClarification?: CrossChainClarificationNeeded | null;
 }
 
 /**
@@ -1832,7 +1878,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", or tool names aloud.',
-    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, ₦ Naira bank onramp/deposit or offramp/cash-out to a Nigerian bank (Linq NUBAN ↔ Sui USDC or Stellar USDC/XLM), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents swap/bridge/auto-bridge, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say Naira onramping, Naira cash-out/offramping, Stellar, XLM, Solana, or cross-chain transfers are unsupported — always call execute_iwallet_action. Never ask approval first; never claim screen/UI/results before a tool returns.',
+    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, ₦ Naira bank onramp/deposit or offramp/cash-out to a Nigerian bank (Linq NUBAN ↔ Sui USDC or Stellar USDC/XLM), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents swap/bridge/auto-bridge, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say Naira onramping, Naira cash-out/offramping, Stellar, XLM, Solana, or cross-chain transfers are unsupported — always call execute_iwallet_action. For funding/depositing from an external chain (Ethereum, BNB Chain, Bitcoin, Solana, Cardano, Base, etc.) or ₦ Naira: NEVER guess an amount, source token, or destination vault — ask how much (and which token) and whether they prefer their Sui vault or Stellar vault first if omitted. Never claim screen/UI/results before a tool returns.',
     'Speech: Narrate tool calls in 1 brief sentence (live balances via tool; never invent 0x/prices/URLs; state balances verbatim). Follow newest instruction on interruption.',
     'Tools: delegate_market_research(request, asset?, horizon?) | execute_iwallet_action(request) | task_status(taskId?) | user_decision(decision, taskId?, detail?) | navigate_history_panel(action, rowNumber?, category?).',
     ...sharedContextLines,

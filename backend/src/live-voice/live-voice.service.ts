@@ -47,6 +47,8 @@ import {
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
+  detectCrossChainFundingClarification,
+  isCrossChainClarificationFollowup,
   selectSolanaSubIntentTools,
 } from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
@@ -408,6 +410,14 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
   const s = String(raw || '').trim();
   if (!s) return '';
   let out = s
+    .replace(/\bwal\s+let\b/gi, 'wallet')
+    .replace(
+      /\b(?:form|from)\s+(my|the)\s+wallet\b(?=\s+(?:with|from|using|via|on|in)\b)/gi,
+      'fund $1 wallet'
+    )
+    .replace(/\b(?:et\s*here\s*um|ether\s+eum|ether\s+ium)\b/gi, 'Ethereum')
+    .replace(/\bb\s+n\s+b\b/gi, 'BNB')
+    .replace(/\bc\s*ard\s*ano\b/gi, 'Cardano')
     .replace(/\bse\s+nd\b/gi, 'send')
     .replace(/\bequi\s*vale\s*nt\b/gi, 'equivalent')
     .replace(/\bwha\s+tever\b/gi, 'whatever')
@@ -667,6 +677,13 @@ export function isSkippedActionableLiveVoiceTurn(
     return true;
   }
   if (
+    turnDomains.has('near_intents') &&
+    isCrossChainClarificationFollowup(cleanUser, opts?.recentHistory) &&
+    !detectCrossChainFundingClarification(cleanUser, opts?.recentHistory)
+  ) {
+    return true;
+  }
+  if (
     cleanAgent &&
     /\b(?:proceeding\s+with|initiating|initiated|processing|executing|creating|generating)\s+(?:the\s+|your\s+)?(?:off[- ]?ramp|on[- ]?ramp|cash[- ]?out|bank\s+(?:payout|transfer)|virtual\s+account|withdrawal)\b/i.test(
       cleanAgent
@@ -892,6 +909,16 @@ export function buildFriendlyWorkerStatus(calls: ReadonlyArray<FunctionCall>): s
     }
     if (/\b(?:on[- ]?ramp|nuban|virtual\s+(?:bank\s+)?account)\b/i.test(rawReq)) {
       return "I'm generating your one-time ₦ Naira bank account via Linq now…";
+    }
+    if (
+      /\b(?:near\s*intents?|cross[- ]?chain|ethereum|bnb\s+chain|bsc|bitcoin|cardano|arbitrum|polygon|optimism)\b/i.test(
+        rawReq
+      ) &&
+      /\b(?:fund|deposit|top\s*up|load|send|pay|transfer|swap|bridge)\b/i.test(rawReq)
+    ) {
+      return detectCrossChainFundingClarification(rawReq)
+        ? "I'm checking your cross-chain deposit options…"
+        : "I'm preparing your cross-chain route via NEAR Intents now…";
     }
     if (/\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(rawReq)) {
       return "I'm verifying your transfer details on Sui…";
@@ -3661,10 +3688,15 @@ export class LiveVoiceSessionBridge {
             !/(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\b(?:stellar|lumens?|soroban|friendbot|near\s*intents?)\b|\b[GC][A-Z2-7]{55}\b)/i.test(
               rawArgsRequest
             ));
+        const fabricatedCrossChainParams =
+          Boolean(spokenPrefix) &&
+          detectCrossChainFundingClarification(spokenPrefix, this.conversationHistory) !== null &&
+          detectCrossChainFundingClarification(rawArgsRequest, this.conversationHistory) === null;
         const preserveExactUtterance =
           Boolean(typedPrefix) ||
           droppedSolanaCue ||
           droppedStellarCue ||
+          fabricatedCrossChainParams ||
           (Boolean(spokenPrefix) &&
             matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
             !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork));
