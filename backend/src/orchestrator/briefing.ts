@@ -91,6 +91,15 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (cap === 'manage_bulk_payout_list') {
     return "I'm updating and verifying your bulk payout list right now.";
   }
+  if (cap === 'create_scheduled_obligation') {
+    return "I'm scheduling your payment and setting up your auto-draft reminder now.";
+  }
+  if (cap === 'list_scheduled_obligations') {
+    return "I'm checking your scheduled payments, bills, and promises right now.";
+  }
+  if (cap === 'manage_scheduled_obligation') {
+    return "I'm updating your scheduled payment right now.";
+  }
   if (cap === 'execute_bulk_transfer') {
     return "I'm verifying all recipients and preparing your atomic bulk payout now.";
   }
@@ -261,6 +270,9 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (specialist === 'policy') {
     return "I'm checking your vault policy settings now.";
   }
+  if (specialist === 'scheduler') {
+    return "I'm setting up your scheduled payment right now.";
+  }
   return "I'm working on your request right now.";
 }
 
@@ -308,6 +320,12 @@ export function formatToolProgressLabel(
     }
     case 'prepare_passkey_bulk_transfer':
       return "I'm preparing your single atomic Passkey bulk payout transaction.";
+    case 'create_scheduled_obligation':
+      return "I'm scheduling your payment and configuring your reminders now.";
+    case 'list_scheduled_obligations':
+      return "I'm loading your scheduled payments, bills, promises, and reserves.";
+    case 'manage_scheduled_obligation':
+      return "I'm updating your scheduled payment now.";
     case 'resolve_transfer_recipient':
     case 'resolve_suins_name':
     case 'find_platform_names':

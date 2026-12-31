@@ -7,6 +7,7 @@ import {
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
   selectNearIntentsSubIntentTools,
+  selectSchedulerSubIntentCapability,
   selectStellarSubIntentTools,
   type BoundChainRails,
   type GroundedCrossChainIntent,
@@ -128,9 +129,10 @@ export function assessTransactionFlowAndComplexity(params: {
   const domains: Set<TurnDomain> = classifyTurnDomains(clean, params.history);
   const groundedCrossChain = groundCrossChainIntent(clean, { boundRails });
   const isCompoundUtterance =
-    COMPOUND_CONNECTOR_RE.test(clean) ||
-    MULTI_ACTION_SWAP_AND_SEND_RE.test(clean) ||
-    domains.has('bulk_transfer');
+    !(domains.size === 1 && domains.has('scheduled_payments')) &&
+    (COMPOUND_CONNECTOR_RE.test(clean) ||
+      MULTI_ACTION_SWAP_AND_SEND_RE.test(clean) ||
+      domains.has('bulk_transfer'));
   const activeRailsCount = countActiveBoundRails(boundRails);
 
   // ---------------------------------------------------------------------------
@@ -351,6 +353,51 @@ export function assessTransactionFlowAndComplexity(params: {
         },
       ],
       tasks: [],
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3B. Dedicated Scheduled Payments Agent (`scheduler`) flow
+  //     Handles one-time future payments, recurring bills/allowances/payroll,
+  //     incoming-funds debts/promises, to-get reserves, and schedule management
+  //     with 0 ms planner latency so it NEVER misroutes to immediate `send_asset`.
+  // ---------------------------------------------------------------------------
+  if (domains.size === 1 && domains.has('scheduled_payments')) {
+    const capability = selectSchedulerSubIntentCapability(clean);
+    const isRead = capability === 'list_scheduled_obligations';
+    const taskSpec: PlannedTaskSpec = {
+      id: 'flow_scheduler_1',
+      specialist: 'scheduler',
+      capability,
+      goal: clean,
+      inputs: {},
+      dependsOn: [],
+      kind: isRead ? 'read' : 'prepare',
+    };
+    return {
+      complexity: isRead ? 'simple_read' : 'direct_single_rail',
+      complexityScore: isRead ? 1 : 2,
+      executionStrategy: isRead ? 'fast_lane_read' : 'orchestrated_flow',
+      summary: isRead
+        ? 'Read scheduled payments, bills, promises & drafted reserves'
+        : `Scheduled Payments Agent (${capability})`,
+      boundRails,
+      groundedCrossChain: null,
+      stages: [
+        {
+          step: 1,
+          specialist: 'scheduler',
+          capability,
+          rail: 'sui',
+          kind: isRead ? 'read' : 'prepare',
+          purpose: isRead
+            ? 'List active scheduled payments, recurring bills, promises, and drafted reserves'
+            : capability === 'manage_scheduled_obligation'
+              ? 'Update, pause, resume, draft, settle, or cancel an existing scheduled payment'
+              : 'Create and persist a scheduled payment, recurring bill, allowance, payroll, or incoming-funds promise',
+        },
+      ],
+      tasks: [taskSpec],
     };
   }
 

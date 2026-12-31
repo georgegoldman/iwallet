@@ -1,9 +1,11 @@
+import type { ObligationAsset } from './bills.types.js';
+
 export interface IncomingVaultFundsNotice {
   identityId?: string | null;
   recipientAddress?: string | null;
   recipientGmail?: string | null;
   chain: 'sui' | 'stellar';
-  asset: 'USDC' | 'USDT' | 'SUI' | 'XLM';
+  asset: ObligationAsset;
   amount: number;
   txHash?: string | null;
   sourceLabel?: string | null;

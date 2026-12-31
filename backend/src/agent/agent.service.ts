@@ -4374,6 +4374,9 @@ export class AgentService {
         : null;
 
       const specialist = options?.specialist;
+      if (specialist?.agentId === 'scheduler') {
+        domains.add('scheduled_payments');
+      }
       const baseContextPacket = await this.buildTurnContextPrompt({
         ctx,
         userInput,

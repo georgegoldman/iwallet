@@ -33,18 +33,24 @@ import type {
 
 const STORAGE_KEY = 'iwallet_scheduled_obligations_v1';
 const SCHEDULER_INTERVAL_MS = 60_000;
-const APPROX_USD_PRICES: Record<ObligationAsset, number> = {
+const APPROX_USD_PRICES: Record<string, number> = {
   USDC: 1,
   USDT: 1,
   SUI: 1.5,
   XLM: 0.2,
+  DEEP: 0.12,
+  WAL: 0.4,
+  CETUS: 0.2,
 };
 
 function normalizeAsset(raw?: string | null): ObligationAsset {
-  const s = String(raw || 'USDC').trim().toUpperCase();
-  if (s === 'USDT') return 'USDT';
-  if (s === 'SUI') return 'SUI';
-  if (s === 'XLM') return 'XLM';
+  const s = String(raw || 'USDC')
+    .trim()
+    .replace(/^\$/, '')
+    .toUpperCase();
+  if (!s || s === 'USD' || s === 'DOLLAR' || s === 'DOLLARS') return 'USDC';
+  if (s === 'LUMENS' || s === 'LUMEN' || s === 'STELLAR') return 'XLM';
+  if (/^[A-Z0-9._-]{2,20}$/.test(s)) return s;
   return 'USDC';
 }
 
@@ -53,6 +59,171 @@ function normalizeChain(raw?: string | null, asset?: ObligationAsset): Obligatio
   if (s === 'stellar' || s === 'xlm') return 'stellar';
   if (s === 'sui') return 'sui';
   return asset === 'XLM' ? 'stellar' : 'sui';
+}
+
+const WEEKDAY_INDEX: Record<string, number> = {
+  sunday: 0,
+  sun: 0,
+  monday: 1,
+  mon: 1,
+  tuesday: 2,
+  tue: 2,
+  tues: 2,
+  wednesday: 3,
+  wed: 3,
+  thursday: 4,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  friday: 5,
+  fri: 5,
+  saturday: 6,
+  sat: 6,
+};
+
+function parseTimeOfDay(raw: string): { hour: number; minute: number } | null {
+  const m = raw.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = m[2] ? Number(m[2]) : 0;
+  const meridiem = m[3]?.toLowerCase();
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) return null;
+  if (meridiem === 'pm' && hour >= 1 && hour <= 11) hour += 12;
+  else if (meridiem === 'am' && hour === 12) hour = 0;
+  if (hour < 0 || hour > 23) return null;
+  return { hour, minute };
+}
+
+/**
+ * Deterministic natural-language & ISO-8601 schedule timestamp parser relative to `nowMs`.
+ * Supports ISO timestamps, relative durations ("in 15 minutes", "in 2 hours", "in 3 days"),
+ * "today at 5pm", "tonight", "tomorrow [at 9am]", "next/every friday [at 10am]", and "on the 1st".
+ */
+export function parseNaturalScheduleTime(raw: string, nowMs: number): string | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+
+  // 1. Direct ISO-8601 / RFC2822 timestamp (must contain a 4-digit year or explicit date)
+  if (/\d{4}-\d{2}-\d{2}/.test(clean)) {
+    const parsedIso = Date.parse(clean);
+    if (Number.isFinite(parsedIso)) {
+      return new Date(parsedIso).toISOString();
+    }
+  }
+
+  const lower = clean.toLowerCase();
+  if (/^(?:now|right\s+now|immediately)$/.test(lower)) {
+    return new Date(nowMs).toISOString();
+  }
+
+  // 2. Relative offsets: "in 10 minutes", "in 2 hours", "in 3 days", "in 2 weeks", "in 1 month"
+  const relMatch = lower.match(
+    /\bin\s+(\d+(?:\.\d+)?)\s*(minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months)\b/
+  );
+  if (relMatch) {
+    const qty = Number(relMatch[1]);
+    const unit = relMatch[2]!;
+    if (Number.isFinite(qty) && qty > 0) {
+      if (unit.startsWith('min')) return new Date(nowMs + qty * 60_000).toISOString();
+      if (unit.startsWith('h')) return new Date(nowMs + qty * 3_600_000).toISOString();
+      if (unit.startsWith('day')) return new Date(nowMs + qty * 86_400_000).toISOString();
+      if (unit.startsWith('week')) return new Date(nowMs + qty * 7 * 86_400_000).toISOString();
+      if (unit.startsWith('month')) {
+        const d = new Date(nowMs);
+        d.setUTCMonth(d.getUTCMonth() + Math.max(1, Math.round(qty)));
+        return d.toISOString();
+      }
+    }
+  }
+
+  const timePart = parseTimeOfDay(lower);
+  const defaultHour = timePart ? timePart.hour : 9;
+  const defaultMinute = timePart ? timePart.minute : 0;
+
+  // 3. Tonight / Today
+  if (/\btonight\b/.test(lower)) {
+    const d = new Date(nowMs);
+    d.setUTCHours(timePart ? timePart.hour : 20, timePart ? timePart.minute : 0, 0, 0);
+    if (d.getTime() <= nowMs) d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString();
+  }
+  if (/\btoday\b/.test(lower)) {
+    const d = new Date(nowMs);
+    d.setUTCHours(defaultHour, defaultMinute, 0, 0);
+    if (d.getTime() <= nowMs) d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString();
+  }
+
+  // 4. Tomorrow
+  if (/\btomorrow\b/.test(lower)) {
+    const d = new Date(nowMs);
+    d.setUTCDate(d.getUTCDate() + 1);
+    d.setUTCHours(defaultHour, defaultMinute, 0, 0);
+    return d.toISOString();
+  }
+
+  // 5. Next / This / Every <weekday>
+  const wdMatch = lower.match(
+    /\b(?:next|this|every|on)?\s*(sunday|sun|monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat)\b/
+  );
+  if (wdMatch) {
+    const targetDay = WEEKDAY_INDEX[wdMatch[1]!];
+    if (targetDay !== undefined) {
+      const d = new Date(nowMs);
+      const curDay = d.getUTCDay();
+      let delta = (targetDay - curDay + 7) % 7;
+      d.setUTCDate(d.getUTCDate() + delta);
+      d.setUTCHours(defaultHour, defaultMinute, 0, 0);
+      if (d.getTime() <= nowMs || (/\bnext\b/.test(lower) && delta === 0)) {
+        d.setUTCDate(d.getUTCDate() + 7);
+      }
+      return d.toISOString();
+    }
+  }
+
+  // 6. Day of month: "on the 1st", "15th of every month"
+  const domMatch = lower.match(/\b(?:on\s+the\s+|the\s+)?(\d{1,2})(?:st|nd|rd|th)\b/);
+  if (domMatch) {
+    const day = Number(domMatch[1]);
+    if (Number.isFinite(day) && day >= 1 && day <= 31) {
+      const base = new Date(nowMs);
+      const makeCandidate = (year: number, month: number) => {
+        const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        return new Date(
+          Date.UTC(year, month, Math.min(day, lastDay), defaultHour, defaultMinute, 0, 0)
+        );
+      };
+      let cand = makeCandidate(base.getUTCFullYear(), base.getUTCMonth());
+      if (cand.getTime() <= nowMs) {
+        const nextM = base.getUTCMonth() + 1;
+        cand = makeCandidate(base.getUTCFullYear() + Math.floor(nextM / 12), nextM % 12);
+      }
+      return cand.toISOString();
+    }
+  }
+
+  // 7. Generic Date.parse fallback for standard English dates like "Jan 15, 2027 09:00 UTC"
+  const fallbackTs = Date.parse(clean);
+  if (Number.isFinite(fallbackTs)) {
+    return new Date(fallbackTs).toISOString();
+  }
+  return null;
+}
+
+function inferCadenceFromExpression(expr?: string | null): ObligationCadence | null {
+  const lower = String(expr || '').trim().toLowerCase();
+  if (!lower) return null;
+  if (/\b(?:every\s+day|daily)\b/.test(lower)) return 'daily';
+  if (/\b(?:every\s+2\s+weeks|bi[- ]?weekly|fortnightly)\b/.test(lower)) return 'biweekly';
+  if (
+    /\b(?:every\s+week|weekly|every\s+(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat))\b/.test(
+      lower
+    )
+  ) {
+    return 'weekly';
+  }
+  if (/\b(?:every\s+month|monthly|of\s+every\s+month)\b/.test(lower)) return 'monthly';
+  return null;
 }
 
 function normalizeHexAddress(raw?: string | null): string {
@@ -115,6 +286,12 @@ export function advanceDueDate(
 }
 
 export function buildObligationExecutionPrompt(ob: ScheduledObligation): string {
+  if (ob.actionPrompt && ob.actionPrompt.trim()) {
+    return ob.actionPrompt.trim();
+  }
+  if (ob.kind === 'reminder' && ob.recipients.length === 0) {
+    return ob.notes ? `${ob.title} — ${ob.notes}` : ob.title;
+  }
   if (ob.recipients.length === 0) {
     return `Check my ${ob.asset} vault balance for my "${ob.title}" draft (${ob.totalAmount} ${ob.asset}).`;
   }
@@ -127,10 +304,16 @@ export function buildObligationExecutionPrompt(ob: ScheduledObligation): string 
   return `Pay ${legs} for "${ob.title}"`;
 }
 
+export interface BillsStorageAdapter {
+  load: () => Promise<string>;
+  save: (raw: string, description: string) => Promise<void>;
+}
+
 export interface BillsServiceDeps {
   nowFn?: () => number;
   disablePersistence?: boolean;
   disableBackgroundLoop?: boolean;
+  storageAdapter?: BillsStorageAdapter | null;
   vaultGateway?: Pick<VaultEventsGateway, 'sendUserSystemAlert'> | null;
   sendReminderEmailFn?: typeof sendObligationReminderEmail;
 }
@@ -140,12 +323,13 @@ export let billsServiceSingleton: BillsService | null = null;
 @Injectable()
 export class BillsService implements OnModuleInit, OnModuleDestroy {
   private readonly obligationsById = new Map<string, ScheduledObligation>();
-  private hydrated = false;
+  private opQueue: Promise<void> = Promise.resolve();
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private unsubscribeVaultEvents: (() => void) | null = null;
   private readonly nowFn: () => number;
   private readonly disablePersistence: boolean;
   private readonly disableBackgroundLoop: boolean;
+  private readonly storageAdapter: BillsStorageAdapter | null;
   private readonly vaultGateway: Pick<VaultEventsGateway, 'sendUserSystemAlert'> | null;
   private readonly sendReminderEmailFn: typeof sendObligationReminderEmail;
 
@@ -157,6 +341,7 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     this.nowFn = deps?.nowFn ?? (() => Date.now());
     this.disablePersistence = Boolean(deps?.disablePersistence);
     this.disableBackgroundLoop = Boolean(deps?.disableBackgroundLoop);
+    this.storageAdapter = deps?.storageAdapter ?? null;
     this.vaultGateway = deps?.vaultGateway ?? vaultGateway ?? null;
     this.sendReminderEmailFn = deps?.sendReminderEmailFn ?? sendObligationReminderEmail;
     if (!deps) {
@@ -172,7 +357,7 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (!this.disableBackgroundLoop) {
-      void this.hydrate().then(() => this.runSchedulerTickNow()).catch(() => {});
+      void this.syncFromStorage().then(() => this.runSchedulerTickNow()).catch(() => {});
       this.schedulerTimer = setInterval(() => {
         void this.runSchedulerTickNow().catch(() => {});
       }, SCHEDULER_INTERVAL_MS);
@@ -192,15 +377,34 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     registerIncomingVaultFundsHandler(null);
   }
 
-  private async hydrate(): Promise<void> {
-    if (this.hydrated) return;
-    this.hydrated = true;
-    if (this.disablePersistence) return;
+  private withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opQueue.then(fn, fn);
+    this.opQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  /**
+   * Always syncs fresh from persistent storage (D1 / Postgres / custom adapter) whenever
+   * persistence is enabled so obligations created inside isolated MCP tool subprocesses
+   * are immediately visible to the main NestJS API, background scheduler, and incoming-funds watcher
+   * — eliminating cross-process stale-cache and overwrite bugs.
+   */
+  private async syncFromStorage(): Promise<void> {
+    if (this.disablePersistence && !this.storageAdapter) return;
     try {
-      const raw = await getProtocolObjectId(STORAGE_KEY, '');
-      if (!raw) return;
+      const raw = this.storageAdapter
+        ? await this.storageAdapter.load()
+        : await getProtocolObjectId(STORAGE_KEY, '');
+      if (!raw) {
+        this.obligationsById.clear();
+        return;
+      }
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
+        this.obligationsById.clear();
         for (const row of parsed) {
           if (row && typeof row.id === 'string' && typeof row.ownerKey === 'string') {
             this.obligationsById.set(row.id, row as ScheduledObligation);
@@ -209,23 +413,25 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (err) {
       console.warn(
-        '[BillsService] Failed to hydrate scheduled obligations:',
+        '[BillsService] Failed to sync scheduled obligations:',
         err instanceof Error ? err.message : String(err)
       );
     }
   }
 
   private async persist(): Promise<void> {
-    if (this.disablePersistence) return;
+    if (this.disablePersistence && !this.storageAdapter) return;
     try {
       const all = Array.from(this.obligationsById.values())
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
         .slice(0, 600);
-      await saveProtocolObjectId(
-        STORAGE_KEY,
-        JSON.stringify(all),
-        'Scheduled bills, allowances, student debts, to-get reserves, and team payroll'
-      );
+      const serialized = JSON.stringify(all);
+      const desc = 'Scheduled payments, bills, allowances, student debts, to-get reserves, and team payroll';
+      if (this.storageAdapter) {
+        await this.storageAdapter.save(serialized, desc);
+      } else {
+        await saveProtocolObjectId(STORAGE_KEY, serialized, desc);
+      }
     } catch (err) {
       console.warn(
         '[BillsService] Failed to persist scheduled obligations:',
@@ -347,7 +553,7 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     obligations: ScheduledObligation[];
     summary: ObligationDraftSummary;
   }> {
-    await this.hydrate();
+    await this.syncFromStorage();
     await this.evaluateDueAndExpiredForOwner(user);
     const items = Array.from(this.obligationsById.values())
       .filter((ob) => this.matchesUserOwnership(ob, user))
@@ -370,178 +576,269 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     return { obligations: items, summary: this.computeSummary(items) };
   }
 
-  async createObligation(user: AuthUser, input: CreateObligationInput): Promise<ScheduledObligation> {
-    await this.hydrate();
-    const title = String(input.title || '').trim();
-    if (!title) {
-      throw new Error('Title is required (e.g. "Monthly Electricity Bill" or "Hostel debt to @david").');
+  private resolveRequestedDueAt(
+    input: {
+      nextDueAt?: string | null;
+      scheduledFor?: string | null;
+      delayMinutes?: number;
+      delayHours?: number;
+      delayDays?: number;
+    },
+    nowMs: number
+  ): string | null {
+    if (typeof input.delayMinutes === 'number' && Number.isFinite(input.delayMinutes) && input.delayMinutes > 0) {
+      return new Date(nowMs + input.delayMinutes * 60_000).toISOString();
+    }
+    if (typeof input.delayHours === 'number' && Number.isFinite(input.delayHours) && input.delayHours > 0) {
+      return new Date(nowMs + input.delayHours * 3_600_000).toISOString();
+    }
+    if (typeof input.delayDays === 'number' && Number.isFinite(input.delayDays) && input.delayDays > 0) {
+      return new Date(nowMs + input.delayDays * 86_400_000).toISOString();
     }
 
-    const kind: ObligationKind = input.kind || 'bill';
-    const asset = normalizeAsset(input.asset);
-    const chain = normalizeChain(input.chain, asset);
+    const fromNatural = input.scheduledFor
+      ? parseNaturalScheduleTime(input.scheduledFor, nowMs)
+      : null;
+    const rawDue = input.nextDueAt ? String(input.nextDueAt).trim() : '';
+    const parsedIso = rawDue && Number.isFinite(Date.parse(rawDue)) ? Date.parse(rawDue) : NaN;
+    const fromDueExpr =
+      !Number.isFinite(parsedIso) && rawDue ? parseNaturalScheduleTime(rawDue, nowMs) : null;
 
-    let recipients: ObligationRecipient[] = [];
-    if (Array.isArray(input.recipients) && input.recipients.length > 0) {
-      recipients = input.recipients
-        .map((r) => ({
-          target: String(r.target || '').trim(),
-          label: r.label ? String(r.label).trim() : null,
-          amount: roundMoney(Number(r.amount)),
-          asset: normalizeAsset(r.asset || asset),
-          chain: normalizeChain(r.chain || chain, normalizeAsset(r.asset || asset)),
-        }))
-        .filter((r) => r.target && r.amount > 0);
-    } else if (input.recipient && String(input.recipient).trim()) {
-      const amt = roundMoney(Number(input.amount));
-      if (amt <= 0) throw new Error('Amount must be greater than zero.');
-      recipients = [
-        {
-          target: String(input.recipient).trim(),
-          label: null,
-          amount: amt,
-          asset,
-          chain,
-        },
-      ];
-    }
-
-    const totalAmount =
-      recipients.length > 0
-        ? roundMoney(recipients.reduce((sum, r) => sum + r.amount, 0))
-        : roundMoney(Number(input.amount));
-
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
-      throw new Error('Amount must be greater than zero.');
-    }
-
-    if (kind !== 'to_get' && recipients.length === 0) {
-      throw new Error(
-        'Provide at least one recipient (@handle, .iwallet.sui, or wallet address), or choose "To-Get List" for a self-reserve.'
-      );
-    }
-
-    const triggerType: ObligationTriggerType =
-      input.triggerType ||
-      (kind === 'promise' || kind === 'to_get' ? 'on_incoming_funds' : 'scheduled');
-
-    const defaultCadence: ObligationCadence =
-      triggerType === 'on_incoming_funds'
-        ? 'once'
-        : kind === 'allowance'
-          ? 'weekly'
-          : kind === 'bill' || kind === 'payroll'
-            ? 'monthly'
-            : 'once';
-    const cadence: ObligationCadence = input.cadence || defaultCadence;
-    const executionMode: ObligationExecutionMode = input.executionMode || 'auto_draft';
-
-    const nowMs = this.nowFn();
-    const nowIso = new Date(nowMs).toISOString();
-
-    let nextDueAt: string | null = null;
-    if (triggerType === 'scheduled') {
-      if (input.nextDueAt && Number.isFinite(Date.parse(input.nextDueAt))) {
-        nextDueAt = new Date(Date.parse(input.nextDueAt)).toISOString();
-      } else {
-        const d = new Date(nowMs);
-        if (cadence === 'daily') d.setUTCDate(d.getUTCDate() + 1);
-        else if (cadence === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
-        else if (cadence === 'biweekly') d.setUTCDate(d.getUTCDate() + 14);
-        else if (cadence === 'monthly') d.setUTCMonth(d.getUTCMonth() + 1);
-        else d.setUTCDate(d.getUTCDate() + 1);
-        nextDueAt = d.toISOString();
+    if (fromNatural) {
+      // Prefer explicit natural schedule expression if ISO wasn't provided or was a stale past date (> 24h behind now)
+      if (!Number.isFinite(parsedIso) || parsedIso < nowMs - 86_400_000) {
+        return fromNatural;
       }
     }
-
-    let expiresAt: string | null = null;
-    if (input.expiresAt && Number.isFinite(Date.parse(input.expiresAt))) {
-      expiresAt = new Date(Date.parse(input.expiresAt)).toISOString();
+    if (Number.isFinite(parsedIso)) {
+      return new Date(parsedIso).toISOString();
     }
+    return fromDueExpr || fromNatural;
+  }
 
-    const maxRuns =
-      typeof input.maxRuns === 'number' && Number.isFinite(input.maxRuns) && input.maxRuns >= 1
-        ? Math.trunc(input.maxRuns)
-        : null;
+  async createObligation(user: AuthUser, input: CreateObligationInput): Promise<ScheduledObligation> {
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
 
-    const remindBeforeHours =
-      typeof input.remindBeforeHours === 'number' &&
-      Number.isFinite(input.remindBeforeHours) &&
-      input.remindBeforeHours >= 0
-        ? Math.min(168, Math.trunc(input.remindBeforeHours))
-        : 24;
+      const rawKind: ObligationKind = input.kind || 'payment';
+      const asset = normalizeAsset(input.asset);
+      const chain = normalizeChain(input.chain, asset);
 
-    const defaultPriority =
-      kind === 'promise' ? 1 : kind === 'bill' || kind === 'payroll' ? 2 : kind === 'allowance' ? 3 : 4;
-    const priority =
-      typeof input.priority === 'number' && Number.isFinite(input.priority)
-        ? Math.max(1, Math.min(5, Math.trunc(input.priority)))
-        : defaultPriority;
+      let recipients: ObligationRecipient[] = [];
+      if (Array.isArray(input.recipients) && input.recipients.length > 0) {
+        recipients = input.recipients
+          .map((r) => ({
+            target: String(r.target || '').trim(),
+            label: r.label ? String(r.label).trim() : null,
+            amount: roundMoney(Number(r.amount)),
+            asset: normalizeAsset(r.asset || asset),
+            chain: normalizeChain(r.chain || chain, normalizeAsset(r.asset || asset)),
+          }))
+          .filter((r) => r.target && r.amount > 0);
+      } else if (input.recipient && String(input.recipient).trim()) {
+        const amt = roundMoney(Number(input.amount));
+        if (amt <= 0 && rawKind !== 'reminder') {
+          throw new Error('Amount must be greater than zero.');
+        }
+        recipients = [
+          {
+            target: String(input.recipient).trim(),
+            label: null,
+            amount: amt,
+            asset,
+            chain,
+          },
+        ];
+      }
 
-    const dayOfMonth = nextDueAt ? new Date(Date.parse(nextDueAt)).getUTCDate() : null;
+      const rawActionPrompt = input.actionPrompt ? String(input.actionPrompt).trim() : null;
+      // Any payment/transaction reminder without a recipient (e.g. swap, stake, claim, bridge, cash-out, mint)
+      // automatically becomes a first-class transaction reminder instead of failing recipient validation.
+      const kind: ObligationKind =
+        rawKind === 'payment' &&
+        recipients.length === 0 &&
+        (Boolean(rawActionPrompt) || Boolean(String(input.title || '').trim()))
+          ? 'reminder'
+          : rawKind;
 
-    const obligation: ScheduledObligation = {
-      id: `obl_${crypto.randomBytes(6).toString('hex')}`,
-      ownerKey: this.ownerKeyForUser(user),
-      ownerGmail: user.gmail ? String(user.gmail).trim().toLowerCase() : null,
-      ownerAddress: user.address ? normalizeHexAddress(user.address) : null,
-      ownerIdentityId: user.agentId ? normalizeHexAddress(user.agentId) : null,
-      kind,
-      title,
-      notes: input.notes ? String(input.notes).trim() : null,
-      triggerType,
-      cadence,
-      executionMode,
-      asset,
-      chain,
-      totalAmount,
-      reservedAmount: 0,
-      recipients,
-      nextDueAt,
-      expiresAt,
-      maxRuns,
-      remindBeforeHours,
-      dayOfMonth,
-      priority,
-      status: 'active',
-      runCount: 0,
-      lastRunAt: null,
-      lastDraftedAt: null,
-      lastReminderAt: null,
-      lastTxHash: null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      history: [
-        {
-          at: nowIso,
-          event: 'created',
-          summary:
-            triggerType === 'on_incoming_funds'
-              ? `Created ${kind.replace('_', '-')} (${totalAmount} ${asset}) — watches incoming vault funds.`
-              : `Scheduled ${cadence} ${kind} (${totalAmount} ${asset})${expiresAt ? ` until ${expiresAt.slice(0, 10)}` : ''}.`,
-          amount: totalAmount,
-        },
-      ],
-    };
+      const totalAmount =
+        recipients.length > 0
+          ? roundMoney(recipients.reduce((sum, r) => sum + r.amount, 0))
+          : roundMoney(Number(input.amount ?? 0));
 
-    // If created with a due date that is already <= now, draft it immediately
-    if (
-      obligation.triggerType === 'scheduled' &&
-      obligation.nextDueAt &&
-      Date.parse(obligation.nextDueAt) <= nowMs
-    ) {
-      this.applyAutoDraft(obligation, obligation.totalAmount, nowIso, 'Due immediately upon creation');
-    }
+      if (kind !== 'reminder' && (!Number.isFinite(totalAmount) || totalAmount <= 0)) {
+        throw new Error('Amount must be greater than zero.');
+      }
 
-    this.obligationsById.set(obligation.id, obligation);
-    await this.persist();
-    return obligation;
+      if (kind !== 'to_get' && kind !== 'reminder' && recipients.length === 0) {
+        throw new Error(
+          'Provide at least one recipient (@handle, .iwallet.sui, or wallet address), or choose "Tx Reminder" / "To-Get List" for a self-action or reserve.'
+        );
+      }
+
+      const rawTitle = String(input.title || '').trim();
+      const title =
+        rawTitle ||
+        (rawActionPrompt
+          ? rawActionPrompt.slice(0, 90)
+          : kind === 'reminder'
+            ? recipients.length > 0
+              ? `Reminder: Pay ${recipients[0]!.target}`
+              : totalAmount > 0
+                ? `Transaction Reminder (${totalAmount} ${asset})`
+                : 'Transaction Reminder'
+            : kind === 'to_get'
+              ? `To-Get Reserve (${totalAmount} ${asset})`
+              : kind === 'payroll'
+                ? `Team Payroll (${recipients.length} recipients)`
+                : kind === 'allowance'
+                  ? `Allowance to ${recipients[0]!.target}`
+                  : kind === 'promise'
+                    ? `Promise to ${recipients[0]!.target}`
+                    : kind === 'bill'
+                      ? `Bill to ${recipients[0]!.target}`
+                      : `Payment to ${recipients[0]!.target}`);
+
+      const triggerType: ObligationTriggerType =
+        input.triggerType ||
+        (kind === 'promise' || kind === 'to_get' ? 'on_incoming_funds' : 'scheduled');
+
+      const inferredCadence = inferCadenceFromExpression(input.scheduledFor || input.nextDueAt);
+      const defaultCadence: ObligationCadence =
+        triggerType === 'on_incoming_funds'
+          ? 'once'
+          : inferredCadence
+            ? inferredCadence
+            : kind === 'allowance'
+              ? 'weekly'
+              : kind === 'bill' || kind === 'payroll'
+                ? 'monthly'
+                : 'once';
+      const cadence: ObligationCadence = input.cadence || defaultCadence;
+      const executionMode: ObligationExecutionMode =
+        input.executionMode || (totalAmount > 0 ? 'auto_draft' : 'remind_only');
+
+      const nowMs = this.nowFn();
+      const nowIso = new Date(nowMs).toISOString();
+
+      let nextDueAt: string | null = null;
+      if (triggerType === 'scheduled') {
+        const resolved = this.resolveRequestedDueAt(input, nowMs);
+        if (resolved) {
+          nextDueAt = resolved;
+        } else {
+          const d = new Date(nowMs);
+          if (cadence === 'daily') d.setUTCDate(d.getUTCDate() + 1);
+          else if (cadence === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
+          else if (cadence === 'biweekly') d.setUTCDate(d.getUTCDate() + 14);
+          else if (cadence === 'monthly') d.setUTCMonth(d.getUTCMonth() + 1);
+          else d.setUTCDate(d.getUTCDate() + 1);
+          nextDueAt = d.toISOString();
+        }
+      }
+
+      let expiresAt: string | null = null;
+      if (input.expiresAt) {
+        const expParsed = parseNaturalScheduleTime(input.expiresAt, nowMs);
+        if (expParsed) expiresAt = expParsed;
+      }
+
+      const maxRuns =
+        typeof input.maxRuns === 'number' && Number.isFinite(input.maxRuns) && input.maxRuns >= 1
+          ? Math.trunc(input.maxRuns)
+          : null;
+
+      const isShortHorizon =
+        Boolean(nextDueAt) && Date.parse(nextDueAt!) - nowMs > 0 && Date.parse(nextDueAt!) - nowMs <= 24 * 3_600_000;
+      const remindBeforeHours =
+        typeof input.remindBeforeHours === 'number' &&
+        Number.isFinite(input.remindBeforeHours) &&
+        input.remindBeforeHours >= 0
+          ? Math.min(168, Math.trunc(input.remindBeforeHours))
+          : isShortHorizon
+            ? 0
+            : 24;
+
+      const defaultPriority =
+        kind === 'promise'
+          ? 1
+          : kind === 'payment' || kind === 'bill' || kind === 'payroll' || kind === 'reminder'
+            ? 2
+            : kind === 'allowance'
+              ? 3
+              : 4;
+      const priority =
+        typeof input.priority === 'number' && Number.isFinite(input.priority)
+          ? Math.max(1, Math.min(5, Math.trunc(input.priority)))
+          : defaultPriority;
+
+      const dayOfMonth = nextDueAt ? new Date(Date.parse(nextDueAt)).getUTCDate() : null;
+      const amountTag = totalAmount > 0 ? ` (${totalAmount} ${asset})` : '';
+
+      const obligation: ScheduledObligation = {
+        id: `obl_${crypto.randomBytes(6).toString('hex')}`,
+        ownerKey: this.ownerKeyForUser(user),
+        ownerGmail: user.gmail ? String(user.gmail).trim().toLowerCase() : null,
+        ownerAddress: user.address ? normalizeHexAddress(user.address) : null,
+        ownerIdentityId: user.agentId ? normalizeHexAddress(user.agentId) : null,
+        kind,
+        title,
+        actionPrompt: rawActionPrompt,
+        notes: input.notes ? String(input.notes).trim() : null,
+        triggerType,
+        cadence,
+        executionMode,
+        asset,
+        chain,
+        totalAmount,
+        reservedAmount: 0,
+        recipients,
+        nextDueAt,
+        expiresAt,
+        maxRuns,
+        remindBeforeHours,
+        dayOfMonth,
+        priority,
+        status: 'active',
+        runCount: 0,
+        lastRunAt: null,
+        lastDraftedAt: null,
+        lastReminderAt: null,
+        lastTxHash: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        history: [
+          {
+            at: nowIso,
+            event: 'created',
+            summary:
+              triggerType === 'on_incoming_funds'
+                ? `Created ${kind.replace('_', '-')}${amountTag} — watches incoming vault funds.`
+                : `Scheduled ${cadence} ${kind}${amountTag}${expiresAt ? ` until ${expiresAt.slice(0, 10)}` : ''}.`,
+            amount: totalAmount > 0 ? totalAmount : null,
+          },
+        ],
+      };
+
+      // If created with a due date that is already <= now, draft it immediately
+      if (
+        obligation.triggerType === 'scheduled' &&
+        obligation.nextDueAt &&
+        Date.parse(obligation.nextDueAt) <= nowMs
+      ) {
+        this.applyAutoDraft(obligation, obligation.totalAmount, nowIso, 'Due immediately upon creation');
+      }
+
+      this.obligationsById.set(obligation.id, obligation);
+      await this.persist();
+      return obligation;
+    });
   }
 
   private requireOwned(user: AuthUser, id: string): ScheduledObligation {
     const ob = this.obligationsById.get(String(id || '').trim());
     if (!ob || !this.matchesUserOwnership(ob, user)) {
-      throw new Error('Scheduled bill or promise not found.');
+      throw new Error('Scheduled payment, bill, or promise not found.');
     }
     return ob;
   }
@@ -551,97 +848,122 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     id: string,
     patch: UpdateObligationInput
   ): Promise<ScheduledObligation> {
-    await this.hydrate();
-    const ob = this.requireOwned(user, id);
-    const nowIso = new Date(this.nowFn()).toISOString();
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
+      const ob = this.requireOwned(user, id);
+      const nowMs = this.nowFn();
+      const nowIso = new Date(nowMs).toISOString();
 
-    if (typeof patch.title === 'string' && patch.title.trim()) {
-      ob.title = patch.title.trim();
-    }
-    if (patch.notes !== undefined) {
-      ob.notes = patch.notes ? String(patch.notes).trim() : null;
-    }
-    if (patch.triggerType) ob.triggerType = patch.triggerType;
-    if (patch.cadence) ob.cadence = patch.cadence;
-    if (patch.executionMode) ob.executionMode = patch.executionMode;
-    if (patch.asset) ob.asset = normalizeAsset(patch.asset);
-    if (patch.chain) ob.chain = normalizeChain(patch.chain, ob.asset);
-    if (Array.isArray(patch.recipients)) {
-      const cleaned = patch.recipients
-        .map((r) => ({
-          target: String(r.target || '').trim(),
-          label: r.label ? String(r.label).trim() : null,
-          amount: roundMoney(Number(r.amount)),
-          asset: normalizeAsset(r.asset || ob.asset),
-          chain: normalizeChain(r.chain || ob.chain, normalizeAsset(r.asset || ob.asset)),
-        }))
-        .filter((r) => r.target && r.amount > 0);
-      ob.recipients = cleaned;
-      if (cleaned.length > 0) {
-        ob.totalAmount = roundMoney(cleaned.reduce((s, r) => s + r.amount, 0));
+      if (typeof patch.title === 'string' && patch.title.trim()) {
+        ob.title = patch.title.trim();
       }
-    } else if (typeof patch.amount === 'number' && Number.isFinite(patch.amount) && patch.amount > 0) {
-      ob.totalAmount = roundMoney(patch.amount);
-      if (ob.recipients.length === 1) {
-        ob.recipients[0]!.amount = ob.totalAmount;
+      if (patch.actionPrompt !== undefined) {
+        ob.actionPrompt = patch.actionPrompt ? String(patch.actionPrompt).trim() : null;
       }
-    }
-    if (patch.nextDueAt !== undefined) {
-      ob.nextDueAt =
-        patch.nextDueAt && Number.isFinite(Date.parse(patch.nextDueAt))
-          ? new Date(Date.parse(patch.nextDueAt)).toISOString()
-          : null;
-      ob.dayOfMonth = ob.nextDueAt ? new Date(Date.parse(ob.nextDueAt)).getUTCDate() : ob.dayOfMonth;
-    }
-    if (patch.expiresAt !== undefined) {
-      ob.expiresAt =
-        patch.expiresAt && Number.isFinite(Date.parse(patch.expiresAt))
-          ? new Date(Date.parse(patch.expiresAt)).toISOString()
-          : null;
-    }
-    if (patch.maxRuns !== undefined) {
-      ob.maxRuns =
-        typeof patch.maxRuns === 'number' && patch.maxRuns >= 1 ? Math.trunc(patch.maxRuns) : null;
-    }
-    if (typeof patch.remindBeforeHours === 'number' && Number.isFinite(patch.remindBeforeHours)) {
-      ob.remindBeforeHours = Math.max(0, Math.min(168, Math.trunc(patch.remindBeforeHours)));
-    }
-    if (typeof patch.priority === 'number' && Number.isFinite(patch.priority)) {
-      ob.priority = Math.max(1, Math.min(5, Math.trunc(patch.priority)));
-    }
-    if (patch.status) {
-      const prevStatus = ob.status;
-      ob.status = patch.status;
-      if (patch.status === 'paused' && prevStatus !== 'paused') {
-        ob.history.unshift({ at: nowIso, event: 'paused', summary: 'Paused by user.' });
-      } else if (patch.status === 'active' && prevStatus === 'paused') {
-        ob.history.unshift({ at: nowIso, event: 'resumed', summary: 'Resumed by user.' });
+      if (patch.notes !== undefined) {
+        ob.notes = patch.notes ? String(patch.notes).trim() : null;
       }
-    }
+      if (patch.triggerType) ob.triggerType = patch.triggerType;
+      if (patch.cadence) ob.cadence = patch.cadence;
+      if (patch.executionMode) ob.executionMode = patch.executionMode;
+      if (patch.asset) ob.asset = normalizeAsset(patch.asset);
+      if (patch.chain) ob.chain = normalizeChain(patch.chain, ob.asset);
+      if (Array.isArray(patch.recipients)) {
+        const cleaned = patch.recipients
+          .map((r) => ({
+            target: String(r.target || '').trim(),
+            label: r.label ? String(r.label).trim() : null,
+            amount: roundMoney(Number(r.amount)),
+            asset: normalizeAsset(r.asset || ob.asset),
+            chain: normalizeChain(r.chain || ob.chain, normalizeAsset(r.asset || ob.asset)),
+          }))
+          .filter((r) => r.target && r.amount > 0);
+        ob.recipients = cleaned;
+        if (cleaned.length > 0) {
+          ob.totalAmount = roundMoney(cleaned.reduce((s, r) => s + r.amount, 0));
+        }
+      } else {
+        if (typeof patch.amount === 'number' && Number.isFinite(patch.amount) && patch.amount > 0) {
+          ob.totalAmount = roundMoney(patch.amount);
+          if (ob.recipients.length === 1) {
+            ob.recipients[0]!.amount = ob.totalAmount;
+          }
+        }
+        if (typeof patch.recipient === 'string' && patch.recipient.trim()) {
+          const nextTarget = patch.recipient.trim();
+          if (ob.recipients.length === 1) {
+            ob.recipients[0]!.target = nextTarget;
+            ob.recipients[0]!.asset = ob.asset;
+            ob.recipients[0]!.chain = ob.chain;
+          } else {
+            ob.recipients = [
+              { target: nextTarget, label: null, amount: ob.totalAmount, asset: ob.asset, chain: ob.chain },
+            ];
+          }
+        }
+      }
+      if (
+        patch.nextDueAt !== undefined ||
+        patch.scheduledFor !== undefined ||
+        patch.delayMinutes !== undefined ||
+        patch.delayHours !== undefined ||
+        patch.delayDays !== undefined
+      ) {
+        const resolved = this.resolveRequestedDueAt(patch, nowMs);
+        ob.nextDueAt = resolved;
+        ob.dayOfMonth = ob.nextDueAt ? new Date(Date.parse(ob.nextDueAt)).getUTCDate() : ob.dayOfMonth;
+      }
+      if (patch.expiresAt !== undefined) {
+        ob.expiresAt = patch.expiresAt ? parseNaturalScheduleTime(patch.expiresAt, nowMs) : null;
+      }
+      if (patch.maxRuns !== undefined) {
+        ob.maxRuns =
+          typeof patch.maxRuns === 'number' && patch.maxRuns >= 1 ? Math.trunc(patch.maxRuns) : null;
+      }
+      if (typeof patch.remindBeforeHours === 'number' && Number.isFinite(patch.remindBeforeHours)) {
+        ob.remindBeforeHours = Math.max(0, Math.min(168, Math.trunc(patch.remindBeforeHours)));
+      }
+      if (typeof patch.priority === 'number' && Number.isFinite(patch.priority)) {
+        ob.priority = Math.max(1, Math.min(5, Math.trunc(patch.priority)));
+      }
+      if (patch.status) {
+        const prevStatus = ob.status;
+        ob.status = patch.status;
+        if (patch.status === 'paused' && prevStatus !== 'paused') {
+          ob.history.unshift({ at: nowIso, event: 'paused', summary: 'Paused by user.' });
+        } else if (patch.status === 'active' && prevStatus === 'paused') {
+          ob.history.unshift({ at: nowIso, event: 'resumed', summary: 'Resumed by user.' });
+        }
+      }
 
-    ob.updatedAt = nowIso;
-    ob.history = ob.history.slice(0, 25);
-    this.obligationsById.set(ob.id, ob);
-    await this.persist();
-    return ob;
+      ob.updatedAt = nowIso;
+      ob.history = ob.history.slice(0, 25);
+      this.obligationsById.set(ob.id, ob);
+      await this.persist();
+      return ob;
+    });
   }
 
   async deleteObligation(user: AuthUser, id: string): Promise<{ deleted: boolean; id: string }> {
-    await this.hydrate();
-    const ob = this.requireOwned(user, id);
-    this.obligationsById.delete(ob.id);
-    await this.persist();
-    return { deleted: true, id: ob.id };
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
+      const ob = this.requireOwned(user, id);
+      this.obligationsById.delete(ob.id);
+      await this.persist();
+      return { deleted: true, id: ob.id };
+    });
   }
 
   async draftNow(user: AuthUser, id: string): Promise<ScheduledObligation> {
-    await this.hydrate();
-    const ob = this.requireOwned(user, id);
-    const nowIso = new Date(this.nowFn()).toISOString();
-    this.applyAutoDraft(ob, ob.totalAmount, nowIso, 'Funds drafted manually');
-    this.obligationsById.set(ob.id, ob);
-    await this.persist();
-    return ob;
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
+      const ob = this.requireOwned(user, id);
+      const nowIso = new Date(this.nowFn()).toISOString();
+      this.applyAutoDraft(ob, ob.totalAmount, nowIso, 'Funds drafted manually');
+      this.obligationsById.set(ob.id, ob);
+      await this.persist();
+      return ob;
+    });
   }
 
   async markSettled(
@@ -649,59 +971,61 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     id: string,
     opts?: { txHash?: string | null; note?: string | null }
   ): Promise<ScheduledObligation> {
-    await this.hydrate();
-    const ob = this.requireOwned(user, id);
-    const nowMs = this.nowFn();
-    const nowIso = new Date(nowMs).toISOString();
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
+      const ob = this.requireOwned(user, id);
+      const nowMs = this.nowFn();
+      const nowIso = new Date(nowMs).toISOString();
 
-    ob.runCount += 1;
-    ob.lastRunAt = nowIso;
-    ob.reservedAmount = 0;
-    if (opts?.txHash) ob.lastTxHash = String(opts.txHash).trim();
+      ob.runCount += 1;
+      ob.lastRunAt = nowIso;
+      ob.reservedAmount = 0;
+      if (opts?.txHash) ob.lastTxHash = String(opts.txHash).trim();
 
-    ob.history.unshift({
-      at: nowIso,
-      event: 'settled',
-      summary:
-        opts?.note ||
-        `Settled ${ob.totalAmount} ${ob.asset}${opts?.txHash ? ` (tx ${opts.txHash.slice(0, 10)}…)` : ''}.`,
-      amount: ob.totalAmount,
-      txHash: opts?.txHash ?? null,
-    });
+      ob.history.unshift({
+        at: nowIso,
+        event: 'settled',
+        summary:
+          opts?.note ||
+          `Settled ${ob.totalAmount} ${ob.asset}${opts?.txHash ? ` (tx ${opts.txHash.slice(0, 10)}…)` : ''}.`,
+        amount: ob.totalAmount,
+        txHash: opts?.txHash ?? null,
+      });
 
-    // Advance recurring schedules or close one-time obligations / expired schedules
-    if (ob.triggerType === 'scheduled' && ob.cadence !== 'once') {
-      const nextIso = advanceDueDate(ob.nextDueAt || nowIso, ob.cadence, ob.dayOfMonth);
-      const reachedMaxRuns = ob.maxRuns !== null && ob.runCount >= ob.maxRuns;
-      const pastExpiry =
-        Boolean(ob.expiresAt && nextIso && Date.parse(nextIso) > Date.parse(ob.expiresAt)) ||
-        Boolean(ob.expiresAt && nowMs >= Date.parse(ob.expiresAt));
+      // Advance recurring schedules or close one-time obligations / expired schedules
+      if (ob.triggerType === 'scheduled' && ob.cadence !== 'once') {
+        const nextIso = advanceDueDate(ob.nextDueAt || nowIso, ob.cadence, ob.dayOfMonth);
+        const reachedMaxRuns = ob.maxRuns !== null && ob.runCount >= ob.maxRuns;
+        const pastExpiry =
+          Boolean(ob.expiresAt && nextIso && Date.parse(nextIso) > Date.parse(ob.expiresAt)) ||
+          Boolean(ob.expiresAt && nowMs >= Date.parse(ob.expiresAt));
 
-      if (reachedMaxRuns || pastExpiry || !nextIso) {
-        ob.status = 'expired';
-        ob.nextDueAt = null;
-        ob.history.unshift({
-          at: nowIso,
-          event: 'expired',
-          summary: reachedMaxRuns
-            ? `Completed all ${ob.maxRuns} scheduled runs.`
-            : `Schedule reached expiration (${ob.expiresAt?.slice(0, 10) || 'complete'}).`,
-        });
+        if (reachedMaxRuns || pastExpiry || !nextIso) {
+          ob.status = 'expired';
+          ob.nextDueAt = null;
+          ob.history.unshift({
+            at: nowIso,
+            event: 'expired',
+            summary: reachedMaxRuns
+              ? `Completed all ${ob.maxRuns} scheduled runs.`
+              : `Schedule reached expiration (${ob.expiresAt?.slice(0, 10) || 'complete'}).`,
+          });
+        } else {
+          ob.status = 'active';
+          ob.nextDueAt = nextIso;
+          ob.lastReminderAt = null;
+        }
       } else {
-        ob.status = 'active';
-        ob.nextDueAt = nextIso;
-        ob.lastReminderAt = null;
+        ob.status = 'paid';
+        ob.nextDueAt = null;
       }
-    } else {
-      ob.status = 'paid';
-      ob.nextDueAt = null;
-    }
 
-    ob.updatedAt = nowIso;
-    ob.history = ob.history.slice(0, 25);
-    this.obligationsById.set(ob.id, ob);
-    await this.persist();
-    return ob;
+      ob.updatedAt = nowIso;
+      ob.history = ob.history.slice(0, 25);
+      this.obligationsById.set(ob.id, ob);
+      await this.persist();
+      return ob;
+    });
   }
 
   private applyAutoDraft(
@@ -711,15 +1035,20 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
     reason: string
   ): void {
     const cleanDraft = roundMoney(Math.min(ob.totalAmount, Math.max(0, draftAmount)));
-    ob.reservedAmount = roundMoney(Math.min(ob.totalAmount, ob.reservedAmount + cleanDraft));
-    ob.status = ob.executionMode === 'auto_draft' ? 'drafted' : 'due';
+    const shouldDraft = ob.executionMode === 'auto_draft' && ob.totalAmount > 0 && cleanDraft > 0;
+    if (shouldDraft) {
+      ob.reservedAmount = roundMoney(Math.min(ob.totalAmount, ob.reservedAmount + cleanDraft));
+    }
+    ob.status = shouldDraft ? 'drafted' : 'due';
     ob.lastDraftedAt = nowIso;
     ob.updatedAt = nowIso;
     ob.history.unshift({
       at: nowIso,
-      event: ob.executionMode === 'auto_draft' ? 'drafted' : 'reminded',
-      summary: `${reason}: ${ob.executionMode === 'auto_draft' ? `drafted ${ob.reservedAmount} ${ob.asset}` : `due reminder (${ob.totalAmount} ${ob.asset})`}.`,
-      amount: ob.reservedAmount,
+      event: shouldDraft ? 'drafted' : 'reminded',
+      summary: shouldDraft
+        ? `${reason}: drafted ${ob.reservedAmount} ${ob.asset}.`
+        : `${reason}: reminder triggered${ob.totalAmount > 0 ? ` (${ob.totalAmount} ${ob.asset})` : ''}.`,
+      amount: shouldDraft ? ob.reservedAmount : ob.totalAmount > 0 ? ob.totalAmount : null,
     });
     ob.history = ob.history.slice(0, 25);
   }
@@ -793,21 +1122,28 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
       const dueMs = Date.parse(ob.nextDueAt);
       if (!Number.isFinite(dueMs)) continue;
 
-      // 2. Due right now -> auto-draft funds & alert immediately!
+      // 2. Due right now -> auto-draft funds (when applicable) & alert immediately!
       if (dueMs <= nowMs && ob.status === 'active') {
-        this.applyAutoDraft(ob, ob.totalAmount, nowIso, 'Scheduled due date reached');
+        this.applyAutoDraft(ob, ob.totalAmount, nowIso, 'Scheduled due time reached');
         changed += 1;
+        const amtLabel = ob.totalAmount > 0 ? ` (${ob.totalAmount} ${ob.asset})` : '';
         const actionHint =
           ob.recipients.length > 1
             ? `${ob.recipients.length} payroll recipients ready`
             : ob.recipients.length === 1
               ? `to ${ob.recipients[0]!.target}`
-              : 'earmarked in your draft reserve';
+              : ob.actionPrompt
+                ? `action: "${ob.actionPrompt}"`
+                : ob.kind === 'reminder'
+                  ? 'transaction reminder ready'
+                  : 'earmarked in your draft reserve';
         const title =
-          ob.executionMode === 'auto_draft'
-            ? `Funds Drafted: ${ob.title} (${ob.totalAmount} ${ob.asset})`
-            : `Bill Due Now: ${ob.title} (${ob.totalAmount} ${ob.asset})`;
-        const summary = `${ob.title} (${ob.totalAmount} ${ob.asset} ${actionHint}) is due today. Open Bills & Promises to pay in one tap.`;
+          ob.executionMode === 'auto_draft' && ob.totalAmount > 0
+            ? `Funds Drafted: ${ob.title}${amtLabel}`
+            : ob.kind === 'reminder'
+              ? `Reminder Due: ${ob.title}${amtLabel}`
+              : `Payment Due Now: ${ob.title}${amtLabel}`;
+        const summary = `${ob.title}${amtLabel} (${actionHint}) is due now. Open Schedules & Reminders to run it in one tap.`;
         this.pushUserAlert(ob, {
           severity: 'high',
           title,
@@ -822,7 +1158,7 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
             items: [
               {
                 title: ob.title,
-                amountLabel: `${ob.totalAmount} ${ob.asset}`,
+                amountLabel: ob.totalAmount > 0 ? `${ob.totalAmount} ${ob.asset}` : 'Reminder',
                 detail: `${ob.cadence.toUpperCase()} · ${actionHint}`,
               },
             ],
@@ -849,14 +1185,17 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
           at: nowIso,
           event: 'reminded',
           summary: `Upcoming reminder sent (${ob.remindBeforeHours}h before due date).`,
-          amount: ob.totalAmount,
+          amount: ob.totalAmount > 0 ? ob.totalAmount : null,
         });
         ob.history = ob.history.slice(0, 25);
         changed += 1;
 
         const hrsLeft = Math.max(1, Math.round((dueMs - nowMs) / 3_600_000));
         const title = `Upcoming ${ob.kind}: ${ob.title} in ${hrsLeft}h`;
-        const summary = `${ob.totalAmount} ${ob.asset} will ${ob.executionMode === 'auto_draft' ? 'auto-draft' : 'be due'} in ~${hrsLeft}h${ob.expiresAt ? ` (schedule ends ${ob.expiresAt.slice(0, 10)})` : ''}.`;
+        const summary =
+          ob.totalAmount > 0
+            ? `${ob.totalAmount} ${ob.asset} will ${ob.executionMode === 'auto_draft' ? 'auto-draft' : 'be due'} in ~${hrsLeft}h${ob.expiresAt ? ` (schedule ends ${ob.expiresAt.slice(0, 10)})` : ''}.`
+            : `Reminder "${ob.title}" is coming up in ~${hrsLeft}h${ob.actionPrompt ? ` (${ob.actionPrompt})` : ''}.`;
         this.pushUserAlert(ob, {
           severity: 'warning',
           title,
@@ -871,8 +1210,8 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
             items: [
               {
                 title: ob.title,
-                amountLabel: `${ob.totalAmount} ${ob.asset}`,
-                detail: `Due in ~${hrsLeft}h · ${ob.executionMode === 'auto_draft' ? 'Auto-draft enabled' : 'Reminder only'}`,
+                amountLabel: ob.totalAmount > 0 ? `${ob.totalAmount} ${ob.asset}` : 'Reminder',
+                detail: `Due in ~${hrsLeft}h · ${ob.executionMode === 'auto_draft' && ob.totalAmount > 0 ? 'Auto-draft enabled' : 'Reminder'}`,
               },
             ],
           }).catch(() => {});
@@ -887,9 +1226,11 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async runSchedulerTickNow(): Promise<{ updatedCount: number }> {
-    await this.hydrate();
-    const updatedCount = await this.evaluateDueAndExpiredForOwner();
-    return { updatedCount };
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
+      const updatedCount = await this.evaluateDueAndExpiredForOwner();
+      return { updatedCount };
+    });
   }
 
   private async handleVaultChainEvent(evt: VaultSystemEvent): Promise<void> {
@@ -918,139 +1259,159 @@ export class BillsService implements OnModuleInit, OnModuleDestroy {
   async handleIncomingVaultFundsNotice(
     notice: IncomingVaultFundsNotice
   ): Promise<IncomingFundsDraftOutcome> {
-    await this.hydrate();
-    const incomingAmount = roundMoney(notice.amount);
-    const asset = normalizeAsset(notice.asset);
-    if (incomingAmount <= 0) {
-      return {
-        matchedIds: [],
-        draftedTotal: 0,
-        asset,
-        remainingFreeAmount: 0,
-        alertSent: false,
-        summary: 'No incoming amount to draft.',
-      };
-    }
-
-    let resolvedGmail = notice.recipientGmail || null;
-    if (!resolvedGmail && !this.disablePersistence) {
-      const lookupAddr = notice.identityId || notice.recipientAddress || '';
-      if (lookupAddr) {
-        const rec = await getUserRecordByAddressOrEmail(lookupAddr).catch(() => null);
-        resolvedGmail = rec?.gmail_email || null;
+    return this.withMutationLock(async () => {
+      await this.syncFromStorage();
+      const incomingAmount = roundMoney(notice.amount);
+      const asset = normalizeAsset(notice.asset);
+      if (incomingAmount <= 0) {
+        return {
+          matchedIds: [],
+          draftedTotal: 0,
+          asset,
+          remainingFreeAmount: 0,
+          alertSent: false,
+          summary: 'No incoming amount to draft.',
+        };
       }
-    }
 
-    const nowMs = this.nowFn();
-    const nowIso = new Date(nowMs).toISOString();
+      let resolvedGmail = notice.recipientGmail || null;
+      if (!resolvedGmail && !this.disablePersistence) {
+        const lookupAddr = notice.identityId || notice.recipientAddress || '';
+        if (lookupAddr) {
+          const rec = await getUserRecordByAddressOrEmail(lookupAddr).catch(() => null);
+          resolvedGmail = rec?.gmail_email || null;
+        }
+      }
 
-    // Candidates: active on_incoming_funds promises/debts/to-get + any scheduled due/unfunded bills
-    const candidates = Array.from(this.obligationsById.values())
-      .filter((ob) => {
-        if (!this.matchesIncomingNotice(ob, notice, resolvedGmail)) return false;
-        if (ob.status === 'paid' || ob.status === 'cancelled' || ob.status === 'paused' || ob.status === 'expired') {
+      const nowMs = this.nowFn();
+      const nowIso = new Date(nowMs).toISOString();
+
+      // Candidates: active on_incoming_funds promises/debts/to-get/reminders + any scheduled due/unfunded bills
+      const candidates = Array.from(this.obligationsById.values())
+        .filter((ob) => {
+          if (!this.matchesIncomingNotice(ob, notice, resolvedGmail)) return false;
+          if (ob.status === 'paid' || ob.status === 'cancelled' || ob.status === 'paused' || ob.status === 'expired') {
+            return false;
+          }
+          if (ob.expiresAt && nowMs >= Date.parse(ob.expiresAt)) return false;
+          // Zero-amount transaction reminders ("remind me to cash out/swap when money enters") fire on any incoming deposit
+          if (ob.triggerType === 'on_incoming_funds' && ob.kind === 'reminder' && ob.totalAmount <= 0) {
+            return ob.status === 'active';
+          }
+          if (ob.asset !== asset) return false;
+          const needed = roundMoney(ob.totalAmount - ob.reservedAmount);
+          if (needed <= 0) return false;
+          if (ob.triggerType === 'on_incoming_funds') return true;
+          if (ob.status === 'due' || (ob.status === 'drafted' && ob.reservedAmount < ob.totalAmount)) {
+            return true;
+          }
           return false;
-        }
-        if (ob.expiresAt && nowMs >= Date.parse(ob.expiresAt)) return false;
-        if (ob.asset !== asset) return false;
-        const needed = roundMoney(ob.totalAmount - ob.reservedAmount);
-        if (needed <= 0) return false;
-        if (ob.triggerType === 'on_incoming_funds') return true;
-        if (ob.status === 'due' || (ob.status === 'drafted' && ob.reservedAmount < ob.totalAmount)) {
-          return true;
-        }
-        return false;
-      })
-      .sort((a, b) => a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt));
+        })
+        .sort((a, b) => a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
-    if (candidates.length === 0) {
-      return {
-        matchedIds: [],
-        draftedTotal: 0,
-        asset,
-        remainingFreeAmount: incomingAmount,
-        alertSent: false,
-        summary: 'No pending promises or bills matched this deposit.',
-      };
-    }
-
-    let remaining = incomingAmount;
-    const matched: Array<{ ob: ScheduledObligation; drafted: number }> = [];
-
-    for (const ob of candidates) {
-      if (remaining <= 0) break;
-      const needed = roundMoney(ob.totalAmount - ob.reservedAmount);
-      if (needed <= 0) continue;
-      const alloc = ob.executionMode === 'auto_draft' ? roundMoney(Math.min(remaining, needed)) : 0;
-      if (alloc > 0) {
-        ob.reservedAmount = roundMoney(ob.reservedAmount + alloc);
-        remaining = roundMoney(remaining - alloc);
-        ob.status = 'drafted';
-        ob.lastDraftedAt = nowIso;
-      } else {
-        ob.status = 'due';
+      if (candidates.length === 0) {
+        return {
+          matchedIds: [],
+          draftedTotal: 0,
+          asset,
+          remainingFreeAmount: incomingAmount,
+          alertSent: false,
+          summary: 'No pending promises, reminders, or bills matched this deposit.',
+        };
       }
-      ob.lastReminderAt = nowIso;
-      ob.updatedAt = nowIso;
-      ob.history.unshift({
-        at: nowIso,
-        event: 'incoming_funds_matched',
-        summary:
-          alloc > 0
-            ? `Incoming +${incomingAmount} ${asset}: auto-drafted ${alloc} ${asset} (${ob.reservedAmount}/${ob.totalAmount} ${asset} reserved).`
-            : `Incoming +${incomingAmount} ${asset}: reminder triggered for ${ob.totalAmount} ${asset}.`,
-        amount: alloc || ob.totalAmount,
-        txHash: notice.txHash ?? null,
+
+      let remaining = incomingAmount;
+      const matched: Array<{ ob: ScheduledObligation; drafted: number }> = [];
+
+      for (const ob of candidates) {
+        const isZeroAmountReminder = ob.kind === 'reminder' && ob.totalAmount <= 0;
+        if (!isZeroAmountReminder && remaining <= 0) break;
+        const needed = isZeroAmountReminder ? 0 : roundMoney(ob.totalAmount - ob.reservedAmount);
+        if (!isZeroAmountReminder && needed <= 0) continue;
+        const alloc =
+          !isZeroAmountReminder && ob.executionMode === 'auto_draft'
+            ? roundMoney(Math.min(remaining, needed))
+            : 0;
+        if (alloc > 0) {
+          ob.reservedAmount = roundMoney(ob.reservedAmount + alloc);
+          remaining = roundMoney(remaining - alloc);
+          ob.status = 'drafted';
+          ob.lastDraftedAt = nowIso;
+        } else {
+          ob.status = 'due';
+        }
+        ob.lastReminderAt = nowIso;
+        ob.updatedAt = nowIso;
+        ob.history.unshift({
+          at: nowIso,
+          event: 'incoming_funds_matched',
+          summary:
+            alloc > 0
+              ? `Incoming +${incomingAmount} ${asset}: auto-drafted ${alloc} ${asset} (${ob.reservedAmount}/${ob.totalAmount} ${asset} reserved).`
+              : isZeroAmountReminder
+                ? `Incoming +${incomingAmount} ${asset}: transaction reminder triggered (${ob.title}).`
+                : `Incoming +${incomingAmount} ${asset}: reminder triggered for ${ob.totalAmount} ${asset}.`,
+          amount: alloc > 0 ? alloc : ob.totalAmount > 0 ? ob.totalAmount : null,
+          txHash: notice.txHash ?? null,
+        });
+        ob.history = ob.history.slice(0, 25);
+        this.obligationsById.set(ob.id, ob);
+        matched.push({ ob, drafted: alloc });
+      }
+
+      await this.persist();
+
+      const draftedTotal = roundMoney(matched.reduce((s, m) => s + m.drafted, 0));
+      const itemSummaries = matched.map(({ ob, drafted }) => {
+        const targetStr = ob.recipients[0]?.target
+          ? ` → ${ob.recipients[0]!.target}`
+          : ob.kind === 'reminder'
+            ? ' (Reminder)'
+            : ' (To-Get Reserve)';
+        return drafted > 0
+          ? `${ob.title}${targetStr}: drafted ${drafted} ${asset}`
+          : ob.totalAmount > 0
+            ? `${ob.title}${targetStr}: remind ${ob.totalAmount} ${asset}`
+            : `${ob.title}${targetStr}: reminder triggered`;
       });
-      ob.history = ob.history.slice(0, 25);
-      this.obligationsById.set(ob.id, ob);
-      matched.push({ ob, drafted: alloc });
-    }
+      const headline = `Money landed (+${incomingAmount} ${asset}) — ${matched.length} promise${matched.length > 1 ? 's' : ''} drafted`;
+      const summary = `${itemSummaries.join(' · ')}. Free to spend: ${remaining} ${asset}.`;
 
-    await this.persist();
+      const primaryOb = matched[0]!.ob;
+      this.pushUserAlert(primaryOb, {
+        severity: 'high',
+        title: headline,
+        summary,
+        body: summary,
+      });
 
-    const draftedTotal = roundMoney(matched.reduce((s, m) => s + m.drafted, 0));
-    const itemSummaries = matched.map(({ ob, drafted }) => {
-      const targetStr = ob.recipients[0]?.target ? ` → ${ob.recipients[0]!.target}` : ' (To-Get Reserve)';
-      return `${ob.title}${targetStr}: ${drafted > 0 ? `drafted ${drafted}` : `remind ${ob.totalAmount}`} ${asset}`;
+      const emailTarget = primaryOb.ownerGmail || resolvedGmail;
+      if (emailTarget) {
+        void this.sendReminderEmailFn({
+          to: emailTarget,
+          headline,
+          summary: `We caught your +${incomingAmount} ${asset} deposit before promises could slip your mind and set aside ${draftedTotal} ${asset} (${remaining} ${asset} left free to spend).`,
+          items: matched.map(({ ob, drafted }) => ({
+            title: ob.title,
+            amountLabel: `${drafted > 0 ? drafted : ob.totalAmount} ${asset}`,
+            detail:
+              ob.recipients.length > 0
+                ? `Pay ${ob.recipients.map((r) => r.target).join(', ')}`
+                : 'Earmarked To-Get Reserve',
+          })),
+          ctaLabel: 'Review & Pay Drafts',
+        }).catch(() => {});
+      }
+
+      return {
+        matchedIds: matched.map((m) => m.ob.id),
+        draftedTotal,
+        asset,
+        remainingFreeAmount: remaining,
+        alertSent: true,
+        summary,
+      };
     });
-    const headline = `Money landed (+${incomingAmount} ${asset}) — ${matched.length} promise${matched.length > 1 ? 's' : ''} drafted`;
-    const summary = `${itemSummaries.join(' · ')}. Free to spend: ${remaining} ${asset}.`;
-
-    const primaryOb = matched[0]!.ob;
-    this.pushUserAlert(primaryOb, {
-      severity: 'high',
-      title: headline,
-      summary,
-      body: summary,
-    });
-
-    const emailTarget = primaryOb.ownerGmail || resolvedGmail;
-    if (emailTarget) {
-      void this.sendReminderEmailFn({
-        to: emailTarget,
-        headline,
-        summary: `We caught your +${incomingAmount} ${asset} deposit before promises could slip your mind and set aside ${draftedTotal} ${asset} (${remaining} ${asset} left free to spend).`,
-        items: matched.map(({ ob, drafted }) => ({
-          title: ob.title,
-          amountLabel: `${drafted > 0 ? drafted : ob.totalAmount} ${asset}`,
-          detail:
-            ob.recipients.length > 0
-              ? `Pay ${ob.recipients.map((r) => r.target).join(', ')}`
-              : 'Earmarked To-Get Reserve',
-        })),
-        ctaLabel: 'Review & Pay Drafts',
-      }).catch(() => {});
-    }
-
-    return {
-      matchedIds: matched.map((m) => m.ob.id),
-      draftedTotal,
-      asset,
-      remainingFreeAmount: remaining,
-      alertSent: true,
-      summary,
-    };
   }
 
   /** Allows authenticated user to test incoming-funds auto-drafting for their promises & to-get list. */

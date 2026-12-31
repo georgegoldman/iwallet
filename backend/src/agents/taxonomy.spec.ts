@@ -106,6 +106,22 @@ describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
     assert.ok(payrollCard?.readGrants.includes('resolve_transfer_recipient'));
     assert.ok(payrollCard?.readGrants.includes('get_agent_wallet_assets'));
 
+    // Dedicated Scheduled Payments Agent (`scheduler`) owns all scheduled obligation tools
+    const schedulerCard = cards.find((c) => c.id === 'scheduler');
+    assert.ok(schedulerCard, 'Expected dedicated specialist agent card for "scheduler"');
+    assert.equal(schedulerCard?.kind, 'core');
+    assert.equal(schedulerCard?.movesFunds, false);
+    assert.ok(schedulerCard?.capabilities.includes('create_scheduled_obligation'));
+    assert.ok(schedulerCard?.capabilities.includes('list_scheduled_obligations'));
+    assert.ok(schedulerCard?.capabilities.includes('manage_scheduled_obligation'));
+    assert.ok(schedulerCard?.readGrants.includes('resolve_transfer_recipient'));
+    assert.ok(schedulerCard?.readGrants.includes('get_agent_wallet_assets'));
+    assert.ok(schedulerCard?.readGrants.includes('resolve_token_metadata'));
+    assert.equal(OWNER_BY_TOOL.get('create_scheduled_obligation'), 'scheduler');
+    assert.equal(OWNER_BY_TOOL.get('list_scheduled_obligations'), 'scheduler');
+    assert.equal(OWNER_BY_TOOL.get('manage_scheduled_obligation'), 'scheduler');
+    assert.equal(walletCard?.capabilities.includes('create_scheduled_obligation'), false);
+
     // Dedicated spot DEX specialist agents (Cetus, Aftermath, 7K, Bluefin)
     for (const [id, quoteCap, swapCap] of [
       ['cetus', 'cetus_quote', 'cetus_swap'],

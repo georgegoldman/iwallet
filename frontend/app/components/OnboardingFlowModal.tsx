@@ -400,6 +400,54 @@ export default function OnboardingFlowModal({
     });
   }, [open, activeNiOrigin.chain, evmDepositAddress, cardanoDepositAddress]);
 
+  // Live poll NEAR Intents 1Click deposit status so INCOMPLETE_DEPOSIT / PROCESSING / SUCCESS show immediately
+  const pollNiDepositStatus = async (dep: { depositAddress: string; depositMemo?: string | null }) => {
+    setNiCheckingStatus(true);
+    try {
+      const qs = new URLSearchParams({ depositAddress: dep.depositAddress });
+      if (dep.depositMemo) qs.set('depositMemo', dep.depositMemo);
+      const res = await backendFetch(
+        `${getBackendBaseUrl()}/api/near-intents/status?${qs.toString()}`,
+        { cache: 'no-store' }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.status) {
+        const nextStatus = String(json.status).toUpperCase();
+        setNiLiveStatus({
+          status: nextStatus,
+          phaseLabel: json.phaseLabel || null,
+          depositedAmountFormatted:
+            json.depositedAmountFormatted || json.rawStatus?.swapDetails?.depositedAmountFormatted || null,
+          refundedAmountFormatted:
+            json.refundedAmountFormatted || json.rawStatus?.swapDetails?.refundedAmountFormatted || null,
+          refundReason: json.refundReason || json.rawStatus?.swapDetails?.refundReason || null,
+          intentsExplorerUrl:
+            json.intentsExplorerUrl ||
+            `https://explorer.near-intents.org/transactions/${encodeURIComponent(dep.depositAddress)}`,
+          checkedAtMs: Date.now(),
+        });
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setNiCheckingStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !niDeposit?.depositAddress) return;
+    if (niLiveStatus?.status === 'SUCCESS' || niLiveStatus?.status === 'REFUNDED' || niLiveStatus?.status === 'FAILED') {
+      return;
+    }
+    const dep = { depositAddress: niDeposit.depositAddress, depositMemo: niDeposit.depositMemo };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void pollNiDepositStatus(dep);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, niDeposit?.depositAddress, niDeposit?.depositMemo, niLiveStatus?.status]);
+
   if (!open || typeof document === 'undefined') return null;
 
   const cardBg = isDark ? 'rgba(18, 19, 25, 0.74)' : 'rgba(255, 255, 255, 0.72)';
@@ -509,54 +557,6 @@ export default function OnboardingFlowModal({
       setNiBusy(false);
     }
   };
-
-  // Live poll NEAR Intents 1Click deposit status so INCOMPLETE_DEPOSIT / PROCESSING / SUCCESS show immediately
-  const pollNiDepositStatus = async (dep: { depositAddress: string; depositMemo?: string | null }) => {
-    setNiCheckingStatus(true);
-    try {
-      const qs = new URLSearchParams({ depositAddress: dep.depositAddress });
-      if (dep.depositMemo) qs.set('depositMemo', dep.depositMemo);
-      const res = await backendFetch(
-        `${getBackendBaseUrl()}/api/near-intents/status?${qs.toString()}`,
-        { cache: 'no-store' }
-      );
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json?.status) {
-        const nextStatus = String(json.status).toUpperCase();
-        setNiLiveStatus({
-          status: nextStatus,
-          phaseLabel: json.phaseLabel || null,
-          depositedAmountFormatted:
-            json.depositedAmountFormatted || json.rawStatus?.swapDetails?.depositedAmountFormatted || null,
-          refundedAmountFormatted:
-            json.refundedAmountFormatted || json.rawStatus?.swapDetails?.refundedAmountFormatted || null,
-          refundReason: json.refundReason || json.rawStatus?.swapDetails?.refundReason || null,
-          intentsExplorerUrl:
-            json.intentsExplorerUrl ||
-            `https://explorer.near-intents.org/transactions/${encodeURIComponent(dep.depositAddress)}`,
-          checkedAtMs: Date.now(),
-        });
-      }
-    } catch {
-      // non-fatal
-    } finally {
-      setNiCheckingStatus(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!open || !niDeposit?.depositAddress) return;
-    if (niLiveStatus?.status === 'SUCCESS' || niLiveStatus?.status === 'REFUNDED' || niLiveStatus?.status === 'FAILED') {
-      return;
-    }
-    const dep = { depositAddress: niDeposit.depositAddress, depositMemo: niDeposit.depositMemo };
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void pollNiDepositStatus(dep);
-    }, 5_000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, niDeposit?.depositAddress, niDeposit?.depositMemo, niLiveStatus?.status]);
 
   const cashTargetWalletAddress =
     cashAsset === 'sui'

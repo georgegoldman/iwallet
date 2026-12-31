@@ -1804,6 +1804,94 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
+  if (
+    (step.tool === 'create_scheduled_obligation' || step.tool === 'manage_scheduled_obligation') &&
+    parsed.ok === true
+  ) {
+    const ob = parsed.obligation as Record<string, any> | undefined;
+    const action =
+      step.tool === 'create_scheduled_obligation'
+        ? 'scheduled'
+        : String(parsed.action || 'updated');
+    const title = String(ob?.title || parsed.title || 'Scheduled Payment');
+    const amountStr =
+      Number(ob?.totalAmount || 0) > 0 && ob?.asset ? `${ob.totalAmount} ${ob.asset}` : null;
+    const recipientsList: string[] = Array.isArray(ob?.recipients)
+      ? ob.recipients.map((r: any) => String(r?.target || '')).filter(Boolean)
+      : [];
+    const recipientStr =
+      recipientsList.length === 1
+        ? recipientsList[0]!
+        : recipientsList.length > 1
+          ? `${recipientsList.length} recipients (${recipientsList.slice(0, 3).join(', ')})`
+          : ob?.kind === 'to_get'
+            ? 'Self Reserve (To-Get)'
+            : ob?.kind === 'reminder'
+              ? 'Transaction Reminder'
+              : null;
+    const actionPromptStr =
+      typeof ob?.actionPrompt === 'string' && ob.actionPrompt.trim() ? ob.actionPrompt.trim() : null;
+    const triggerLabel =
+      ob?.triggerType === 'on_incoming_funds'
+        ? Number(ob?.totalAmount || 0) > 0 && ob?.executionMode === 'auto_draft'
+          ? 'Auto-draft on incoming funds'
+          : 'Remind on incoming funds'
+        : ob?.cadence
+          ? `${String(ob.cadence).charAt(0).toUpperCase()}${String(ob.cadence).slice(1)}`
+          : 'Scheduled';
+    const nextDueLabel =
+      ob?.nextDueAt && Number.isFinite(Date.parse(String(ob.nextDueAt)))
+        ? new Date(Date.parse(String(ob.nextDueAt))).toUTCString().replace(':00 GMT', ' UTC')
+        : ob?.triggerType === 'on_incoming_funds'
+          ? 'Triggers when funds land'
+          : null;
+    const actionTitleMap: Record<string, string> = {
+      scheduled: ob?.kind === 'reminder' ? `Reminder Set — ${title}` : `Scheduled — ${title}`,
+      paused: `Schedule Paused — ${title}`,
+      resumed: `Schedule Resumed — ${title}`,
+      updated: `Schedule Updated — ${title}`,
+      drafted: `Funds Drafted — ${title}`,
+      settled: `Completed — ${title}`,
+      updated_expiry: `Expiry Updated — ${title}`,
+      deleted: `Schedule Cancelled — ${title}`,
+    };
+    const subtitleParts = [
+      amountStr,
+      recipientStr ? (recipientsList.length > 0 ? `→ ${recipientStr}` : recipientStr) : null,
+      triggerLabel,
+    ].filter(Boolean);
+    return {
+      type: 'TRANSFER',
+      title: actionTitleMap[action] || `Scheduled Payment — ${title}`,
+      subtitle: subtitleParts.join(' · ') || 'Saved in Schedules & Reminders',
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        String(
+          parsed.summary ||
+            (action === 'deleted'
+              ? `Removed "${title}" from your scheduled payments & reminders.`
+              : `Updated "${title}" (${ob?.status || action}) in Schedules & Reminders.`)
+        ),
+      ],
+      metrics: [
+        ...(amountStr ? [{ label: 'Amount', value: amountStr }] : []),
+        ...(recipientsList.length > 0 && recipientStr ? [{ label: 'Recipient', value: recipientStr }] : []),
+        ...(actionPromptStr ? [{ label: 'Transaction Action', value: actionPromptStr }] : []),
+        { label: 'Cadence / Trigger', value: triggerLabel },
+        ...(nextDueLabel ? [{ label: 'Reminder / Run Time', value: nextDueLabel }] : []),
+        ...(ob?.expiresAt
+          ? [{ label: 'Expires', value: String(ob.expiresAt).slice(0, 10) }]
+          : []),
+        ...(ob?.status
+          ? [{ label: 'Status', value: String(ob.status).toUpperCase() }]
+          : []),
+      ],
+      transactions: [],
+      objects: [],
+    };
+  }
+
   // On-chain history & personal memory tools reply cleanly in conversational text without a ReceiptCard
   if (
     step.tool === 'get_iwallet_onchain_history' ||

@@ -2922,11 +2922,11 @@ export default function ConversationSidebar({
                     <path d="M16 2v4M8 2v4M3 10h18" />
                     <path d="M9 15l2 2 4-4" />
                   </svg>
-                  <span>Bills &amp; Promises</span>
+                  <span>Schedules &amp; Reminders</span>
                 </span>
                 {billsDueBadgeCount > 0 && (
                   <span
-                    aria-label={`${billsDueBadgeCount} drafted bills ready`}
+                    aria-label={`${billsDueBadgeCount} scheduled payments or reminders ready`}
                     style={{
                       minWidth: 20,
                       height: 20,

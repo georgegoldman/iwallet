@@ -1,4 +1,11 @@
-export type ObligationKind = 'bill' | 'promise' | 'to_get' | 'allowance' | 'payroll';
+export type ObligationKind =
+  | 'payment'
+  | 'reminder'
+  | 'bill'
+  | 'promise'
+  | 'to_get'
+  | 'allowance'
+  | 'payroll';
 
 export type ObligationTriggerType = 'scheduled' | 'on_incoming_funds';
 
@@ -15,7 +22,7 @@ export type ObligationStatus =
   | 'expired'
   | 'cancelled';
 
-export type ObligationAsset = 'USDC' | 'USDT' | 'SUI' | 'XLM';
+export type ObligationAsset = 'USDC' | 'USDT' | 'SUI' | 'XLM' | (string & {});
 
 export type ObligationChain = 'sui' | 'stellar';
 
@@ -52,6 +59,8 @@ export interface ScheduledObligation {
   ownerIdentityId?: string | null;
   kind: ObligationKind;
   title: string;
+  /** Optional executable chat/voice transaction command to run when user acts on this reminder (e.g. "Swap 5 SUI to USDC"). */
+  actionPrompt?: string | null;
   notes?: string | null;
   triggerType: ObligationTriggerType;
   cadence: ObligationCadence;
@@ -87,8 +96,9 @@ export interface ScheduledObligation {
 }
 
 export interface CreateObligationInput {
-  kind: ObligationKind;
-  title: string;
+  kind?: ObligationKind;
+  title?: string;
+  actionPrompt?: string | null;
   notes?: string | null;
   triggerType?: ObligationTriggerType;
   cadence?: ObligationCadence;
@@ -105,6 +115,11 @@ export interface CreateObligationInput {
     chain?: ObligationChain;
   }>;
   nextDueAt?: string | null;
+  /** Human-friendly relative/natural schedule time (e.g. "tomorrow at 9am", "in 15 minutes", "next friday"). */
+  scheduledFor?: string | null;
+  delayMinutes?: number;
+  delayHours?: number;
+  delayDays?: number;
   expiresAt?: string | null;
   maxRuns?: number | null;
   remindBeforeHours?: number;
@@ -113,6 +128,7 @@ export interface CreateObligationInput {
 
 export interface UpdateObligationInput {
   title?: string;
+  actionPrompt?: string | null;
   notes?: string | null;
   triggerType?: ObligationTriggerType;
   cadence?: ObligationCadence;
@@ -120,6 +136,7 @@ export interface UpdateObligationInput {
   asset?: ObligationAsset;
   chain?: ObligationChain;
   amount?: number;
+  recipient?: string | null;
   recipients?: Array<{
     target: string;
     label?: string | null;
@@ -128,6 +145,10 @@ export interface UpdateObligationInput {
     chain?: ObligationChain;
   }>;
   nextDueAt?: string | null;
+  scheduledFor?: string | null;
+  delayMinutes?: number;
+  delayHours?: number;
+  delayDays?: number;
   expiresAt?: string | null;
   maxRuns?: number | null;
   remindBeforeHours?: number;

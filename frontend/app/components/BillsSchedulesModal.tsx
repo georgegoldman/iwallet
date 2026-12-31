@@ -12,11 +12,18 @@ import {
 } from '../lib/numericInput';
 import { CryptoAssetEmblem } from './CryptoAssetPickerSheet';
 
-export type ObligationKindClient = 'bill' | 'promise' | 'to_get' | 'allowance' | 'payroll';
+export type ObligationKindClient =
+  | 'payment'
+  | 'reminder'
+  | 'bill'
+  | 'promise'
+  | 'to_get'
+  | 'allowance'
+  | 'payroll';
 export type ObligationTriggerTypeClient = 'scheduled' | 'on_incoming_funds';
 export type ObligationCadenceClient = 'once' | 'daily' | 'weekly' | 'biweekly' | 'monthly';
 export type ObligationExecutionModeClient = 'auto_draft' | 'remind_only';
-export type ObligationAssetClient = 'USDC' | 'USDT' | 'SUI' | 'XLM';
+export type ObligationAssetClient = 'USDC' | 'USDT' | 'SUI' | 'XLM' | (string & {});
 
 export interface ObligationRecipientClient {
   target: string;
@@ -30,6 +37,7 @@ export interface ScheduledObligationClient {
   id: string;
   kind: ObligationKindClient;
   title: string;
+  actionPrompt?: string | null;
   notes?: string | null;
   triggerType: ObligationTriggerTypeClient;
   cadence: ObligationCadenceClient;
@@ -105,6 +113,22 @@ const PRESET_TEMPLATES: Array<{
   placeholderTitle: string;
 }> = [
   {
+    id: 'payment',
+    label: 'Scheduled Pay',
+    hint: 'One-time or recurring payment to someone at any date & time',
+    triggerType: 'scheduled',
+    cadence: 'once',
+    placeholderTitle: 'Scheduled payment to @david',
+  },
+  {
+    id: 'reminder',
+    label: 'Tx Reminder',
+    hint: 'Any payment or transaction you might forget (swap, stake, claim, bridge, cash-out)',
+    triggerType: 'scheduled',
+    cadence: 'once',
+    placeholderTitle: 'Swap 5 SUI to USDC or claim staking rewards',
+  },
+  {
     id: 'bill',
     label: 'Monthly Bill',
     hint: 'Auto-drafts on due date until expiry',
@@ -150,16 +174,24 @@ function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '—';
-  return new Date(ts).toLocaleDateString('en-US', {
+  const d = new Date(ts);
+  const datePart = d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
   });
+  const timePart = d.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return `${datePart} · ${timePart}`;
 }
 
-function defaultDateInput(daysAhead: number): string {
+function defaultDateTimeInput(daysAhead: number): string {
   const d = new Date(Date.now() + daysAhead * 86_400_000);
-  return d.toISOString().slice(0, 10);
+  d.setMinutes(0, 0, 0);
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
 }
 
 export default function BillsSchedulesModal({
@@ -182,8 +214,9 @@ export default function BillsSchedulesModal({
 
   // Create form state
   const [creatingMode, setCreatingMode] = useState(false);
-  const [kind, setKind] = useState<ObligationKindClient>('bill');
+  const [kind, setKind] = useState<ObligationKindClient>('payment');
   const [title, setTitle] = useState('');
+  const [actionPromptInput, setActionPromptInput] = useState('');
   const [assetKey, setAssetKey] = useState('sui:USDC');
   const [amountInput, setAmountInput] = useState('');
   const [recipientInput, setRecipientInput] = useState('');
@@ -192,9 +225,9 @@ export default function BillsSchedulesModal({
     { target: '', amount: '' },
   ]);
   const [triggerType, setTriggerType] = useState<ObligationTriggerTypeClient>('scheduled');
-  const [cadence, setCadence] = useState<ObligationCadenceClient>('monthly');
+  const [cadence, setCadence] = useState<ObligationCadenceClient>('once');
   const [executionMode, setExecutionMode] = useState<ObligationExecutionModeClient>('auto_draft');
-  const [dueDateStr, setDueDateStr] = useState(() => defaultDateInput(7));
+  const [dueDateStr, setDueDateStr] = useState(() => defaultDateTimeInput(1));
   const [expiresDateStr, setExpiresDateStr] = useState('');
   const [notesInput, setNotesInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -245,13 +278,15 @@ export default function BillsSchedulesModal({
     setKind(preset.id);
     setTriggerType(preset.triggerType);
     setCadence(preset.cadence);
-    setExecutionMode('auto_draft');
-    if (preset.id === 'bill') {
-      setDueDateStr(defaultDateInput(30));
+    setExecutionMode(preset.id === 'reminder' ? 'remind_only' : 'auto_draft');
+    if (preset.id === 'payment' || preset.id === 'reminder') {
+      setDueDateStr(defaultDateTimeInput(1));
+    } else if (preset.id === 'bill') {
+      setDueDateStr(defaultDateTimeInput(30));
     } else if (preset.id === 'allowance') {
-      setDueDateStr(defaultDateInput(7));
+      setDueDateStr(defaultDateTimeInput(7));
     } else if (preset.id === 'payroll') {
-      setDueDateStr(defaultDateInput(30));
+      setDueDateStr(defaultDateTimeInput(30));
     }
   };
 
@@ -266,6 +301,7 @@ export default function BillsSchedulesModal({
       const payload: Record<string, unknown> = {
         kind,
         title: cleanTitle,
+        actionPrompt: actionPromptInput.trim() || undefined,
         notes: notesInput.trim() || undefined,
         triggerType,
         cadence: triggerType === 'on_incoming_funds' ? 'once' : cadence,
@@ -273,7 +309,11 @@ export default function BillsSchedulesModal({
         asset: selectedAssetChoice.asset,
         chain: selectedAssetChoice.chain,
         ...(triggerType === 'scheduled' && dueDateStr
-          ? { nextDueAt: new Date(`${dueDateStr}T09:00:00Z`).toISOString() }
+          ? {
+              nextDueAt: new Date(
+                dueDateStr.includes('T') ? dueDateStr : `${dueDateStr}T09:00:00Z`
+              ).toISOString(),
+            }
           : {}),
         ...(expiresDateStr
           ? { expiresAt: new Date(`${expiresDateStr}T23:59:59Z`).toISOString() }
@@ -293,6 +333,13 @@ export default function BillsSchedulesModal({
           throw new Error('Add at least one payroll recipient with a valid amount.');
         }
         payload.recipients = cleanRows;
+      } else if (kind === 'reminder') {
+        const amt = amountInput.trim() ? Number(amountInput) : 0;
+        if (amountInput.trim() && (!Number.isFinite(amt) || amt < 0)) {
+          throw new Error('Enter a valid amount or leave blank.');
+        }
+        if (amt > 0) payload.amount = amt;
+        if (recipientInput.trim()) payload.recipient = recipientInput.trim();
       } else {
         const amt = Number(amountInput);
         if (!Number.isFinite(amt) || amt <= 0) {
@@ -318,6 +365,7 @@ export default function BillsSchedulesModal({
       }
 
       setTitle('');
+      setActionPromptInput('');
       setAmountInput('');
       setRecipientInput('');
       setNotesInput('');
@@ -406,7 +454,14 @@ export default function BillsSchedulesModal({
   const filteredObligations = useMemo(() => {
     if (filterTab === 'all') return obligations;
     if (filterTab === 'bills') {
-      return obligations.filter((o) => o.kind === 'bill' || o.kind === 'allowance' || o.kind === 'payroll');
+      return obligations.filter(
+        (o) =>
+          o.kind === 'payment' ||
+          o.kind === 'reminder' ||
+          o.kind === 'bill' ||
+          o.kind === 'allowance' ||
+          o.kind === 'payroll'
+      );
     }
     if (filterTab === 'promises') {
       return obligations.filter((o) => o.kind === 'promise');
@@ -494,7 +549,7 @@ export default function BillsSchedulesModal({
                 color: 'var(--hig-label)',
               }}
             >
-              Bills &amp; Promises
+              Schedules &amp; Reminders
             </h2>
             <p
               style={{
@@ -503,7 +558,7 @@ export default function BillsSchedulesModal({
                 color: 'var(--hig-label-secondary)',
               }}
             >
-              Auto-draft monthly bills, payroll, debts &amp; to-get reserves the moment money enters.
+              Schedule any payment, transaction reminder, bill, payroll, debt, or deposit trigger so you never forget.
             </p>
           </div>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -836,11 +891,11 @@ export default function BillsSchedulesModal({
                   {kind !== 'to_get' && (
                     <div>
                       <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
-                        Recipient
+                        Recipient {kind === 'reminder' ? '(Optional)' : ''}
                       </label>
                       <input
                         type="text"
-                        required
+                        required={kind !== 'reminder'}
                         value={recipientInput}
                         onChange={(e) => setRecipientInput(e.target.value)}
                         placeholder="@handle, .iwallet.sui, or address"
@@ -850,18 +905,33 @@ export default function BillsSchedulesModal({
                   )}
                   <div>
                     <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
-                      Amount ({selectedAssetChoice.asset})
+                      Amount ({selectedAssetChoice.asset}){kind === 'reminder' ? ' (Optional)' : ''}
                     </label>
                     <input
                       {...DECIMAL_AMOUNT_INPUT_PROPS}
-                      required
+                      required={kind !== 'reminder'}
                       value={amountInput}
                       onKeyDown={blockNonDecimalKeyDown}
                       onChange={(e) => setAmountInput(sanitizeDecimalAmountInput(e.target.value))}
-                      placeholder="15"
+                      placeholder={kind === 'reminder' ? 'Optional' : '15'}
                       style={fieldStyle}
                     />
                   </div>
+                </div>
+              )}
+
+              {kind === 'reminder' && (
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
+                    Transaction / Action to Run (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={actionPromptInput}
+                    onChange={(e) => setActionPromptInput(e.target.value)}
+                    placeholder="e.g. Swap 5 SUI to USDC · Claim staking rewards · Cash out 50 USDC to OPay"
+                    style={fieldStyle}
+                  />
                 </div>
               )}
 
@@ -970,10 +1040,10 @@ export default function BillsSchedulesModal({
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--hig-label-secondary)', marginBottom: 4 }}>
-                      Next Due Date
+                      Next Due Date &amp; Time
                     </label>
                     <input
-                      type="date"
+                      type="datetime-local"
                       value={dueDateStr}
                       onChange={(e) => setDueDateStr(e.target.value)}
                       style={fieldStyle}
@@ -1042,7 +1112,7 @@ export default function BillsSchedulesModal({
             {(
               [
                 { id: 'all', label: `All (${obligations.length})` },
-                { id: 'bills', label: 'Bills & Payroll' },
+                { id: 'bills', label: 'Scheduled' },
                 { id: 'promises', label: 'Debts' },
                 { id: 'to_get', label: 'To-Get' },
               ] as const
@@ -1135,7 +1205,9 @@ export default function BillsSchedulesModal({
 
                 const recipientLine =
                   ob.recipients.length === 0
-                    ? 'Self-Reserve · To-Get List'
+                    ? ob.kind === 'reminder'
+                      ? ob.actionPrompt || 'Transaction Reminder'
+                      : 'Self-Reserve · To-Get List'
                     : ob.recipients.length === 1
                       ? `To ${ob.recipients[0]!.target}`
                       : `${ob.recipients.length} recipients: ${ob.recipients.map((r) => r.target).join(', ')}`;
@@ -1167,7 +1239,7 @@ export default function BillsSchedulesModal({
                       </div>
                       <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <div style={{ fontSize: 15, fontWeight: 720, color: 'var(--hig-label)', fontVariantNumeric: 'tabular-nums' }}>
-                          {ob.totalAmount} {ob.asset}
+                          {ob.totalAmount > 0 ? `${ob.totalAmount} ${ob.asset}` : 'Reminder'}
                         </div>
                         <span
                           style={{
@@ -1208,7 +1280,7 @@ export default function BillsSchedulesModal({
                     {ob.status !== 'paid' && ob.status !== 'expired' && ob.status !== 'cancelled' && (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingTop: 4 }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          {ob.recipients.length > 0 ? (
+                          {ob.recipients.length > 0 || ob.kind === 'reminder' ? (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1216,7 +1288,10 @@ export default function BillsSchedulesModal({
                                 onClose();
                                 onExecuteInChat(
                                   ob.executionPrompt ||
-                                    `Send ${ob.totalAmount} ${ob.asset} to ${ob.recipients[0]!.target} for "${ob.title}"`
+                                    ob.actionPrompt ||
+                                    (ob.recipients.length > 0
+                                      ? `Send ${ob.totalAmount} ${ob.asset} to ${ob.recipients[0]!.target} for "${ob.title}"`
+                                      : ob.title)
                                 );
                               }}
                               className="iw-hig-btn-primary"
@@ -1229,7 +1304,7 @@ export default function BillsSchedulesModal({
                                 cursor: 'pointer',
                               }}
                             >
-                              Pay Now →
+                              {ob.recipients.length > 0 ? 'Pay Now →' : 'Run Now →'}
                             </button>
                           ) : (
                             <button
@@ -1250,7 +1325,7 @@ export default function BillsSchedulesModal({
                             </button>
                           )}
 
-                          {ob.status === 'active' && (
+                          {ob.status === 'active' && ob.totalAmount > 0 && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1271,7 +1346,7 @@ export default function BillsSchedulesModal({
                             </button>
                           )}
 
-                          {ob.recipients.length > 0 && (
+                          {(ob.recipients.length > 0 || ob.kind === 'reminder') && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1288,7 +1363,7 @@ export default function BillsSchedulesModal({
                                 cursor: 'pointer',
                               }}
                             >
-                              Mark Paid
+                              {ob.recipients.length > 0 ? 'Mark Paid' : 'Mark Done'}
                             </button>
                           )}
                         </div>

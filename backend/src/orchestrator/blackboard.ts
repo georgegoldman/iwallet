@@ -333,6 +333,7 @@ export class OrchestratorBlackboard {
     const relevantKinds = new Set<ResolvedEntity['kind']>(
       task.specialist === 'wallet' ||
         task.specialist === 'payroll' ||
+        task.specialist === 'scheduler' ||
         task.specialist === 'identity' ||
         task.specialist === 'policy'
         ? ['recipient', 'asset', 'amount']

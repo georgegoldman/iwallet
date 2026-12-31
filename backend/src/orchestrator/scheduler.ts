@@ -8,6 +8,7 @@ import {
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
   selectNearIntentsSubIntentTools,
+  selectSchedulerSubIntentCapability,
   selectStellarSubIntentTools,
   type TurnDomain,
 } from '../agent/context-engine.js';
@@ -115,6 +116,7 @@ const EXPLICIT_PREDICTION_BET_QUERY_RE =
 
 const SINGLE_READ_FAST_LANE_MAP: Partial<Record<TurnDomain, { specialist: AgentId; capability: string }>> = {
   wallet_balance: { specialist: 'wallet', capability: 'check_balance' },
+  scheduled_payments: { specialist: 'scheduler', capability: 'list_scheduled_obligations' },
   history: { specialist: 'wallet', capability: 'view_history' },
   market_price: { specialist: 'market', capability: 'get_sui_price' },
   market_intel: { specialist: 'market', capability: 'analyze_market' },
@@ -430,6 +432,17 @@ export function detectReadOnlyFastLane(
       domain: 'naira_offramp',
     };
   }
+  if (preDomains.size === 1 && preDomains.has('scheduled_payments')) {
+    const capability = selectSchedulerSubIntentCapability(request);
+    if (capability === 'list_scheduled_obligations') {
+      return {
+        specialist: 'scheduler',
+        capability,
+        domain: 'scheduled_payments',
+      };
+    }
+    return null;
+  }
 
   if (sourceTool === 'delegate_market_research') {
     return {
@@ -605,10 +618,30 @@ export function detectDirectSingleCommitFastLane(
     return null;
   }
 
+  if (preDomains.size === 1 && preDomains.has('scheduled_payments')) {
+    const capability = selectSchedulerSubIntentCapability(clean);
+    if (capability !== 'list_scheduled_obligations') {
+      return {
+        id: 'fast_scheduler_1',
+        specialist: 'scheduler',
+        capability,
+        goal: clean,
+        inputs: {},
+        dependsOn: [],
+        kind: 'prepare',
+      };
+    }
+    return null;
+  }
+
   if (clean.length > 160) return null;
   if (DIRECT_COMMIT_COMPOUND_OR_ALIAS_RE.test(clean)) return null;
-  // Never hijack multi-domain Stellar/XLM or cross-chain NEAR Intents requests onto Sui-only direct commits
-  if (preDomains.has('stellar_rail') || preDomains.has('near_intents')) {
+  // Never hijack scheduled payments, Stellar/XLM, or cross-chain NEAR Intents requests onto Sui-only immediate commits
+  if (
+    preDomains.has('scheduled_payments') ||
+    preDomains.has('stellar_rail') ||
+    preDomains.has('near_intents')
+  ) {
     return null;
   }
 

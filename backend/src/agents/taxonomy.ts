@@ -40,20 +40,20 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'resolve_transfer_recipient',
     owner: 'identity',
-    grantedTo: ['wallet', 'payroll', 'nft'],
-    reason: 'resolves @username / .iwallet.sui / external recipients in one run for transfers, bulk payouts, NFT gifts, and exclusive Kiosk offers',
+    grantedTo: ['wallet', 'payroll', 'scheduler', 'nft'],
+    reason: 'resolves @username / .iwallet.sui / external recipients in one run for transfers, bulk payouts, scheduled payments, NFT gifts, and exclusive Kiosk offers',
   },
   {
     tool: 'get_agent_wallet_assets',
     owner: 'wallet',
-    grantedTo: ['payroll', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'yield', 'prediction', 'nft', 'onramp', 'offramp'],
-    reason: 'read-only vault balance check before bulk payouts, DeFi trades, perps margin, LP/yield deposits, prediction bets, Kiosk purchases, or fiat onramp/offramp routing',
+    grantedTo: ['payroll', 'scheduler', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'yield', 'prediction', 'nft', 'onramp', 'offramp'],
+    reason: 'read-only vault balance check before bulk payouts, scheduled payments, DeFi trades, perps margin, LP/yield deposits, prediction bets, Kiosk purchases, or fiat onramp/offramp routing',
   },
   {
     tool: 'resolve_token_metadata',
     owner: 'wallet',
-    grantedTo: ['payroll', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'yield', 'prediction'],
-    reason: 'resolves arbitrary Sui Coin<T> tickers and Move type tags before composing bulk payouts, spot, yield, or prediction PTBs',
+    grantedTo: ['payroll', 'scheduler', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'yield', 'prediction'],
+    reason: 'resolves arbitrary Sui Coin<T> tickers and Move type tags before composing bulk payouts, scheduled payments, spot, yield, or prediction PTBs',
   },
   {
     tool: 'get_sui_price',
@@ -107,9 +107,6 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'near_intents_quote_swap',
       'near_intents_prepare_swap',
       'near_intents_swap_status',
-      'create_scheduled_obligation',
-      'list_scheduled_obligations',
-      'manage_scheduled_obligation',
     ],
     compoundCapabilities: ['swap', 'atomic_ptb'],
   },
@@ -125,6 +122,20 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'manage_bulk_payout_list',
       'execute_bulk_transfer',
       'prepare_passkey_bulk_transfer',
+    ],
+  },
+  scheduler: {
+    id: 'scheduler',
+    kind: 'core',
+    name: 'Scheduled Payments & Reminders Agent',
+    summary:
+      'Dedicated scheduled payments & transaction reminders specialist: schedules ANY payment or transaction the user might forget (one-time or recurring transfers, swaps, buys/sells, staking/claims, bridges, Naira cash-outs, NFT mints, bills with expiry, allowances, payroll schedules, incoming-funds debts/promises & to-get reserves), lists active & drafted schedules/reminders, manages/pauses/resumes/updates/cancels/settles them, and reminds/auto-drafts when due or when money lands in the vault.',
+    specialization:
+      'Scheduled payments, transaction reminders (swaps, trades, claims, bridges, cash-outs, transfers), recurring bills, allowances, payroll, debts/promises & incoming-funds auto-draft reserves',
+    capabilities: [
+      'create_scheduled_obligation',
+      'list_scheduled_obligations',
+      'manage_scheduled_obligation',
     ],
   },
   deepbook: {
@@ -881,6 +892,7 @@ export type LegacyTurnDomain =
   | 'chart_viz'
   | 'transfer'
   | 'bulk_transfer'
+  | 'scheduled_payments'
   | 'history'
   | 'deepbook_trade'
   | 'yield_autopilot'
@@ -949,9 +961,6 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
         'send_asset',
         'prepare_passkey_direct_send',
         'resolve_transfer_recipient',
-        'create_scheduled_obligation',
-        'list_scheduled_obligations',
-        'manage_scheduled_obligation',
       ]),
       ...pick('identity', ['find_platform_names', 'resolve_suins_name']),
       ...pick('policy', ['add_allowlisted_address']),
@@ -959,11 +968,11 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     bulk_transfer: [
       ...canonical('payroll'),
       ...pick('payroll', ['resolve_transfer_recipient', 'get_agent_wallet_assets', 'resolve_token_metadata']),
-      ...pick('wallet', [
-        'create_scheduled_obligation',
-        'list_scheduled_obligations',
-        'manage_scheduled_obligation',
-      ]),
+      ...pick('identity', ['find_platform_names']),
+    ],
+    scheduled_payments: [
+      ...canonical('scheduler'),
+      ...pick('scheduler', ['resolve_transfer_recipient', 'get_agent_wallet_assets', 'resolve_token_metadata']),
       ...pick('identity', ['find_platform_names']),
     ],
     history: pick('wallet', ['get_iwallet_onchain_history']),
@@ -983,11 +992,6 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     nft: [...canonical('nft')],
     memory_persona: [
       ...canonical('memory'),
-      ...pick('wallet', [
-        'create_scheduled_obligation',
-        'list_scheduled_obligations',
-        'manage_scheduled_obligation',
-      ]),
       ...pick('identity', ['set_agent_call_name', 'check_agent_call_name_available']),
     ],
     sui_guard: [

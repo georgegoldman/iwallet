@@ -15,10 +15,16 @@ import {
   parseBrowseNftMarketplaceFastPath,
   resolveCrossChainFundingFromContext,
   selectNearIntentsSubIntentTools,
+  selectSchedulerSubIntentCapability,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
   tryDeterministicToolReply,
 } from './context-engine.js';
+import {
+  detectDirectSingleCommitFastLane,
+  detectReadOnlyFastLane,
+} from '../orchestrator/scheduler.js';
+import { assessTransactionFlowAndComplexity } from '../orchestrator/transaction-flow.js';
 import {
   buildSmartContextWindow,
   compactIntraTurnToolMessages,
@@ -1200,5 +1206,83 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
         `Expected NO clarification for complete request: "${req}"`
       );
     }
+  });
+
+  it('routes all scheduled payment requests to the dedicated Scheduled Payments Agent (never immediate wallet.send_asset)', () => {
+    const schedulePrompts = [
+      'Schedule a payment of 10 USDC to @david tomorrow at 9am',
+      'Send 5 SUI to @chidi in 15 minutes',
+      'Pay @mary 20 USDC every Friday',
+      'Schedule 10 XLM to @alex on the 1st of every month',
+      'Remind me to pay @chidi 12 USDC when money enters',
+      'Add semester textbooks 18 USDC to my to-get list',
+      'Remind me to swap 5 SUI to USDC tomorrow at 9am',
+      'Remind me to claim my staking rewards next Friday',
+      "Don't let me forget to cash out 50 USDC to my OPay when money lands",
+      'Swap 10 SUI to USDC in 2 hours',
+      'Set a reminder to bridge 20 XLM to Sui tonight',
+    ];
+    for (const prompt of schedulePrompts) {
+      const domains = classifyTurnDomains(prompt);
+      assert.deepEqual(
+        [...domains],
+        ['scheduled_payments'],
+        `Expected ["scheduled_payments"] for "${prompt}", got ${JSON.stringify([...domains])}`
+      );
+      assert.equal(selectSchedulerSubIntentCapability(prompt), 'create_scheduled_obligation');
+      const flow = assessTransactionFlowAndComplexity({ request: prompt });
+      assert.equal(flow.stages[0]?.specialist, 'scheduler');
+      assert.equal(flow.stages[0]?.capability, 'create_scheduled_obligation');
+      const fastTask = detectDirectSingleCommitFastLane(prompt);
+      assert.equal(fastTask?.specialist, 'scheduler');
+      assert.equal(fastTask?.capability, 'create_scheduled_obligation');
+      assert.equal(fastTask?.kind, 'prepare');
+    }
+
+    // Listing scheduled payments routes to read-only fast-lane on `scheduler`
+    const listPrompt = 'Show my scheduled payments and bills';
+    assert.deepEqual([...classifyTurnDomains(listPrompt)], ['scheduled_payments']);
+    assert.equal(selectSchedulerSubIntentCapability(listPrompt), 'list_scheduled_obligations');
+    const readFast = detectReadOnlyFastLane(listPrompt);
+    assert.equal(readFast?.specialist, 'scheduler');
+    assert.equal(readFast?.capability, 'list_scheduled_obligations');
+
+    // Managing/pausing/canceling routes to manage_scheduled_obligation on `scheduler`
+    const pausePrompt = 'Pause my monthly electricity bill';
+    assert.deepEqual([...classifyTurnDomains(pausePrompt)], ['scheduled_payments']);
+    assert.equal(selectSchedulerSubIntentCapability(pausePrompt), 'manage_scheduled_obligation');
+    const pauseTask = detectDirectSingleCommitFastLane(pausePrompt);
+    assert.equal(pauseTask?.specialist, 'scheduler');
+    assert.equal(pauseTask?.capability, 'manage_scheduled_obligation');
+
+    // Immediate send still routes cleanly to immediate wallet.send_asset
+    const immediateSend = 'Send 2 SUI to @david';
+    assert.equal(classifyTurnDomains(immediateSend).has('transfer'), true);
+    assert.equal(classifyTurnDomains(immediateSend).has('scheduled_payments'), false);
+    const immediateFast = detectDirectSingleCommitFastLane(immediateSend);
+    assert.equal(immediateFast?.specialist, 'wallet');
+    assert.equal(immediateFast?.capability, 'send_asset');
+
+    // Context packet mounts current_utc_time + Scheduled Payments Agent directive on scheduled turns
+    const persona = normalizeUserVoicePersona({
+      gender: 'masculine',
+      voiceName: 'Charon',
+      dictionStyle: 'articulate_executive',
+      accentLocale: 'en-GB',
+    });
+    const schedPacket = assembleAgentContextPacket({
+      agentCallName: 'georgegoldman',
+      agentPronunciation: 'george goldman',
+      suinsName: 'georgegoldman.iwallet.sui',
+      identityId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+      custodyMode: 'agent-seal',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: classifyTurnDomains('Schedule 10 USDC to @david tomorrow at 9am'),
+      groundedAliases: [],
+      memoryPromptBlock: '',
+    });
+    assert.match(schedPacket, /current_utc_time/);
+    assert.match(schedPacket, /Scheduled Payments & Transaction Reminders Agent/);
   });
 });

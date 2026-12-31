@@ -61,6 +61,7 @@ export type TurnDomain =
   | 'chart_viz'
   | 'transfer'
   | 'bulk_transfer'
+  | 'scheduled_payments'
   | 'history'
   | 'deepbook_trade'
   | 'yield_autopilot'
@@ -112,9 +113,11 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   chart_viz:
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area|bar)?\s*chart|smoothed?\s*(?:line\s*)?chart|bar\s*chart|column\s*chart|histogram|waterfall(?:\s*chart)?|polar\s*bar|radial\s*bar|pictorial(?:\s*bar)?|pie\s*chart|donut(?:\s*chart)?|doughnut(?:\s*chart)?|nightingale|rose\s*chart|scatter(?:\s*plot|\s*chart)?|bubble\s*(?:chart|plot)|beeswarm|effect\s*scatter|radar(?:\s*chart)?|spider\s*(?:chart|web)|box\s*plot|boxplot|whisker|heat\s*map|heatmap|calendar\s*(?:heat\s*map|heatmap|chart|activity)|network\s*(?:graph|diagram)|force\s*graph|node\s*graph|topology\s*(?:graph|diagram)|tree\s*(?:diagram|chart)|decision\s*tree|org\s*chart|tree\s*map|treemap|sunburst|parallel\s*coordinates?|sankey(?:\s*diagram)?|flow\s*diagram|cash\s*flow\s*(?:diagram|chart)|chord(?:\s*diagram|\s*chart)?|funnel(?:\s*chart)?|gauge(?:\s*chart)?|speedometer|risk\s*meter|theme\s*river|stream\s*graph|correlation\s*matrix|matrix\s*(?:chart|grid|diagram)|combo\s*chart|dual[- ]?axis|echarts?|data\s*visuali[sz]ation|visuali[sz]ations?|visuali[sz]e|visuali[sz]ing|diagram|plot|graph|charts?\b|allocation\s*(?:chart|breakdown)|portfolio\s*breakdown|break\s*down\s+(?:my\s+)?(?:portfolio|holdings|spending|cash\s*flow|assets)|scorecard|dashboard|compare\s+.+\s+(?:vs\.?|versus|and|against)\s+)\b/i,
   transfer:
-    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send|schedule|scheduled|monthly\s+bill|weekly\s+bill|bills?|paybill|pay\s*bill|allowance|allowances|recurring|auto[- ]?draft|draft\s+funds|promise|promises|debt|debts|owe|owed|to[- ]?get(?:\s+list)?|when\s+money\s+(?:enters|drops|lands|comes\s+in))\b)/i,
+    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send)\b)/i,
   bulk_transfer:
     /\b(?:bulk\s*(?:pay|payment|payments|transfer|transfers|send|payout|payouts)|batch\s*(?:pay|payment|payments|transfer|transfers|send|payout|payouts)|mass\s*(?:pay|payment|transfer|payout)|payroll|payout\s*list|payment\s*list|pay\s+(?:these|all|everyone|them|my\s+team|a\s+list|multiple|several)|list\s+of\s+(?:accounts?|recipients?|people|wallets?|addresses?)|split\s+(?:\d+(?:\.\d+)?\s*[a-z$]*\s*)?(?:equally\s+)?(?:between|among|across)|divide\s+(?:\d+(?:\.\d+)?\s*[a-z$]*\s*)?(?:equally\s+)?(?:between|among|across))\b/i,
+  scheduled_payments:
+    /(?:\b(?:schedule|scheduled|scheduling|reschedule|schedules?|monthly\s+(?:bill|payment|rent|payroll|allowance|transfer|swap|buy)|weekly\s+(?:bill|payment|allowance|payroll|transfer|swap|buy)|daily\s+(?:bill|payment|allowance|swap|buy)|bi[- ]?weekly\s+(?:bill|payment|allowance|payroll|transfer)|recurring\s+(?:bill|bills|payment|payments|transfer|transfers|transaction|transactions|swap|swaps|buy|allowance|payroll|payout)|auto[- ]?draft|draft\s+funds|my\s+(?:bills?|promises?|debts?|allowances?|to[- ]?get(?:\s+list)?|reminders?|scheduled\s+(?:payments?|transfers?|transactions?|bills?|payouts?)|schedules?)|(?:paybill|pay\s*bill|electricity\s+bill|internet\s+bill|wifi\s+bill|wi-fi\s+bill|water\s+bill|rent\s+bill|utility\s+bill|school\s+fees?)|(?:allowance|allowances)|(?:promise|promises|debt|debts|owe|owed)\b|to[- ]?get(?:\s+list)?|when\s+money\s+(?:enters|drops|lands|comes\s+in)|(?:remind\s+me\s+to|don'?t\s+let\s+me\s+forget\s+to|so\s+i\s+don'?t\s+forget\s+to|help\s+me\s+remember\s+to|set\s+(?:a\s+|an\s+)?reminder|add\s+(?:a\s+|an\s+)?reminder|create\s+(?:a\s+|an\s+)?reminder|payment\s+reminder|transaction\s+reminder)|(?:pause|resume|cancel|delete|remove|settle|mark\s+(?:paid|done)|update|edit|draft)\s+(?:my\s+|the\s+)?(?:scheduled\s+)?(?:payment|transaction|reminder|bill|allowance|payroll\s+schedule|promise|debt|to[- ]?get|schedule))\b|\b(?:send|transfer|pay|tip|wire|swap|convert|bridge|buy|sell|stake|unstake|claim|withdraw|cash\s*out|off[- ]?ramp|on[- ]?ramp|deposit|fund|mint|close|repay)\b[^.?!]{0,90}\b(?:tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)|every\s+(?:day|week|month|2\s+weeks|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)|on\s+the\s+\d{1,2}(?:st|nd|rd|th)|in\s+\d+(?:\.\d+)?\s*(?:minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months))\b)/i,
   history:
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
   deepbook_trade:
@@ -320,11 +323,11 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   send_asset:
     'Send SUI, USDC, or custom tokens from IIdentityV2 to @user, .iwallet.sui, external .sui, 0x address, or contact within spending limits.',
   create_scheduled_obligation:
-    'Schedule a monthly/weekly bill (with optional expiry date), allowance, or multi-recipient team payroll, OR save an incoming-funds debt/promise/to-get list item that auto-drafts funds & alerts the user when money enters.',
+    'Schedule ANY payment or transaction reminder the user might forget (transfers, swaps, buys/sells, staking/claims, bridges, Naira cash-outs, NFT mints, bills with expiry, allowances, payroll, debts/promises, to-get reserves) with scheduledFor/delayMinutes/delayHours/delayDays/nextDueAt or incoming-funds trigger.',
   list_scheduled_obligations:
-    'List all scheduled bills, allowances, team payroll, student debts/promises, to-get reserves, expiry dates, and total drafted funds.',
+    'List all scheduled payments, transaction reminders, bills, allowances, payroll schedules, debts/promises, to-get reserves, expiry dates, and drafted funds.',
   manage_scheduled_obligation:
-    'Pause, resume, draft now, settle/mark paid, update expiry date, or delete a scheduled bill, allowance, payroll, debt, or to-get item.',
+    'Pause, resume, update (amount/due time/action/recipient/cadence), draft now, settle/mark done, update expiry, or delete a scheduled payment, transaction reminder, bill, allowance, payroll, debt, or to-get item.',
   manage_bulk_payout_list:
     'Manage conversational multi-recipient payout list (add, set, update, remove, split, view, clear) with validation.',
   execute_bulk_transfer:
@@ -751,7 +754,73 @@ export function classifyTurnDomains(
     domains.add('naira_onramp');
   }
 
+  // (f) Dedicated Scheduled Payments Agent (`scheduled_payments`) isolation:
+  // Any scheduling, recurring bill/allowance/payroll, future-dated transfer ("send 10 USDC to @david tomorrow"),
+  // incoming-funds promise/debt/to-get reserve, or follow-up answering a scheduler clarification
+  // routes strictly to the dedicated Scheduled Payments Agent (`scheduler`) — NEVER immediate `transfer`.
+  const explicitScheduledNow = DOMAIN_PATTERNS.scheduled_payments.test(text);
+  const recentMentionsScheduler =
+    isFollowupOrConfirm &&
+    /\b(?:schedule[ds]?|recurring|monthly\s+bill|weekly\s+bill|allowance|auto[- ]?draft|to[- ]?get|when\s+money\s+(?:enters|lands|drops)|scheduled\s+(?:payment|transaction)|transaction\s+reminder|payment\s+reminder|remind\s+you|due\s+date|when\s+should\s+(?:it|this\s+(?:payment|reminder|transaction))\s+(?:run|remind))\b/i.test(
+      recentTailText
+    );
+  const explicitNonSchedulePivot =
+    DOMAIN_PATTERNS.nft.test(text) ||
+    DOMAIN_PATTERNS.deepbook_trade.test(text) ||
+    DOMAIN_PATTERNS.launchpad_curve.test(text) ||
+    DOMAIN_PATTERNS.yield_autopilot.test(text) ||
+    DOMAIN_PATTERNS.naira_onramp.test(text) ||
+    DOMAIN_PATTERNS.naira_offramp.test(text);
+
+  if (
+    explicitScheduledNow ||
+    (recentMentionsScheduler && !explicitNonSchedulePivot && !/\b(?:send|pay)\s+.*\bnow\b/i.test(text))
+  ) {
+    const keepMemory =
+      domains.has('memory_persona') &&
+      /\b(?:remember|forget|save\s+(?:this|that)\s+fact)\b/i.test(text);
+    const keepChart = DOMAIN_PATTERNS.chart_viz.test(text);
+    domains.clear();
+    domains.add('scheduled_payments');
+    if (keepMemory) domains.add('memory_persona');
+    if (keepChart) domains.add('chart_viz');
+  }
+
   return domains;
+}
+
+/**
+ * Deterministic capability selector for the dedicated Scheduled Payments Agent (`scheduler`).
+ */
+export function selectSchedulerSubIntentCapability(
+  userInput?: string
+): 'list_scheduled_obligations' | 'manage_scheduled_obligation' | 'create_scheduled_obligation' {
+  const clean = String(userInput || '').trim();
+  if (!clean) return 'list_scheduled_obligations';
+
+  if (
+    /\b(?:pause|resume|unpause|cancel|delete|remove|stop|settle|mark\s+(?:as\s+)?(?:paid|settled|done|completed)|draft\s+now|update\s+(?:the\s+)?(?:expiry|expiration|schedule|reminder|bill|payment|amount|due\s+date)|change\s+(?:the\s+)?(?:expiry|expiration|schedule|reminder|bill|payment|amount|due\s+date)|edit\s+(?:my\s+|the\s+)?(?:schedule|reminder|bill|payment|allowance|promise|debt|to[- ]?get)|reschedule|extend\s+(?:my\s+|the\s+)?(?:schedule|reminder|bill|expiry))\b/i.test(
+      clean
+    )
+  ) {
+    return 'manage_scheduled_obligation';
+  }
+
+  const isCreateIntent =
+    /\b(?:schedule|set\s+up|set\s+(?:a\s+|an\s+)?reminder|create|add|new|remind\s+me\s+to|don'?t\s+let\s+me\s+forget\s+to|so\s+i\s+don'?t\s+forget\s+to|help\s+me\s+remember\s+to|save|earmark|owe\s+@?[a-z0-9_-]+|put\s+.+\s+on\s+my\s+to[- ]?get)\b/i.test(
+      clean
+    ) ||
+    /\b(?:send|transfer|pay|tip|wire|swap|convert|bridge|buy|sell|stake|unstake|claim|withdraw|cash\s*out|off[- ]?ramp|on[- ]?ramp|deposit|fund|mint|close|repay)\b[^.?!]{0,90}\b(?:tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)|every\s+(?:day|week|month|2\s+weeks|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)|on\s+the\s+\d{1,2}(?:st|nd|rd|th)|in\s+\d+(?:\.\d+)?\s*(?:minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months)|when\s+money\s+(?:enters|drops|lands|comes\s+in))\b/i.test(
+      clean
+    );
+
+  const isListIntent =
+    /\b(?:show|list|view|check|what(?:'s|\s+is|\s+are)|see|get|open|pull\s+up|inspect|display|summary|how\s+much\s+(?:is\s+)?(?:drafted|reserved|scheduled))\b/i.test(
+      clean
+    ) && !isCreateIntent;
+
+  if (isListIntent) return 'list_scheduled_obligations';
+  return 'create_scheduled_obligation';
 }
 
 function compactParameterSchema(schema: any): any {
@@ -1272,6 +1341,14 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     );
   }
 
+  if (input.domains.has('scheduled_payments')) {
+    const nowDate = new Date();
+    const weekday = nowDate.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+    contextLines.push(
+      `current_utc_time: ${JSON.stringify({ nowUtc: nowDate.toISOString(), weekday })}`
+    );
+  }
+
   if (input.domains.has('launchpad_curve') && input.latestToken) {
     contextLines.push(
       `active_token: ${JSON.stringify({
@@ -1418,7 +1495,12 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
           '- Autopilot: For capital-growth, daily-target, or yield-staking asks, NEVER lecture; call get_autopilot_status (or start_autopilot_session if told to start) so AutopilotCockpit renders live APY and honest math.',
         ]
       : []),
-    '- Save facts/aliases via remember_user_fact (with semanticContext). For recurring bills (with expiry), weekly allowances, team payroll, student debts/promises, or "to-get" lists that auto-draft when money enters, ALWAYS call create_scheduled_obligation / list_scheduled_obligations / manage_scheduled_obligation.',
+    '- Save facts/aliases via remember_user_fact (with semanticContext).',
+    ...(input.domains.has('scheduled_payments')
+      ? [
+          '- Scheduled Payments & Transaction Reminders Agent: iWallet FULLY supports scheduling ANY payment OR transaction the user might forget — NOT ONLY bills! Covers transfers, swaps, buys/sells, staking/claims, bridges, Naira cash-outs, NFT mints, limit-order checks, recurring bills (with expiry), allowances, payroll, debts/promises, and to-get reserves. NEVER claim scheduling or reminders are unsupported! Use kind="reminder" (with actionPrompt holding the exact transaction to run; recipient and amount are OPTIONAL!) for non-bill transaction reminders, or kind="payment"|"bill"|"promise"|"to_get"|"allowance"|"payroll". Pass scheduledFor (e.g. "tomorrow at 9am", "in 15 minutes", "every friday") or delayMinutes/delayHours/delayDays or ISO nextDueAt anchored to current_utc_time (never past dates), or triggerType="on_incoming_funds" for "when money enters". Call create_scheduled_obligation immediately once the user describes what to remind/schedule!',
+        ]
+      : []),
     ...(input.domains.has('sui_guard')
       ? [
           '- Sui Guard & MultiSig Treasury: Use mounted sui_* guard/watcher/treasury tools for Sui token due diligence, pre-execution price-sanity guard (enforce BLOCK verdicts), why-moved, Sui pool scout, Sui watchlist, and Sui MultiSig treasury. Cite exact metrics and credit CoinGecko API & Sui RPC.',
@@ -1528,7 +1610,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", or tool names aloud.',
-    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, ₦ Naira bank onramp/deposit or offramp/cash-out to a Nigerian bank (Linq NUBAN ↔ Sui USDC or Stellar USDC/XLM), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents swap/bridge/auto-bridge, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say Naira onramping, Naira cash-out/offramping, Stellar, XLM, Solana, or cross-chain transfers are unsupported — always call execute_iwallet_action. For funding/depositing from an external chain (Ethereum, BNB Chain, Bitcoin, Solana, Cardano, Base, etc.) or ₦ Naira: NEVER guess an amount, source token, or destination vault — ask how much (and which token) and whether they prefer their Sui vault or Stellar vault first if omitted. Never claim screen/UI/results before a tool returns.',
+    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp (Linq NUBAN ↔ Sui/Stellar), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents swap/bridge, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say scheduled payments, Naira onramp/offramp, Stellar, XLM, Solana, or cross-chain transfers are unsupported — always call execute_iwallet_action. For funding from an external chain or ₦ Naira: NEVER guess an amount, source token, or destination vault — ask how much and Sui vs Stellar first if omitted. Never claim UI/results before a tool returns.',
     'Speech: Narrate tool calls in 1 brief sentence (live balances via tool; never invent 0x/prices/URLs; state balances verbatim). Follow newest instruction on interruption.',
     'Tools: delegate_market_research(request, asset?, horizon?) | execute_iwallet_action(request) | task_status(taskId?) | user_decision(decision, taskId?, detail?) | navigate_history_panel(action, rowNumber?, category?).',
     ...sharedContextLines,
@@ -1666,6 +1748,68 @@ export function shapeToolObservationForLlm(
       allBalances,
       instruction:
         'Report EVERY entry in allBalances verbatim with exact decimals and symbols; never omit custom or launched tokens.',
+    });
+  }
+
+  if (toolName === 'create_scheduled_obligation') {
+    const ob = parsed.obligation;
+    return JSON.stringify({
+      ok: Boolean(parsed.ok),
+      created: Boolean(parsed.created),
+      id: ob?.id,
+      kind: ob?.kind,
+      title: ob?.title,
+      actionPrompt: ob?.actionPrompt || parsed.executionPrompt || null,
+      amount: ob?.totalAmount,
+      asset: ob?.asset,
+      chain: ob?.chain,
+      recipients: ob?.recipients?.map((r: any) => ({ target: r.target, amount: r.amount, asset: r.asset })),
+      triggerType: ob?.triggerType,
+      cadence: ob?.cadence,
+      nextDueAt: ob?.nextDueAt,
+      expiresAt: ob?.expiresAt,
+      status: ob?.status,
+      summary: parsed.summary,
+      instruction:
+        'Confirm clearly in 1-2 concise sentences what was scheduled/saved (title, action or recipient/amount if any, cadence/trigger, and exact reminder time or incoming-funds rule). Tell the user they can view or run it anytime in Schedules & Reminders.',
+    });
+  }
+
+  if (toolName === 'list_scheduled_obligations') {
+    const list = Array.isArray(parsed.obligations) ? parsed.obligations : [];
+    return JSON.stringify({
+      ok: Boolean(parsed.ok),
+      summary: parsed.summary,
+      obligations: list.slice(0, 20).map((ob: any) => ({
+        id: ob.id,
+        kind: ob.kind,
+        title: ob.title,
+        totalAmount: ob.totalAmount,
+        reservedAmount: ob.reservedAmount,
+        asset: ob.asset,
+        recipients: ob.recipients?.map((r: any) => r.target),
+        triggerType: ob.triggerType,
+        cadence: ob.cadence,
+        nextDueAt: ob.nextDueAt,
+        expiresAt: ob.expiresAt,
+        status: ob.status,
+      })),
+    });
+  }
+
+  if (toolName === 'manage_scheduled_obligation') {
+    const ob = parsed.obligation;
+    return JSON.stringify({
+      ok: Boolean(parsed.ok),
+      action: parsed.action,
+      id: parsed.id || ob?.id,
+      title: parsed.title || ob?.title,
+      status: ob?.status,
+      amount: ob?.totalAmount,
+      asset: ob?.asset,
+      nextDueAt: ob?.nextDueAt,
+      expiresAt: ob?.expiresAt,
+      error: parsed.error,
     });
   }
 

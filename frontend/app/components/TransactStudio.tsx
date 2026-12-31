@@ -9664,7 +9664,7 @@ export default function TransactStudio({
           now
         ).slice(0, 40)
       );
-      if (alert.id.startsWith('bill-')) {
+      if (alert.id.startsWith('obl-alert-') || alert.id.startsWith('bill-')) {
         void refreshBillsSummary();
       }
       if (
@@ -10577,6 +10577,16 @@ export default function TransactStudio({
           animateReveal: true,
           ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
         };
+        if (
+          Array.isArray(data.steps) &&
+          data.steps.some(
+            (s: any) =>
+              s?.tool === 'create_scheduled_obligation' ||
+              s?.tool === 'manage_scheduled_obligation'
+          )
+        ) {
+          void refreshBillsSummary();
+        }
         if (switchedAwayMidFlight) {
           // Persist the completed reply silently into the originating conversation's DAG room
           if (originRoomKey) {
