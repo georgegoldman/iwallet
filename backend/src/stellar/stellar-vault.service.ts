@@ -812,6 +812,58 @@ export function validateClassicXlmToUsdcConvertTx(params: {
   };
 }
 
+/**
+ * Pure anti-drain security validator for 0-gas Fee-Bump Classic Stellar USDC trustline setup.
+ * Strictly allows ONLY 1 `changeTrust` operation adding the official Stellar USDC asset
+ * (never removing a trustline, never adding arbitrary assets or extra operations).
+ */
+export function validateClassicAddUsdcTrustlineTx(params: {
+  parsed: Transaction;
+  usdcIssuer: string;
+  maxFeeBumpStroops: number;
+}): {
+  innerFeeStroops: number;
+  feeBumpMaxFeeStroops: number;
+} {
+  const { parsed, usdcIssuer, maxFeeBumpStroops } = params;
+  const ops = parsed.operations || [];
+  if (ops.length !== 1) {
+    throw new Error('USDC trustline tx must contain exactly 1 operation.');
+  }
+  const innerFeeStroops = Number(parsed.fee || 0);
+  if (!Number.isFinite(innerFeeStroops) || innerFeeStroops <= 0) {
+    throw new Error('Invalid inner Stellar transaction fee.');
+  }
+  if (innerFeeStroops > maxFeeBumpStroops) {
+    throw new Error(
+      `FEE_BUMP_CAP_EXCEEDED: Inner transaction fee (${innerFeeStroops} stroops) exceeds relayer cap (${maxFeeBumpStroops} stroops).`
+    );
+  }
+  const op = ops[0] as any;
+  if (op?.type !== 'changeTrust') {
+    throw new Error(`Rejected unauthorized Stellar operation "${op?.type}".`);
+  }
+  const line = op.line;
+  if (
+    !line ||
+    String(line.code || '').toUpperCase() !== 'USDC' ||
+    String(line.issuer || '').toUpperCase() !== usdcIssuer.toUpperCase()
+  ) {
+    throw new Error('Trustline operation may only add the official Stellar USDC trustline.');
+  }
+  if (op.limit !== undefined && (!Number.isFinite(Number(op.limit)) || Number(op.limit) <= 0)) {
+    throw new Error('Trustline removal (limit 0) is not permitted via gasless setup.');
+  }
+  const feeBumpMaxFeeStroops = Math.min(
+    Math.max(innerFeeStroops + 50_000, 100_000),
+    maxFeeBumpStroops
+  );
+  return {
+    innerFeeStroops,
+    feeBumpMaxFeeStroops,
+  };
+}
+
 export function serializeSnarkjsProofForStellar(proof: {
   pi_a: string[];
   pi_b: string[][];
@@ -2108,6 +2160,137 @@ export class StellarVaultService {
         subentryCount: 0,
       };
     }
+  }
+
+  /**
+   * Builds a 0-gas-eligible 1-op Classic Stellar `Operation.changeTrust` transaction adding
+   * the official Stellar USDC trustline to the caller's Classic `G...` account so Soroban
+   * USDC SAC withdrawals from `C_vault` can hop through `G_owner` into NEAR Intents.
+   */
+  async buildAddUsdcTrustlineTransaction(params: {
+    ownerAddress: string;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!horizonUrl || !envCfg.usdcIssuer) {
+      throw new Error(`Stellar ${network} Horizon URL or USDC issuer is not configured.`);
+    }
+
+    const accRes = await fetch(`${horizonUrl}/accounts/${encodeURIComponent(params.ownerAddress)}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!accRes.ok) {
+      throw new Error(
+        `Stellar account ${params.ownerAddress.slice(0, 6)}… is not activated on Stellar ${network} yet.`
+      );
+    }
+    const accData = (await accRes.json()) as any;
+    const balances: any[] = Array.isArray(accData?.balances) ? accData.balances : [];
+    const hasUsdcTrustline = balances.some(
+      (b) =>
+        b.asset_code === 'USDC' &&
+        String(b.asset_issuer || '').toUpperCase() === envCfg.usdcIssuer.toUpperCase()
+    );
+    if (hasUsdcTrustline) {
+      return {
+        ok: true,
+        network,
+        networkPassphrase: envCfg.networkPassphrase,
+        alreadyHasTrustline: true,
+        transactionXdr: null,
+      };
+    }
+
+    const nativeBal = Number(balances.find((b) => b.asset_type === 'native')?.balance || 0);
+    const subentriesAfter = Number(accData?.subentry_count ?? 0) + 1;
+    const requiredReserve = 1 + subentriesAfter * 0.5 + 0.05;
+    if (nativeBal + 1e-6 < requiredReserve) {
+      throw new Error(
+        `Stellar account ${params.ownerAddress.slice(0, 6)}… holds ${nativeBal.toFixed(4)} XLM and needs at least ${requiredReserve.toFixed(2)} XLM reserve to establish the official USDC trustline.`
+      );
+    }
+
+    const usdcAsset = new Asset('USDC', envCfg.usdcIssuer);
+    const sourceAcc = new Account(params.ownerAddress, String(accData?.sequence || '0'));
+    const tx = new TransactionBuilder(sourceAcc, {
+      fee: BASE_FEE,
+      networkPassphrase: envCfg.networkPassphrase,
+    })
+      .addOperation(Operation.changeTrust({ asset: usdcAsset }))
+      .setTimeout(180)
+      .build();
+
+    return {
+      ok: true,
+      network,
+      networkPassphrase: envCfg.networkPassphrase,
+      alreadyHasTrustline: false,
+      transactionXdr: tx.toXDR(),
+    };
+  }
+
+  /**
+   * Validates a device-signed 1-op Classic Stellar USDC trustline setup tx, wraps it in a
+   * 0-gas Fee-Bump paid by the relayer, and submits to Stellar Horizon.
+   */
+  async relayClassicAddUsdcTrustlineTx(params: {
+    signedTransactionXdr: string;
+    network?: string;
+  }) {
+    const network = this.getNetwork(params.network);
+    const envCfg = this.requireConfiguredEnv(network);
+    const relayer = this.getRelayerKeypair(network);
+    if (!relayer) {
+      throw new Error(`No Stellar ${network} fee-bump relayer key configured.`);
+    }
+    const horizonUrl = (envCfg.horizonUrl || getStellarHorizonUrl(network) || '').replace(/\/+$/, '');
+    if (!horizonUrl || !envCfg.usdcIssuer) {
+      throw new Error(`Stellar ${network} Horizon URL or USDC issuer is not configured.`);
+    }
+
+    const parsed = TransactionBuilder.fromXDR(params.signedTransactionXdr, envCfg.networkPassphrase);
+    if (!(parsed instanceof Transaction)) {
+      throw new Error('Expected an inner signed Stellar Transaction.');
+    }
+
+    const validated = validateClassicAddUsdcTrustlineTx({
+      parsed,
+      usdcIssuer: envCfg.usdcIssuer,
+      maxFeeBumpStroops: getStellarMaxFeeBumpStroops(network),
+    });
+
+    const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(
+      relayer.publicKey(),
+      String(validated.feeBumpMaxFeeStroops),
+      parsed,
+      envCfg.networkPassphrase
+    );
+    feeBumpTx.sign(relayer);
+
+    const form = new URLSearchParams({ tx: feeBumpTx.toXDR() });
+    const submitRes = await fetch(`${horizonUrl}/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const submitJson = (await submitRes.json().catch(() => ({}))) as any;
+    if (!submitRes.ok || !submitJson?.hash) {
+      const detail = submitJson?.extras?.result_codes
+        ? JSON.stringify(submitJson.extras.result_codes)
+        : submitJson?.detail || `HTTP ${submitRes.status}`;
+      throw new Error(`Stellar Horizon rejected USDC trustline setup: ${detail}`);
+    }
+    const txHash = String(submitJson.hash);
+    const explorerBase = getStellarExplorerBaseUrl(network);
+    return {
+      ok: true,
+      network,
+      txHash,
+      explorerUrl: explorerBase ? `${explorerBase}/tx/${txHash}` : '',
+    };
   }
 
   /**

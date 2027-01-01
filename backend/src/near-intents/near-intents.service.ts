@@ -133,6 +133,8 @@ export type NearIntentsFundingPlan =
       vaultOwnerAddress?: string | null;
       vaultContractId: string | null;
       tokenContractId: string;
+      /** Native XLM SAC contract ID (used for activation reimbursement or trustline reserve top-up when symbol !== 'XLM'). */
+      nativeTokenContractId?: string | null;
       symbol: string;
       decimals: number;
       depositAddress: string;
@@ -142,6 +144,14 @@ export type NearIntentsFundingPlan =
       amountFormatted: string;
       ownerSpendableBalance: number;
       needsVaultWithdrawFirst: boolean;
+      /** Exact shortfall to withdraw from C_vault -> G_owner when G_owner already holds part of amountBaseUnits. */
+      vaultWithdrawAmountBaseUnits?: string;
+      /** True when withdrawing USDC from C_vault -> G_owner and G_owner needs a 0-gas Classic USDC trustline first. */
+      needsUsdcTrustlineFirst?: boolean;
+      /** Optional tiny native XLM withdraw from C_vault -> G_owner to cover the +0.5 XLM Classic USDC trustline reserve. */
+      usdcTrustlineXlmTopUpBaseUnits?: string;
+      /** True when withdrawing a non-native token (e.g. USDC) from a device-owned vault whose token policy isn't set yet. */
+      needsTokenPolicyInit?: boolean;
       needsVaultInit?: boolean;
       needsBridgeHopperActivation?: boolean;
       initMaxTxXlm?: number;
@@ -352,11 +362,22 @@ export interface StellarAutoBridgePlanInput {
   vaultContractId?: string | null;
   vaultExists: boolean;
   existingVaultBalance: number;
+  /** Exact Soroban C_vault balance of the OTHER Stellar asset (USDC when sending XLM, XLM when sending USDC). */
+  existingVaultOtherAssetBalance?: number;
+  /** Optional on-chain token policy for the OTHER Stellar asset inside C_vault. */
+  otherAssetTokenPolicy?: {
+    exists: boolean;
+    paused: boolean;
+    maxTx: number;
+    remainingDaily: number;
+  } | null;
   tokenContractId: string;
   symbol: 'XLM' | 'USDC';
   decimals: number;
   tokenPolicyExists: boolean;
   transferAmountUi: number;
+  /** Optional dollar-denominated target (e.g. "1 USDC worth of XLM"): enables EXACT_INPUT fallback when Stellar USDC covers amountUsd closely. */
+  amountUsd?: number | null;
   finalRecipientAddress: string;
   /** Recipient's Classic Stellar G... address (for @username owners or raw G... recipients) enabling direct 1-hop NEAR Intents delivery. */
   finalRecipientClassicG?: string | null;
@@ -1620,6 +1641,10 @@ export class NearIntentsService {
     user?: AuthUser | null;
     suiVaultId?: string | null;
     stellarOwnerAddress?: string | null;
+    /** Optional explicit Soroban C_vault contract ID (e.g. from caller's live vault snapshot). */
+    stellarVaultContractId?: string | null;
+    /** Allow INTENTS refund fallback when origin is Stellar USDC and sender G_owner will add its USDC trustline right before funding. */
+    allowIntentsRefundOnMissingStellarTrustline?: boolean;
     /** Optional preferred Sui vault token (e.g. "LOFI" or "USDC") for atomic 1-PTB shortfall top-up. */
     preferredFundingAsset?: string | null;
     /** Optional pre-built atomic Sui top-up plan (e.g. composed LOFI -> USDC -> NEAR Intents in 1 PTB). */
@@ -1740,7 +1765,10 @@ export class NearIntentsService {
     const explicitRefundTo = String(params.refundTo || '').trim();
     let refundTo = explicitRefundTo;
     let refundType: 'ORIGIN_CHAIN' | 'INTENTS' = 'ORIGIN_CHAIN';
-    let originStellarVaultId: string | null = null;
+    let originStellarVaultId: string | null =
+      params.stellarVaultContractId && isValidStellarContractId(params.stellarVaultContractId)
+        ? params.stellarVaultContractId.trim()
+        : null;
     let originStellarVaultOwner: string | null = null;
     if (!refundTo) {
       const ownOrigin = await this.resolveUserOwnAddressForChain({
@@ -1750,7 +1778,7 @@ export class NearIntentsService {
         stellarOwnerAddress: params.stellarOwnerAddress,
       });
       refundTo = ownOrigin.address || '';
-      originStellarVaultId = ownOrigin.vaultAddress || null;
+      if (!originStellarVaultId) originStellarVaultId = ownOrigin.vaultAddress || null;
       originStellarVaultOwner = ownOrigin.vaultOwnerAddress || ownOrigin.address || null;
     } else if (originToken.blockchain === 'stellar' && isValidStellarAccountId(refundTo)) {
       const envCfg = getStellarEnvironmentConfig('mainnet');
@@ -1761,7 +1789,7 @@ export class NearIntentsService {
           ? params.stellarOwnerAddress.trim()
           : refundTo;
       originStellarVaultOwner = vaultOwnerForDerive;
-      if (envCfg.factoryContractId && envCfg.networkPassphrase) {
+      if (!originStellarVaultId && envCfg.factoryContractId && envCfg.networkPassphrase) {
         originStellarVaultId = deriveStellarVaultContractId(
           envCfg.factoryContractId,
           vaultOwnerForDerive,
@@ -1770,11 +1798,42 @@ export class NearIntentsService {
       }
     }
 
+    const originStellarAccountG: string | null =
+      originToken.blockchain === 'stellar' && isValidStellarAccountId(refundTo)
+        ? refundTo
+        : originToken.blockchain === 'stellar' &&
+            params.stellarOwnerAddress &&
+            isValidStellarAccountId(params.stellarOwnerAddress)
+          ? params.stellarOwnerAddress.trim()
+          : null;
+
     if (explicitRefundTo && !isAddressValidForNearIntentsChain(originToken.blockchain, explicitRefundTo)) {
       const hint = formatNearIntentsChainRefundHint(originToken.blockchain);
       throw new Error(
         `Enter a valid ${hint} refund address, or leave the refund address blank so NEAR Intents handles it automatically.`
       );
+    }
+
+    let preflightOriginStellarInfo: Awaited<
+      ReturnType<NearIntentsService['inspectStellarAccountOnHorizon']>
+    > | null = null;
+    if (
+      originToken.blockchain === 'stellar' &&
+      originToken.symbol.toUpperCase() === 'USDC' &&
+      refundType === 'ORIGIN_CHAIN' &&
+      isValidStellarAccountId(refundTo) &&
+      params.allowIntentsRefundOnMissingStellarTrustline
+    ) {
+      preflightOriginStellarInfo = await this.inspectStellarAccountOnHorizon(refundTo);
+      if (!preflightOriginStellarInfo.hasUsdcTrustline) {
+        const fallbackIntents = resolveFallbackNearIntentsRefundAccount({
+          stellarOwnerAddress: refundTo,
+        });
+        if (fallbackIntents) {
+          refundTo = fallbackIntents;
+          refundType = 'INTENTS';
+        }
+      }
     }
 
     if (!refundTo || !isAddressValidForNearIntentsChain(originToken.blockchain, refundTo)) {
@@ -1960,30 +2019,50 @@ export class NearIntentsService {
       } else if (
         originToken.blockchain === 'stellar' &&
         depositMemo &&
-        refundType === 'ORIGIN_CHAIN' &&
-        isValidStellarAccountId(refundTo)
+        ((refundType === 'ORIGIN_CHAIN' && isValidStellarAccountId(refundTo)) ||
+          (originStellarAccountG && isValidStellarAccountId(originStellarAccountG)))
       ) {
+        const stellarDepositAccountG =
+          refundType === 'ORIGIN_CHAIN' && isValidStellarAccountId(refundTo)
+            ? refundTo
+            : originStellarAccountG!;
         const envCfg = getStellarEnvironmentConfig('mainnet');
-        const ownerInfo = await this.inspectStellarAccountOnHorizon(refundTo);
+        const ownerInfo =
+          preflightOriginStellarInfo ??
+          (await this.inspectStellarAccountOnHorizon(stellarDepositAccountG));
         const amountUiNum = Number(amountInFormatted);
         const isXlm = originToken.symbol.toUpperCase() === 'XLM';
-        const ownerSpendableBalance = isXlm ? ownerInfo.spendableXlm : ownerInfo.usdcBalance;
+        const ownerSpendableBalance = isXlm
+          ? ownerInfo.spendableXlm
+          : ownerInfo.exists && ownerInfo.hasUsdcTrustline
+            ? ownerInfo.usdcBalance
+            : 0;
         const tokenContractId = isXlm ? envCfg.nativeSacId : envCfg.usdcSacId;
         await this.assertSufficientOriginBalanceOnChain({
           chain: 'stellar',
           symbol: originToken.symbol.toUpperCase(),
           requiredAmount: amountUiNum,
           user: params.user,
-          stellarOwnerAddress: refundTo,
+          stellarOwnerAddress: stellarDepositAccountG,
           stellarVaultContractId: originStellarVaultId,
         });
+        const needsVaultWithdrawFirst = ownerSpendableBalance + 1e-7 < amountUiNum;
+        const totalBase = BigInt(resolvedAmountIn || '0');
+        const ownerSpendableBase = BigInt(Math.max(0, Math.floor(ownerSpendableBalance * 1e7)));
+        const vaultWithdrawBase =
+          needsVaultWithdrawFirst && totalBase > 0n
+            ? totalBase > ownerSpendableBase
+              ? totalBase - ownerSpendableBase
+              : 1n
+            : 0n;
         fundingPlan = {
           rail: 'stellar_memo_payment',
           network: 'mainnet',
-          ownerAddress: refundTo,
-          vaultOwnerAddress: originStellarVaultOwner || refundTo,
+          ownerAddress: stellarDepositAccountG,
+          vaultOwnerAddress: originStellarVaultOwner || stellarDepositAccountG,
           vaultContractId: originStellarVaultId,
           tokenContractId,
+          nativeTokenContractId: envCfg.nativeSacId,
           symbol: originToken.symbol.toUpperCase(),
           decimals: originToken.decimals,
           depositAddress,
@@ -1992,7 +2071,13 @@ export class NearIntentsService {
           amountBaseUnits: resolvedAmountIn,
           amountFormatted: amountInFormatted,
           ownerSpendableBalance,
-          needsVaultWithdrawFirst: ownerSpendableBalance + 1e-7 < amountUiNum,
+          needsVaultWithdrawFirst,
+          ...(vaultWithdrawBase > 0n
+            ? { vaultWithdrawAmountBaseUnits: vaultWithdrawBase.toString() }
+            : {}),
+          ...(!isXlm && needsVaultWithdrawFirst && !ownerInfo.hasUsdcTrustline
+            ? { needsUsdcTrustlineFirst: true }
+            : {}),
         };
       } else {
         fundingPlan = {
@@ -2936,13 +3021,13 @@ export class NearIntentsService {
         input.vaultContractId
     );
 
-    // 1B. DIRECT-TO-RECIPIENT 1-HOP NEAR INTENTS BRIDGE (when sender has 0 Stellar balance of this asset):
-    // Bridge directly from sender's Sui USDC/SUI straight to the recipient's Classic Stellar G...
-    // address with ZERO intermediate sender-landing hop, ZERO sender activation reserve, and
-    // ZERO browser-open Phase 2 dependency!
+    // 1B. Check direct-to-recipient Stellar eligibility once (shared by Stellar alternate-asset
+    //     swap via NEAR Intents AND Sui cross-chain bridge via NEAR Intents).
     let canDirectBridgeToRecipient = false;
+    let recipientAccountExists = true;
     if (directRecipientG && !shouldComplementExistingStellarBalance) {
       const recipientHorizon = await this.inspectStellarAccountOnHorizon(directRecipientG);
+      recipientAccountExists = recipientHorizon.exists;
       if (input.symbol === 'XLM') {
         if (!recipientHorizon.exists && input.transferAmountUi < 1) {
           return {
@@ -2958,6 +3043,496 @@ export class NearIntentsService {
       }
     }
 
+    // 1S. SMART STELLAR VAULT ALTERNATE-ASSET SWAP VIA NEAR INTENTS 1CLICK:
+    // Before touching the user's Sui vault, check if their Stellar ZK Vault (C_vault) or Classic
+    // G_owner account already holds the OTHER Stellar asset (USDC when sending XLM, or XLM when
+    // sending USDC). If so, swap Stellar USDC -> XLM (or XLM -> USDC) via NEAR Intents 1Click
+    // and deliver directly to the recipient (or into C_vault to complement partial Stellar balance)
+    // with 0 Sui spent and 0 contract upgrade!
+    const stellarAltNotes: string[] = [];
+    if (!input.preferDirectBridgeFromOrigin && senderLandingG) {
+      const otherSymbol: 'USDC' | 'XLM' = input.symbol === 'XLM' ? 'USDC' : 'XLM';
+      const ownerOtherSpendable =
+        otherSymbol === 'USDC'
+          ? horizonInfo.exists && horizonInfo.hasUsdcTrustline
+            ? horizonInfo.usdcBalance
+            : 0
+          : spendableXlmOnG;
+      const rawVaultOther = Math.max(0, Number(input.existingVaultOtherAssetBalance || 0));
+      const rawVaultXlm =
+        input.symbol === 'XLM' ? Math.max(0, input.existingVaultBalance) : rawVaultOther;
+      const otherPolicy = input.otherAssetTokenPolicy || null;
+
+      let usableVaultOther = rawVaultOther;
+      let altNeedsUsdcTrustlineFirst = false;
+      let altUsdcTrustlineXlmTopUpBaseUnits: string | undefined;
+      let altNeedsTokenPolicyInit = false;
+      let altNeedsBridgeHopperActivation = false;
+      let altNeedsVaultInit = false;
+
+      if (usableVaultOther > 1e-6) {
+        if (!input.vaultContractId || !input.vaultOwnerAddress) {
+          usableVaultOther = 0;
+        } else if (otherPolicy?.paused) {
+          usableVaultOther = 0;
+          stellarAltNotes.push(`Stellar vault ${otherSymbol} policy is paused`);
+        } else {
+          if (!input.vaultExists) {
+            altNeedsVaultInit = true;
+          }
+          if (otherSymbol === 'USDC') {
+            // Check USDC spending policy on C_vault
+            if (input.vaultExists && otherPolicy && !otherPolicy.exists) {
+              if (input.vaultOwnerAddress === senderLandingG) {
+                altNeedsTokenPolicyInit = true;
+              } else {
+                usableVaultOther = 0;
+                stellarAltNotes.push(
+                  'Stellar Passkey vault holds USDC but needs a USDC spending policy enabled once in Settings'
+                );
+              }
+            }
+            if (usableVaultOther > 1e-6 && otherPolicy?.exists) {
+              usableVaultOther = Math.max(
+                0,
+                Math.min(usableVaultOther, otherPolicy.maxTx, otherPolicy.remainingDaily)
+              );
+            }
+            // Check Classic G_owner USDC trustline capability (required for SAC transfer C_vault -> G_owner)
+            if (usableVaultOther > 1e-6) {
+              if (horizonInfo.exists && horizonInfo.hasUsdcTrustline) {
+                altNeedsUsdcTrustlineFirst = false;
+              } else if (horizonInfo.exists) {
+                const reserveAfterTrustline = 1 + (horizonInfo.subentryCount + 1) * 0.5 + 0.05;
+                if (horizonInfo.nativeBalanceXlm + 1e-6 >= reserveAfterTrustline) {
+                  altNeedsUsdcTrustlineFirst = true;
+                } else {
+                  const xlmTopUpNeeded = Number(
+                    (reserveAfterTrustline - horizonInfo.nativeBalanceXlm + 0.05).toFixed(4)
+                  );
+                  if (input.vaultExists && rawVaultXlm + 1e-6 >= xlmTopUpNeeded) {
+                    altNeedsUsdcTrustlineFirst = true;
+                    altUsdcTrustlineXlmTopUpBaseUnits = decimalToBaseUnits(xlmTopUpNeeded, 7);
+                  } else {
+                    usableVaultOther = 0;
+                    stellarAltNotes.push(
+                      `Stellar vault holds ${rawVaultOther.toFixed(2)} USDC, but Classic Stellar account needs ~${xlmTopUpNeeded.toFixed(2)} XLM reserve to add the USDC trustline`
+                    );
+                  }
+                }
+              } else if (
+                input.vaultExists &&
+                rawVaultXlm >= 1.7 &&
+                !isStellarMainnetAccountActivationSponsored()
+              ) {
+                altNeedsBridgeHopperActivation = true;
+                altNeedsUsdcTrustlineFirst = true;
+                altUsdcTrustlineXlmTopUpBaseUnits = decimalToBaseUnits(0.6, 7);
+              } else if (isStellarMainnetAccountActivationSponsored() && input.vaultExists && rawVaultXlm >= 0.6) {
+                altNeedsBridgeHopperActivation = true;
+                altNeedsUsdcTrustlineFirst = true;
+                altUsdcTrustlineXlmTopUpBaseUnits = decimalToBaseUnits(0.6, 7);
+              } else {
+                usableVaultOther = 0;
+                stellarAltNotes.push(
+                  `Stellar vault holds ${rawVaultOther.toFixed(2)} USDC, but Classic Stellar hopper account is not activated yet`
+                );
+              }
+            }
+          } else {
+            // otherSymbol === 'XLM'
+            if (otherPolicy?.exists) {
+              usableVaultOther = Math.max(
+                0,
+                Math.min(usableVaultOther, otherPolicy.maxTx, otherPolicy.remainingDaily)
+              );
+            }
+            if (!horizonInfo.exists) {
+              if (!isStellarMainnetAccountActivationSponsored()) {
+                if (rawVaultOther >= 1.5) {
+                  altNeedsBridgeHopperActivation = true;
+                  usableVaultOther = Math.max(0, Number((usableVaultOther - 1.05).toFixed(7)));
+                } else {
+                  usableVaultOther = 0;
+                  stellarAltNotes.push(
+                    `Stellar vault holds ${rawVaultOther.toFixed(4)} XLM (< 1.5 XLM needed for hopper activation)`
+                  );
+                }
+              } else {
+                altNeedsBridgeHopperActivation = true;
+              }
+            }
+          }
+        }
+      }
+
+      const totalUsableOtherOnStellar = Number((ownerOtherSpendable + usableVaultOther).toFixed(7));
+
+      const applyStellarFundingDirectives = (liveQuote: NearIntentsQuoteResult) => {
+        if (liveQuote.fundingPlan && liveQuote.fundingPlan.rail === 'stellar_memo_payment') {
+          if (input.vaultOwnerAddress) {
+            liveQuote.fundingPlan.vaultOwnerAddress = input.vaultOwnerAddress;
+          }
+          if (input.vaultContractId) {
+            liveQuote.fundingPlan.vaultContractId = input.vaultContractId;
+          }
+          if (liveQuote.fundingPlan.needsVaultWithdrawFirst) {
+            if (altNeedsUsdcTrustlineFirst) {
+              liveQuote.fundingPlan.needsUsdcTrustlineFirst = true;
+            }
+            if (altUsdcTrustlineXlmTopUpBaseUnits) {
+              liveQuote.fundingPlan.usdcTrustlineXlmTopUpBaseUnits =
+                altUsdcTrustlineXlmTopUpBaseUnits;
+            }
+            if (altNeedsTokenPolicyInit) {
+              liveQuote.fundingPlan.needsTokenPolicyInit = true;
+            }
+            if (altNeedsBridgeHopperActivation) {
+              liveQuote.fundingPlan.needsBridgeHopperActivation = true;
+            }
+            if (altNeedsVaultInit) {
+              const neededInUi = Math.max(1, Number(liveQuote.amountInFormatted || 0));
+              liveQuote.fundingPlan.needsVaultInit = true;
+              liveQuote.fundingPlan.initMaxTxXlm = Math.max(10, Math.ceil(neededInUi * 3));
+              liveQuote.fundingPlan.initDailyCapXlm = Math.max(50, Math.ceil(neededInUi * 6));
+            }
+          }
+        }
+      };
+
+      if (totalUsableOtherOnStellar > 1e-6) {
+        // 1S-A: Direct 1-Hop Stellar USDC <-> XLM Swap & Deliver straight to recipient via NEAR Intents 1Click!
+        if (canDirectBridgeToRecipient && directRecipientG) {
+          let chosenAltSwap: {
+            swapType: 'EXACT_OUTPUT' | 'EXACT_INPUT';
+            amount: number;
+          } | null = null;
+
+          try {
+            const dryQuote = await this.requestQuote({
+              originAsset: otherSymbol,
+              originChain: 'stellar',
+              destinationAsset: input.symbol,
+              destinationChain: 'stellar',
+              amount: input.transferAmountUi,
+              swapType: 'EXACT_OUTPUT',
+              slippageBps: input.slippageBps ?? 100,
+              dry: true,
+              recipient: directRecipientG,
+              refundTo: senderLandingG,
+              principalKey: input.principalKey,
+              user: input.user || null,
+              suiVaultId: input.suiVaultId,
+              stellarOwnerAddress: input.vaultOwnerAddress || senderLandingG,
+              stellarVaultContractId: input.vaultContractId || null,
+              allowIntentsRefundOnMissingStellarTrustline: altNeedsUsdcTrustlineFirst,
+            });
+            const neededIn = Number(dryQuote.amountInFormatted);
+            if (
+              Number.isFinite(neededIn) &&
+              neededIn > 0 &&
+              totalUsableOtherOnStellar + 1e-7 >= neededIn
+            ) {
+              chosenAltSwap = { swapType: 'EXACT_OUTPUT', amount: input.transferAmountUi };
+            } else {
+              stellarAltNotes.push(
+                `Stellar ${otherSymbol}: needs ~${dryQuote.amountInFormatted} ${otherSymbol} (have ${totalUsableOtherOnStellar.toFixed(4)})`
+              );
+            }
+          } catch (err) {
+            stellarAltNotes.push(
+              `Stellar ${otherSymbol}: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+
+          // Dollar-denominated convenience fallback: if user asked for "$1 USDC worth of XLM" and
+          // holds literally 1.00 USDC on Stellar (just shy of EXACT_OUTPUT's ~1.025 USDC solver fee),
+          // quote EXACT_INPUT 1.00 USDC -> XLM so the send succeeds cleanly from their Stellar vault!
+          if (
+            !chosenAltSwap &&
+            otherSymbol === 'USDC' &&
+            typeof input.amountUsd === 'number' &&
+            Number.isFinite(input.amountUsd) &&
+            input.amountUsd > 0 &&
+            totalUsableOtherOnStellar + 1e-6 >= input.amountUsd
+          ) {
+            try {
+              const exactInAmount = Number(
+                Math.min(input.amountUsd, totalUsableOtherOnStellar).toFixed(7)
+              );
+              const dryIn = await this.requestQuote({
+                originAsset: 'USDC',
+                originChain: 'stellar',
+                destinationAsset: input.symbol,
+                destinationChain: 'stellar',
+                amount: exactInAmount,
+                swapType: 'EXACT_INPUT',
+                slippageBps: input.slippageBps ?? 100,
+                dry: true,
+                recipient: directRecipientG,
+                refundTo: senderLandingG,
+                principalKey: input.principalKey,
+                user: input.user || null,
+                suiVaultId: input.suiVaultId,
+                stellarOwnerAddress: input.vaultOwnerAddress || senderLandingG,
+                stellarVaultContractId: input.vaultContractId || null,
+                allowIntentsRefundOnMissingStellarTrustline: altNeedsUsdcTrustlineFirst,
+              });
+              const outUi = Number(dryIn.minAmountOutFormatted || dryIn.amountOutFormatted);
+              if (
+                Number.isFinite(outUi) &&
+                outUi > 0 &&
+                (input.symbol !== 'XLM' || recipientAccountExists || outUi >= 1)
+              ) {
+                chosenAltSwap = { swapType: 'EXACT_INPUT', amount: exactInAmount };
+              }
+            } catch {
+              // Fall through cleanly to Sui vault check
+            }
+          }
+
+          if (chosenAltSwap) {
+            const liveQuote = await this.requestQuote({
+              originAsset: otherSymbol,
+              originChain: 'stellar',
+              destinationAsset: input.symbol,
+              destinationChain: 'stellar',
+              amount: chosenAltSwap.amount,
+              swapType: chosenAltSwap.swapType,
+              slippageBps: input.slippageBps ?? 100,
+              dry: false,
+              recipient: directRecipientG,
+              refundTo: senderLandingG,
+              principalKey: input.principalKey,
+              user: input.user || null,
+              suiVaultId: input.suiVaultId,
+              stellarOwnerAddress: input.vaultOwnerAddress || senderLandingG,
+              stellarVaultContractId: input.vaultContractId || null,
+              allowIntentsRefundOnMissingStellarTrustline: altNeedsUsdcTrustlineFirst,
+            });
+            applyStellarFundingDirectives(liveQuote);
+
+            const directRecipientDisplay = input.finalRecipientHandle
+              ? `${input.finalRecipientHandle} (${shortCrossChainAddress(directRecipientG)})`
+              : input.finalRecipientDisplay;
+
+            const pendingNearIntentsSwap = {
+              swapId: liveQuote.swapId,
+              correlationId: liveQuote.correlationId,
+              swapType: chosenAltSwap.swapType,
+              autoExecute: isOnPlatformRecipient,
+              isExternalRecipient: !isOnPlatformRecipient,
+              originChain: normalizeNearIntentsChain(liveQuote.originToken.blockchain),
+              originSymbol: liveQuote.originToken.symbol,
+              originDecimals: liveQuote.originToken.decimals,
+              originAssetId: liveQuote.originToken.assetId,
+              amountIn: liveQuote.amountIn,
+              amountInFormatted: liveQuote.amountInFormatted,
+              amountInUsd: liveQuote.amountInUsd,
+              destinationChain: normalizeNearIntentsChain(liveQuote.destinationToken.blockchain),
+              destinationSymbol: liveQuote.destinationToken.symbol,
+              destinationDecimals: liveQuote.destinationToken.decimals,
+              destinationAssetId: liveQuote.destinationToken.assetId,
+              amountOut: liveQuote.amountOut,
+              amountOutFormatted: liveQuote.amountOutFormatted,
+              amountOutUsd: liveQuote.amountOutUsd,
+              minAmountOutFormatted: liveQuote.minAmountOutFormatted,
+              slippageBps: liveQuote.slippageBps,
+              timeEstimateSec: liveQuote.timeEstimateSec,
+              depositMode: liveQuote.depositMode,
+              depositAddress: liveQuote.depositAddress,
+              depositMemo: liveQuote.depositMemo,
+              deadline: liveQuote.deadline,
+              recipientAddress: directRecipientG,
+              recipientHandle: input.finalRecipientHandle || null,
+              recipientDisplay: directRecipientDisplay,
+              refundTo: liveQuote.refundTo,
+              warnings: liveQuote.warnings,
+              fundingPlan: liveQuote.fundingPlan,
+              explorerIntentsUrl: liveQuote.explorerIntentsUrl,
+            };
+
+            const deliveredDisplay =
+              chosenAltSwap.swapType === 'EXACT_INPUT'
+                ? `~${liveQuote.amountOutFormatted}`
+                : String(input.transferAmountUi);
+            const guidedReply = isOnPlatformRecipient
+              ? `Swapping ${liveQuote.amountInFormatted} ${otherSymbol} from your Stellar vault → ${deliveredDisplay} ${input.symbol} directly to ${shortTarget} via NEAR Intents…`
+              : `External Stellar transfer of ${deliveredDisplay} ${input.symbol} to ${directRecipientDisplay} (swapping ${liveQuote.amountInFormatted} ${otherSymbol} from your Stellar vault via NEAR Intents · 0 gas) requires confirmation — tap Sign & Swap + Send on screen.`;
+
+            return {
+              kind: 'near_intents_auto_bridge',
+              quote: liveQuote,
+              postBridgeStellarSend: null,
+              pendingNearIntentsSwap,
+              guidedReply,
+            };
+          }
+        }
+
+        // 1S-B: Shortfall Complement OR Vault-Routed Send (e.g. partial XLM already in Stellar vault
+        //       + Stellar USDC covering the shortfall, or C... contract destination) via NEAR Intents!
+        const canLandAltIntoOwnStellarG =
+          Boolean(input.vaultOwnerAddress && input.vaultContractId) &&
+          (input.symbol === 'XLM' || (horizonInfo.exists && horizonInfo.hasUsdcTrustline));
+        if (!canDirectBridgeToRecipient && canLandAltIntoOwnStellarG && input.vaultOwnerAddress && input.vaultContractId) {
+          const shortfallOutUi =
+            input.symbol === 'XLM'
+              ? Number((Math.max(0.1, depositNeededUi - spendableXlmOnG) + 0.05).toFixed(4))
+              : Number((Math.max(0.05, depositNeededUi - horizonInfo.usdcBalance) + 0.01).toFixed(4));
+          try {
+            const dryComp = await this.requestQuote({
+              originAsset: otherSymbol,
+              originChain: 'stellar',
+              destinationAsset: input.symbol,
+              destinationChain: 'stellar',
+              amount: shortfallOutUi,
+              swapType: 'EXACT_OUTPUT',
+              slippageBps: input.slippageBps ?? 100,
+              dry: true,
+              recipient: senderLandingG,
+              refundTo: senderLandingG,
+              principalKey: input.principalKey,
+              user: input.user || null,
+              suiVaultId: input.suiVaultId,
+              stellarOwnerAddress: input.vaultOwnerAddress,
+              stellarVaultContractId: input.vaultContractId,
+              allowIntentsRefundOnMissingStellarTrustline: altNeedsUsdcTrustlineFirst,
+            });
+            const neededIn = Number(dryComp.amountInFormatted);
+            if (
+              Number.isFinite(neededIn) &&
+              neededIn > 0 &&
+              totalUsableOtherOnStellar + 1e-7 >= neededIn
+            ) {
+              const liveQuote = await this.requestQuote({
+                originAsset: otherSymbol,
+                originChain: 'stellar',
+                destinationAsset: input.symbol,
+                destinationChain: 'stellar',
+                amount: shortfallOutUi,
+                swapType: 'EXACT_OUTPUT',
+                slippageBps: input.slippageBps ?? 100,
+                dry: false,
+                recipient: senderLandingG,
+                refundTo: senderLandingG,
+                principalKey: input.principalKey,
+                user: input.user || null,
+                suiVaultId: input.suiVaultId,
+                stellarOwnerAddress: input.vaultOwnerAddress,
+                stellarVaultContractId: input.vaultContractId,
+                allowIntentsRefundOnMissingStellarTrustline: altNeedsUsdcTrustlineFirst,
+              });
+              applyStellarFundingDirectives(liveQuote);
+
+              const transferAmountBaseUnits = decimalToBaseUnits(
+                input.transferAmountUi,
+                input.decimals
+              );
+              const postBridgeStellarSend: NearIntentsPostBridgeStellarSend = {
+                network: 'mainnet',
+                vaultOwnerAddress: input.vaultOwnerAddress,
+                bridgeLandingAddressG: senderLandingG,
+                vaultContractId: input.vaultContractId,
+                vaultVersion: 'v2',
+                needsAccountActivation: false,
+                activationReserveXlm: 0,
+                needsVaultInit,
+                needsTokenPolicyInit,
+                initMaxTxXlm,
+                initDailyCapXlm,
+                tokenContractId: input.tokenContractId,
+                symbol: input.symbol,
+                decimals: input.decimals,
+                depositToVaultAmountUi: depositNeededUi,
+                depositToVaultAmountBaseUnits: depositNeededBaseUnits,
+                transferAmountUi: input.transferAmountUi,
+                transferAmountBaseUnits,
+                finalRecipientAddress: input.finalRecipientAddress,
+                ...(input.finalRecipientHandle
+                  ? { finalRecipientHandle: input.finalRecipientHandle }
+                  : {}),
+                ...(input.finalRecipientDomain
+                  ? { finalRecipientDomain: input.finalRecipientDomain }
+                  : {}),
+                finalRecipientDisplay: input.finalRecipientDisplay,
+                explorerVaultUrl: input.explorerVaultUrl || null,
+              };
+
+              const pendingNearIntentsSwap = {
+                swapId: liveQuote.swapId,
+                correlationId: liveQuote.correlationId,
+                swapType: 'EXACT_OUTPUT' as const,
+                autoExecute: isOnPlatformRecipient,
+                isExternalRecipient: !isOnPlatformRecipient,
+                originChain: normalizeNearIntentsChain(liveQuote.originToken.blockchain),
+                originSymbol: liveQuote.originToken.symbol,
+                originDecimals: liveQuote.originToken.decimals,
+                originAssetId: liveQuote.originToken.assetId,
+                amountIn: liveQuote.amountIn,
+                amountInFormatted: liveQuote.amountInFormatted,
+                amountInUsd: liveQuote.amountInUsd,
+                destinationChain: normalizeNearIntentsChain(liveQuote.destinationToken.blockchain),
+                destinationSymbol: liveQuote.destinationToken.symbol,
+                destinationDecimals: liveQuote.destinationToken.decimals,
+                destinationAssetId: liveQuote.destinationToken.assetId,
+                amountOut: liveQuote.amountOut,
+                amountOutFormatted: liveQuote.amountOutFormatted,
+                amountOutUsd: liveQuote.amountOutUsd,
+                minAmountOutFormatted: liveQuote.minAmountOutFormatted,
+                slippageBps: liveQuote.slippageBps,
+                timeEstimateSec: liveQuote.timeEstimateSec,
+                depositMode: liveQuote.depositMode,
+                depositAddress: liveQuote.depositAddress,
+                depositMemo: liveQuote.depositMemo,
+                deadline: liveQuote.deadline,
+                recipientAddress: liveQuote.recipientAddress,
+                recipientHandle: input.finalRecipientHandle || null,
+                recipientDisplay: `${input.finalRecipientDisplay} (via your Stellar ZK Vault)`,
+                refundTo: liveQuote.refundTo,
+                warnings: liveQuote.warnings,
+                fundingPlan: liveQuote.fundingPlan,
+                explorerIntentsUrl: liveQuote.explorerIntentsUrl,
+                postBridgeStellarSend,
+              };
+
+              const guidedReply = isOnPlatformRecipient
+                ? existingStellarTotal > 1e-6
+                  ? `Sending ${input.transferAmountUi} ${input.symbol} to ${shortTarget} now — complementing your ${Number(existingStellarTotal.toFixed(4))} ${input.symbol} by swapping ${liveQuote.amountInFormatted} ${otherSymbol} → ${liveQuote.amountOutFormatted} ${input.symbol} from your Stellar vault via NEAR Intents…`
+                  : `Sending ${input.transferAmountUi} ${input.symbol} to ${shortTarget} now — swapping ${liveQuote.amountInFormatted} ${otherSymbol} from your Stellar vault via NEAR Intents…`
+                : `External Stellar transfer of ${input.transferAmountUi} ${input.symbol} to ${input.finalRecipientDisplay} (swapping ${liveQuote.amountInFormatted} ${otherSymbol} from your Stellar vault via NEAR Intents · 0 gas) requires confirmation — tap Sign & Swap + Send on screen.`;
+
+              return {
+                kind: 'near_intents_auto_bridge',
+                quote: liveQuote,
+                postBridgeStellarSend,
+                pendingNearIntentsSwap,
+                guidedReply,
+              };
+            }
+            stellarAltNotes.push(
+              `Stellar ${otherSymbol}: needs ~${dryComp.amountInFormatted} ${otherSymbol} for shortfall (have ${totalUsableOtherOnStellar.toFixed(4)})`
+            );
+          } catch (err) {
+            stellarAltNotes.push(
+              `Stellar ${otherSymbol}: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+      }
+    }
+
+    const hasValidSuiVault = /^0x[0-9a-fA-F]{16,64}$/.test(String(input.suiVaultId || '').trim());
+    if (!hasValidSuiVault) {
+      return {
+        kind: 'unavailable',
+        reason:
+          stellarAltNotes.length > 0
+            ? `Could not fund ${input.transferAmountUi} ${input.symbol} from your Stellar vault (${stellarAltNotes.join('; ')}) and no Sui Mainnet vault is linked for fallback bridging.`
+            : `Your Stellar ZK Vault does not hold enough ${input.symbol} (or USDC to swap), and no Sui Mainnet vault is linked for cross-chain bridging.`,
+      };
+    }
+
     const rawCandidates: Array<{ symbol: 'USDC' | 'SUI'; balance: number }> =
       input.preferredOriginAsset === 'SUI'
         ? [
@@ -2969,12 +3544,14 @@ export class NearIntentsService {
             { symbol: 'SUI', balance: input.suiNativeBalance },
           ];
     const fundedCandidates = rawCandidates.filter((c) => Number.isFinite(c.balance) && c.balance > 0);
+    const hasSuiOtherTokens = Boolean(input.suiOtherTokens && input.suiOtherTokens.length > 0);
 
     if (canDirectBridgeToRecipient && directRecipientG) {
-      if (fundedCandidates.length === 0) {
+      if (fundedCandidates.length === 0 && !hasSuiOtherTokens) {
+        const altSuffix = stellarAltNotes.length > 0 ? ` (${stellarAltNotes.join('; ')})` : '';
         return {
           kind: 'unavailable',
-          reason: `You need ${input.transferAmountUi} ${input.symbol} on Stellar and your Sui Mainnet vault currently has 0 USDC and 0 SUI available to bridge via NEAR Intents.`,
+          reason: `You need ${input.transferAmountUi} ${input.symbol} on Stellar${altSuffix} and your Sui Mainnet vault currently has 0 USDC and 0 SUI available to bridge via NEAR Intents.`,
         };
       }
 
@@ -3174,9 +3751,10 @@ export class NearIntentsService {
       }
 
       if (input.symbol === 'XLM' || !senderLandingG) {
+        const notes = [...stellarAltNotes, ...directShortfalls].filter(Boolean);
         return {
           kind: 'unavailable',
-          reason: `Could not bridge ${input.transferAmountUi} ${input.symbol} directly from your Sui Mainnet vault via NEAR Intents (${directShortfalls.join('; ')}).`,
+          reason: `Could not fund ${input.transferAmountUi} ${input.symbol} from your Stellar or Sui Mainnet vaults via NEAR Intents (${notes.join('; ')}).`,
         };
       }
     }

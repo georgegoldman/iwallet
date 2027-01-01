@@ -16,6 +16,7 @@ import {
   computeStellarIntentHash,
   deriveStellarVaultContractId,
   i128ToLe16,
+  validateClassicAddUsdcTrustlineTx,
   validateClassicSdexSelfSwapTx,
   validateClassicXlmToUsdcConvertTx,
   validateFeeBumpInnerTransaction,
@@ -706,6 +707,133 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
           maxFeeBumpStroops: 5_000_000,
         }),
       /SDEX_DESTINATION_MISMATCH/
+    );
+  });
+
+  it('strictly validates 0-gas Classic Stellar USDC trustline setup and blocks rogue assets, removal, and multi-op drains', () => {
+    const netPass = 'Public Global Stellar Network ; September 2015';
+    const usdcIssuer = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+    const sampleOwner = Keypair.random().publicKey();
+    const sampleOtherOwner = Keypair.random().publicKey();
+    const usdc = new Asset('USDC', usdcIssuer);
+    const rogueUsdc = new Asset('USDC', Keypair.random().publicKey());
+
+    const okTrustTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: usdc }))
+      .setTimeout(180)
+      .build();
+    const ok = validateClassicAddUsdcTrustlineTx({
+      parsed: okTrustTx,
+      usdcIssuer,
+      maxFeeBumpStroops: 5_000_000,
+    });
+    assert.equal(ok.innerFeeStroops, 100);
+    assert.equal(ok.feeBumpMaxFeeStroops, 100_000);
+
+    // Reject rogue USDC issuer
+    const rogueTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: rogueUsdc }))
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicAddUsdcTrustlineTx({
+          parsed: rogueTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /official Stellar USDC trustline/i
+    );
+
+    // Reject trustline removal (limit 0)
+    const removeTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: usdc, limit: '0' }))
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicAddUsdcTrustlineTx({
+          parsed: removeTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /Trustline removal/i
+    );
+
+    // Reject multi-operation piggyback drain
+    const multiOpTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: usdc }))
+      .addOperation(
+        Operation.payment({
+          destination: sampleOtherOwner,
+          asset: Asset.native(),
+          amount: '5.0000000',
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicAddUsdcTrustlineTx({
+          parsed: multiOpTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /exactly 1 operation/i
+    );
+
+    // Reject non-changeTrust op
+    const paymentOnlyTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '100',
+      networkPassphrase: netPass,
+    })
+      .addOperation(
+        Operation.payment({
+          destination: sampleOtherOwner,
+          asset: Asset.native(),
+          amount: '1.0000000',
+        })
+      )
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicAddUsdcTrustlineTx({
+          parsed: paymentOnlyTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /Rejected unauthorized Stellar operation/i
+    );
+
+    // Reject fee above ceiling
+    const highFeeTx = new TransactionBuilder(new Account(sampleOwner, '10'), {
+      fee: '6000000',
+      networkPassphrase: netPass,
+    })
+      .addOperation(Operation.changeTrust({ asset: usdc }))
+      .setTimeout(180)
+      .build();
+    assert.throws(
+      () =>
+        validateClassicAddUsdcTrustlineTx({
+          parsed: highFeeTx,
+          usdcIssuer,
+          maxFeeBumpStroops: 5_000_000,
+        }),
+      /FEE_BUMP_CAP_EXCEEDED/
     );
   });
 });

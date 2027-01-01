@@ -458,6 +458,46 @@ export class StellarController {
     }
   }
 
+  @Post('vault/build-usdc-trustline')
+  async buildUsdcTrustline(
+    @Req() req: Request,
+    @Body() body: { ownerAddress: string; network?: string },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    stellarRateLimit(req, getAuthPrincipalKey(user), 12);
+    const ownerAddress = assertValidStellarAccount(body?.ownerAddress, 'ownerAddress');
+    try {
+      return await this.vault.buildAddUsdcTrustlineTransaction({
+        ownerAddress,
+        network: body?.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Post('vault/relay-usdc-trustline')
+  async relayUsdcTrustline(
+    @Req() req: Request,
+    @Body() body: { signedTransactionXdr: string; network?: string },
+    @Headers('x-stellar-network') networkHeader?: string
+  ) {
+    const user = requireUser();
+    stellarRateLimit(req, getAuthPrincipalKey(user), 12);
+    if (!body?.signedTransactionXdr) {
+      throw new BadRequestException('signedTransactionXdr is required');
+    }
+    try {
+      return await this.vault.relayClassicAddUsdcTrustlineTx({
+        signedTransactionXdr: body.signedTransactionXdr,
+        network: body?.network || networkHeader,
+      });
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   @Post('vault/build-convert-xlm-to-usdc')
   async buildConvertXlmToUsdc(
     @Req() req: Request,

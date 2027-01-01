@@ -494,6 +494,25 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
                   }))
                   .filter((t) => t.symbol && t.symbol !== 'SUI' && t.symbol !== 'USDC' && t.balanceRaw > 0n);
 
+                const otherStellarTokenContractId =
+                  targetDestSymbol === 'XLM' ? envCfg.usdcSacId : envCfg.nativeSacId;
+                const otherStellarTokenRow = otherStellarTokenContractId
+                  ? snap?.tokens.find((t) => t.contractId === otherStellarTokenContractId)
+                  : undefined;
+                const existingVaultOtherAssetBalance = Number(
+                  otherStellarTokenRow?.vaultAmount ?? 0
+                );
+                const otherAssetTokenPolicy = otherStellarTokenRow?.tokenPolicy
+                  ? {
+                      exists: Boolean(otherStellarTokenRow.tokenPolicy.exists),
+                      paused: Boolean(otherStellarTokenRow.tokenPolicy.paused),
+                      maxTx: Number(otherStellarTokenRow.tokenPolicy.maxTx ?? 0),
+                      remainingDaily: Number(
+                        otherStellarTokenRow.tokenPolicy.remainingDaily ?? 0
+                      ),
+                    }
+                  : null;
+
                 const plan = await nearIntentsServiceSingleton.planStellarAutoBridgeFromSui({
                   user,
                   principalKey: principal,
@@ -514,6 +533,8 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
                   vaultContractId: snap?.vaultContractId || null,
                   vaultExists: Boolean(snap?.exists && snap?.vault),
                   existingVaultBalance: existingStellarVaultBal,
+                  existingVaultOtherAssetBalance,
+                  otherAssetTokenPolicy,
                   tokenContractId,
                   symbol: targetDestSymbol,
                   decimals: 7,

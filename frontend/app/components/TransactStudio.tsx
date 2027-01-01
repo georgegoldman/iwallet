@@ -14042,12 +14042,19 @@ export default function TransactStudio({
                 Number(swap.amountOutFormatted) > 0 &&
                 Number(swap.amountOutFormatted) + 1e-6 < postSui.transferAmountUi)
           );
+          const isSameChainStellarSwap =
+            swap.originChain.toLowerCase() === 'stellar' &&
+            swap.destinationChain.toLowerCase() === 'stellar';
           const bridgeBaseLabel = postBridge
-            ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Stellar via NEAR Intents`
+            ? isSameChainStellarSwap
+              ? `Swapping ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} via NEAR Intents`
+              : `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Stellar via NEAR Intents`
             : postSui
               ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol}${isTopUpBridge ? ' top-up' : ''} to Sui via NEAR Intents`
               : isDirectRecipientSend
-                ? `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
+                ? isSameChainStellarSwap
+                  ? `Swapping ${swap.amountInFormatted} ${swap.originSymbol} → ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
+                  : `Bridging ${swap.amountOutFormatted} ${swap.destinationSymbol} directly to ${swap.recipientDisplay} via NEAR Intents`
                 : `NEAR Intents routing to ${swap.destinationChain.toUpperCase()}`;
           const pollStartedAtMs = swap.resumedStartedAtMs || Date.now();
           const initialElapsedSec = Math.max(0, Math.floor((Date.now() - pollStartedAtMs) / 1000));
@@ -14304,9 +14311,15 @@ export default function TransactStudio({
           summarySteps,
           metrics: postBridge
             ? [
-                { label: 'Funded', value: `${swap.amountInFormatted} ${swap.originSymbol} (SUI)` },
                 {
-                  label: 'Bridged',
+                  label: 'Funded',
+                  value: `${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()})`,
+                },
+                {
+                  label:
+                    swap.originChain.toLowerCase() === swap.destinationChain.toLowerCase()
+                      ? 'Swapped'
+                      : 'Bridged',
                   value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol}`,
                 },
                 {
@@ -16054,12 +16067,15 @@ export default function TransactStudio({
                   }}
                 >
                   {nearIntentsSwapBusy
-                    ? pendingNearIntentsSwap.postBridgeStellarSend ||
-                      pendingNearIntentsSwap.postBridgeSuiSend ||
-                      pendingNearIntentsSwap.recipientHandle ||
-                      pendingNearIntentsSwap.isExternalRecipient
-                      ? 'Bridging & Sending…'
-                      : 'Swapping…'
+                    ? pendingNearIntentsSwap.originChain.toLowerCase() ===
+                        pendingNearIntentsSwap.destinationChain.toLowerCase()
+                      ? 'Swapping & Sending…'
+                      : pendingNearIntentsSwap.postBridgeStellarSend ||
+                          pendingNearIntentsSwap.postBridgeSuiSend ||
+                          pendingNearIntentsSwap.recipientHandle ||
+                          pendingNearIntentsSwap.isExternalRecipient
+                        ? 'Bridging & Sending…'
+                        : 'Swapping…'
                     : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault' ||
                         pendingNearIntentsSwap.requiresPasskeyApproval
                       ? pendingNearIntentsSwap.postBridgeStellarSend ||
@@ -16068,11 +16084,14 @@ export default function TransactStudio({
                         pendingNearIntentsSwap.isExternalRecipient
                         ? '✓ Authorize with Passkey & Bridge + Send (0 Gas)'
                         : '✓ Authorize with Passkey & Swap (0 Gas)'
-                      : pendingNearIntentsSwap.postBridgeSuiSend ||
-                          pendingNearIntentsSwap.recipientHandle ||
-                          pendingNearIntentsSwap.isExternalRecipient
-                        ? '✓ Sign & Bridge + Send via Stellar (0 Gas)'
-                        : '✓ Sign & Swap via Stellar (0 Gas)'}
+                      : pendingNearIntentsSwap.originChain.toLowerCase() === 'stellar' &&
+                          pendingNearIntentsSwap.destinationChain.toLowerCase() === 'stellar'
+                        ? '✓ Sign & Swap + Send via Stellar (0 Gas)'
+                        : pendingNearIntentsSwap.postBridgeSuiSend ||
+                            pendingNearIntentsSwap.recipientHandle ||
+                            pendingNearIntentsSwap.isExternalRecipient
+                          ? '✓ Sign & Bridge + Send via Stellar (0 Gas)'
+                          : '✓ Sign & Swap via Stellar (0 Gas)'}
                 </button>
               )}
               {pendingNearIntentsSwap.explorerIntentsUrl && (

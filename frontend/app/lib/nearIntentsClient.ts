@@ -209,6 +209,7 @@ export type NearIntentsFundingPlanClient =
       vaultOwnerAddress?: string | null;
       vaultContractId: string | null;
       tokenContractId: string;
+      nativeTokenContractId?: string | null;
       symbol: string;
       decimals: number;
       depositAddress: string;
@@ -218,6 +219,10 @@ export type NearIntentsFundingPlanClient =
       amountFormatted: string;
       ownerSpendableBalance: number;
       needsVaultWithdrawFirst: boolean;
+      vaultWithdrawAmountBaseUnits?: string;
+      needsUsdcTrustlineFirst?: boolean;
+      usdcTrustlineXlmTopUpBaseUnits?: string;
+      needsTokenPolicyInit?: boolean;
       needsVaultInit?: boolean;
       needsBridgeHopperActivation?: boolean;
       initMaxTxXlm?: number;
@@ -1300,11 +1305,12 @@ export async function executeNearIntentsFundingPlan(params: {
             // Self-reimburse one-time 1.05 XLM Stellar Mainnet account activation reserve from pre-funded vault
             const adv = builtInit?.activationAdvance;
             if (adv?.relayerAddress && adv?.amountBaseUnits) {
+              const xlmSacForAdv = fundingPlan.nativeTokenContractId || fundingPlan.tokenContractId;
               onStage?.(`Settling ${adv.amountXlm ?? 1.05} XLM Stellar base reserve from your vault (0 Gas)…`);
               const advProof = await proveStellarWithdrawOnDevice({
                 ownerAddress: withdrawOwner,
                 vaultContractId: fundingPlan.vaultContractId,
-                tokenContractId: fundingPlan.tokenContractId,
+                tokenContractId: xlmSacForAdv,
                 recipientAddress: String(adv.relayerAddress),
                 amountBaseUnits: BigInt(String(adv.amountBaseUnits)),
                 vaultVersion: 'v2',
@@ -1316,7 +1322,7 @@ export async function executeNearIntentsFundingPlan(params: {
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     ownerAddress: withdrawOwner,
-                    tokenContractId: fundingPlan.tokenContractId,
+                    tokenContractId: xlmSacForAdv,
                     recipientAddress: String(adv.relayerAddress),
                     amountBaseUnits: String(adv.amountBaseUnits),
                     decimals: 7,
@@ -1369,11 +1375,12 @@ export async function executeNearIntentsFundingPlan(params: {
         }
         const adv = hopJson?.activationAdvance;
         if (adv?.relayerAddress && adv?.amountBaseUnits) {
+          const xlmSacForAdv = fundingPlan.nativeTokenContractId || fundingPlan.tokenContractId;
           onStage?.(`Settling ${adv.amountXlm ?? 1.05} XLM Stellar base reserve from your vault (0 Gas)…`);
           const advProof = await proveStellarWithdrawOnDevice({
             ownerAddress: withdrawOwner,
             vaultContractId: fundingPlan.vaultContractId,
-            tokenContractId: fundingPlan.tokenContractId,
+            tokenContractId: xlmSacForAdv,
             recipientAddress: String(adv.relayerAddress),
             amountBaseUnits: BigInt(String(adv.amountBaseUnits)),
             vaultVersion: 'v2',
@@ -1385,7 +1392,7 @@ export async function executeNearIntentsFundingPlan(params: {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 ownerAddress: withdrawOwner,
-                tokenContractId: fundingPlan.tokenContractId,
+                tokenContractId: xlmSacForAdv,
                 recipientAddress: String(adv.relayerAddress),
                 amountBaseUnits: String(adv.amountBaseUnits),
                 decimals: 7,
@@ -1411,13 +1418,174 @@ export async function executeNearIntentsFundingPlan(params: {
         }
       }
 
-      onStage?.(`Withdrawing ${fundingPlan.amountFormatted} ${fundingPlan.symbol} from Stellar ZK Vault (0 Gas)…`);
+      // Optional tiny XLM reserve top-up from C_vault -> G_owner so Classic G_owner can add the USDC trustline
+      if (
+        fundingPlan.usdcTrustlineXlmTopUpBaseUnits &&
+        BigInt(fundingPlan.usdcTrustlineXlmTopUpBaseUnits) > 0n &&
+        fundingPlan.nativeTokenContractId
+      ) {
+        onStage?.('Topping up Stellar USDC trustline reserve from your vault (0 Gas)…');
+        const topUpProof = await proveStellarWithdrawOnDevice({
+          ownerAddress: withdrawOwner,
+          vaultContractId: fundingPlan.vaultContractId,
+          tokenContractId: fundingPlan.nativeTokenContractId,
+          recipientAddress: activeStellarDeviceOwner.ownerAddress,
+          amountBaseUnits: BigInt(fundingPlan.usdcTrustlineXlmTopUpBaseUnits),
+          vaultVersion: 'v2',
+        });
+        const topUpRes = await backendFetch(
+          `${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ownerAddress: withdrawOwner,
+              tokenContractId: fundingPlan.nativeTokenContractId,
+              recipientAddress: activeStellarDeviceOwner.ownerAddress,
+              amountBaseUnits: fundingPlan.usdcTrustlineXlmTopUpBaseUnits,
+              decimals: 7,
+              symbol: 'XLM',
+              nonceHex: topUpProof.nonceHex,
+              ...(topUpProof.validUntil !== null ? { validUntil: topUpProof.validUntil } : {}),
+              proofAHex: topUpProof.proofAHex,
+              proofBHex: topUpProof.proofBHex,
+              proofCHex: topUpProof.proofCHex,
+              network: 'mainnet',
+            }),
+          }
+        );
+        const topUpJson = await topUpRes.json().catch(() => ({}));
+        if (!topUpRes.ok || !topUpJson?.ok) {
+          throw new Error(
+            topUpJson?.message ||
+              topUpJson?.error ||
+              'Could not top up XLM reserve for Stellar USDC trustline.'
+          );
+        }
+        await new Promise((r) => setTimeout(r, 1_500));
+      }
+
+      // Establish Classic Stellar USDC trustline on G_owner (0 Gas Fee-Bump) before withdrawing USDC SAC
+      if (fundingPlan.needsUsdcTrustlineFirst) {
+        onStage?.('Enabling official Stellar USDC trustline on your account (0 Gas)…');
+        const buildTrustRes = await backendFetch(
+          `${getBackendBaseUrl()}/api/stellar/vault/build-usdc-trustline`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ownerAddress: activeStellarDeviceOwner.ownerAddress,
+              network: 'mainnet',
+            }),
+          }
+        );
+        const builtTrust = await buildTrustRes.json().catch(() => ({}));
+        if (!buildTrustRes.ok || !builtTrust?.ok) {
+          throw new Error(
+            builtTrust?.message ||
+              builtTrust?.error ||
+              'Could not prepare Stellar USDC trustline setup.'
+          );
+        }
+        if (!builtTrust.alreadyHasTrustline && builtTrust.transactionXdr) {
+          const signedTrustXdr = signStellarTxOnDevice(
+            activeStellarDeviceOwner.keypair,
+            builtTrust.transactionXdr,
+            builtTrust.networkPassphrase
+          );
+          const relayTrustRes = await backendFetch(
+            `${getBackendBaseUrl()}/api/stellar/vault/relay-usdc-trustline`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                signedTransactionXdr: signedTrustXdr,
+                network: 'mainnet',
+              }),
+            }
+          );
+          const relayedTrust = await relayTrustRes.json().catch(() => ({}));
+          if (!relayTrustRes.ok || !relayedTrust?.ok) {
+            throw new Error(
+              relayedTrust?.message ||
+                relayedTrust?.error ||
+                'Stellar USDC trustline setup failed via 0-gas fee-bump.'
+            );
+          }
+          await new Promise((r) => setTimeout(r, 1_500));
+        }
+      }
+
+      // Initialize non-native token policy (e.g. USDC) on device-owned Stellar ZK Vault if missing
+      if (
+        fundingPlan.needsTokenPolicyInit &&
+        fundingPlan.symbol.toUpperCase() !== 'XLM' &&
+        withdrawOwner === activeStellarDeviceOwner.ownerAddress
+      ) {
+        const neededUi = Math.max(1, Number(fundingPlan.amountFormatted || 0));
+        onStage?.(`Enabling ${fundingPlan.symbol} policy on your Stellar ZK Vault (0 Gas)…`);
+        const buildPolRes = await backendFetch(
+          `${getBackendBaseUrl()}/api/stellar/vault/build-token-policy`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ownerAddress: activeStellarDeviceOwner.ownerAddress,
+              tokenContractId: fundingPlan.tokenContractId,
+              decimals: fundingPlan.decimals,
+              maxTxUi: Math.max(25, Math.ceil(neededUi * 4)),
+              dailyCapUi: Math.max(100, Math.ceil(neededUi * 10)),
+              paused: false,
+              network: 'mainnet',
+            }),
+          }
+        );
+        const builtPol = await buildPolRes.json().catch(() => ({}));
+        if (buildPolRes.ok && builtPol?.transactionXdr) {
+          const signedPolXdr = signStellarTxOnDevice(
+            activeStellarDeviceOwner.keypair,
+            builtPol.transactionXdr,
+            builtPol.networkPassphrase
+          );
+          const relayPolRes = await backendFetch(
+            `${getBackendBaseUrl()}/api/stellar/vault/relay-fee-bump`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                signedTransactionXdr: signedPolXdr,
+                network: 'mainnet',
+              }),
+            }
+          );
+          const relayPolJson = await relayPolRes.json().catch(() => ({}));
+          if (!relayPolRes.ok || !relayPolJson?.ok) {
+            throw new Error(
+              relayPolJson?.message ||
+                relayPolJson?.error ||
+                `Could not enable ${fundingPlan.symbol} policy on Stellar ZK Vault.`
+            );
+          }
+          await new Promise((r) => setTimeout(r, 1_500));
+        }
+      }
+
+      const withdrawAmountBaseUnits =
+        fundingPlan.vaultWithdrawAmountBaseUnits || fundingPlan.amountBaseUnits;
+      const withdrawAmountFormatted =
+        withdrawAmountBaseUnits !== fundingPlan.amountBaseUnits
+          ? (Number(withdrawAmountBaseUnits) / 10 ** fundingPlan.decimals)
+              .toFixed(6)
+              .replace(/\.?0+$/, '')
+          : fundingPlan.amountFormatted;
+
+      onStage?.(`Withdrawing ${withdrawAmountFormatted} ${fundingPlan.symbol} from Stellar ZK Vault (0 Gas)…`);
       const proof = await proveStellarWithdrawOnDevice({
         ownerAddress: withdrawOwner,
         vaultContractId: fundingPlan.vaultContractId,
         tokenContractId: fundingPlan.tokenContractId,
         recipientAddress: activeStellarDeviceOwner.ownerAddress,
-        amountBaseUnits: BigInt(fundingPlan.amountBaseUnits),
+        amountBaseUnits: BigInt(withdrawAmountBaseUnits),
         vaultVersion: 'v2',
       });
       const wdRes = await backendFetch(`${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`, {
@@ -1427,7 +1595,7 @@ export async function executeNearIntentsFundingPlan(params: {
           ownerAddress: withdrawOwner,
           tokenContractId: fundingPlan.tokenContractId,
           recipientAddress: activeStellarDeviceOwner.ownerAddress,
-          amountBaseUnits: fundingPlan.amountBaseUnits,
+          amountBaseUnits: withdrawAmountBaseUnits,
           decimals: fundingPlan.decimals,
           symbol: fundingPlan.symbol,
           nonceHex: proof.nonceHex,

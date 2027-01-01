@@ -261,9 +261,11 @@ export async function executeStellarPrepareZkTransfer(args: StellarPrepareZkTran
       });
     }
 
-    // Mainnet AI Auto-Bridge via NEAR Intents 1Click:
+    // Mainnet AI Auto-Funding via NEAR Intents 1Click:
     // 1. If sender's Classic G... account already holds enough XLM/USDC on Stellar, delivers from there (0 Sui spent).
-    // 2. Otherwise bridges DIRECTLY from sender's Sui USDC/SUI -> recipient's Classic Stellar G... address in 1 hop!
+    // 2. If sender's Stellar ZK Vault or Classic G... holds the OTHER Stellar asset (USDC when sending XLM, or XLM when sending USDC),
+    //    swaps Stellar USDC <-> XLM via NEAR Intents 1Click directly to recipient (0 Sui spent).
+    // 3. Otherwise bridges DIRECTLY from sender's Sui USDC/SUI (or LOFI/other Sui tokens via 1-PTB atomic top-up) -> recipient in 1 hop!
     if (
       network === 'mainnet' &&
       getSuiNetwork() === 'mainnet' &&
@@ -271,29 +273,65 @@ export async function executeStellarPrepareZkTransfer(args: StellarPrepareZkTran
       (recipientClassicG || (snap?.vaultContractId && deviceOwnerG && isValidStellarAccountId(deviceOwnerG))) &&
       user
     ) {
+      const otherTokenContractId = symbol === 'XLM' ? envCfg.usdcSacId : envCfg.nativeSacId;
+      const otherTokenRow = otherTokenContractId
+        ? snap?.tokens.find((t) => t.contractId === otherTokenContractId)
+        : undefined;
+      const existingVaultOtherAssetBalance = Number(otherTokenRow?.vaultAmount ?? 0);
+      const otherAssetTokenPolicy = otherTokenRow?.tokenPolicy
+        ? {
+            exists: Boolean(otherTokenRow.tokenPolicy.exists),
+            paused: Boolean(otherTokenRow.tokenPolicy.paused),
+            maxTx: Number(otherTokenRow.tokenPolicy.maxTx ?? 0),
+            remainingDaily: Number(otherTokenRow.tokenPolicy.remainingDaily ?? 0),
+          }
+        : null;
+
       const suiPortfolio = await getIWalletVaultPortfolio().catch(() => null);
       const suiVaultId =
         suiPortfolio?.identityId || ctx?.vaultId || user.agentId || '';
       const suiUsdcBalance = Number(suiPortfolio?.usdc?.balanceHuman ?? 0);
       const suiNativeBalance = Number(suiPortfolio?.sui?.totalAvailableSui ?? 0);
+      const suiOtherTokens = (suiPortfolio?.tokens || [])
+        .filter((t) => Number(t.balanceHuman || 0) > 0 && Boolean(t.coinType))
+        .map((t) => ({
+          symbol: String(t.symbol || '').trim().toUpperCase(),
+          coinType: String(t.coinType || '').trim(),
+          decimals: Number.isFinite(Number(t.decimals)) ? Number(t.decimals) : 9,
+          balanceRaw: BigInt(t.balanceRaw || '0'),
+          balanceHuman: Number(t.balanceHuman || 0),
+        }))
+        .filter((t) => t.symbol && t.symbol !== 'SUI' && t.symbol !== 'USDC' && t.balanceRaw > 0n);
 
-      if (suiVaultId && /^0x[0-9a-fA-F]{16,64}$/.test(suiVaultId)) {
+      const hasValidSuiVault = /^0x[0-9a-fA-F]{16,64}$/.test(suiVaultId);
+      const hasStellarFundingCandidate = Boolean(
+        deviceOwnerG && isValidStellarAccountId(deviceOwnerG)
+      );
+
+      if (hasValidSuiVault || hasStellarFundingCandidate) {
         const autoPlan = await nearIntentsServiceSingleton.planStellarAutoBridgeFromSui({
           user,
           principalKey: getAuthPrincipalKey(user),
           suiVaultId,
           suiUsdcBalance,
           suiNativeBalance,
+          suiOtherTokens,
           vaultOwnerAddress: owner,
           bridgeLandingAddressG: deviceOwnerG,
           vaultContractId: snap?.vaultContractId || null,
           vaultExists: Boolean(snap?.exists && snap?.vault),
           existingVaultBalance,
+          existingVaultOtherAssetBalance,
+          otherAssetTokenPolicy,
           tokenContractId,
           symbol,
           decimals,
           tokenPolicyExists: policyReady,
           transferAmountUi: amountUi,
+          amountUsd:
+            typeof args.amountUsd === 'number' && Number.isFinite(args.amountUsd) && args.amountUsd > 0
+              ? args.amountUsd
+              : null,
           finalRecipientAddress: recipient,
           finalRecipientClassicG: recipientClassicG,
           finalRecipientHandle: recipientHandle,
