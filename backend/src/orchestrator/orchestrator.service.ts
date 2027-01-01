@@ -639,7 +639,7 @@ export class OrchestratorService implements OnModuleDestroy {
     const isPasskeyPending =
       (pendingOwnerSend?.mode === 'prepared' ||
         Boolean(pendingTrustedRecipient) ||
-        pendingPolicyBudget?.mode === 'prepared') &&
+        Boolean(pendingPolicyBudget)) &&
       receipts.length === 0;
     const isDeviceZkPending =
       (pendingZkIntents.length > 0 ||

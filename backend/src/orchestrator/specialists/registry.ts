@@ -1046,14 +1046,16 @@ export class SpecialistRegistry {
                   fromAsset: swapReq.fromAsset,
                   amount: swapReq.amount,
                 });
-                const pendingPolicyBudget = await buildPendingPolicyBudgetOffer({
-                  symbol: details.symbol || swapReq.fromAsset,
-                  requestedAmount: details.requestedAmount ?? swapReq.amount,
-                  usdValue: details.usdValue,
-                  existingUsdcCap: details.existingUsdcCap,
-                  needsOnChainSync: details.needsOnChainSync,
-                  resumeRequest: ctx.task.goal,
-                });
+                const pendingPolicyBudget = await runWithExecutionContext(execCtx, () =>
+                  buildPendingPolicyBudgetOffer({
+                    symbol: details.symbol || swapReq.fromAsset,
+                    requestedAmount: details.requestedAmount ?? swapReq.amount,
+                    usdValue: details.usdValue,
+                    existingUsdcCap: details.existingUsdcCap,
+                    needsOnChainSync: details.needsOnChainSync,
+                    resumeRequest: ctx.task.goal,
+                  })
+                );
                 const preparedCardNote =
                   details.needsOnChainSync && pendingPolicyBudget.mode === 'prepared'
                     ? ` I prepared a 1-tap Passkey sync keeping your existing ${pendingPolicyBudget.budgetCapHuman} ${pendingPolicyBudget.symbol} spending cap — tap "Authorize with Passkey" once to activate all-token coverage on-chain.`

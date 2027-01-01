@@ -744,10 +744,10 @@ export function detectDirectSingleCommitFastLane(
     }
   }
 
-  // 1C. Direct single swap-all ("Swap all my LOFI to USDC", "Please swap all the LOFI to USDC",
+  // 1C. Direct single swap-all ("Swap all my LOFI to USDC", "Swap the LOFI to USDC", "Please swap all the LOFI to USDC",
   //     "Convert 100% of my LOFI into USDC", "Please swap all the LOFI together" with recent destination)
   const swapAllPairMatch = clean.match(
-    /^(?:please\s+)?(?:swap|convert|exchange|sell)\s+(?:(?:(?:100%|all)(?:\s+of)?|entire|full|whole|max(?:imum)?)\s+(?:my\s+|the\s+|remaining\s+)?|(?:my\s+|the\s+)(?:entire|full|whole|remaining)\s+)\$?([a-z0-9]{2,12})(?:\s+(?:tokens?|balance|holdings?))?(?:\s+together)?\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})(?:\s+on\s+(deepbook|curve|launchpad))?(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
+    /^(?:please\s+)?(?:swap|convert|exchange|sell)\s+(?:(?:(?:100%|all)(?:\s+of)?|entire|full|whole|max(?:imum)?)\s+(?:my\s+|the\s+|remaining\s+)?|(?:my\s+|the\s+)(?:(?:entire|full|whole|remaining)\s+)?)\$?([a-z0-9]{2,12})(?:\s+(?:tokens?|balance|holdings?))?(?:\s+together)?\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})(?:\s+on\s+(deepbook|curve|launchpad))?(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
   );
   if (swapAllPairMatch) {
     const fromAsset = swapAllPairMatch[1]!.toUpperCase();
