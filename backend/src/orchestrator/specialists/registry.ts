@@ -197,10 +197,103 @@ interface ParsedSwapIntent extends Omit<SwapRequest, 'amount'> {
   targetAmount?: number;
 }
 
-function parseSwapInputs(ctx: SpecialistRunContext): ParsedSwapIntent | null {
+const HISTORY_SWAP_TOKEN_RE =
+  /\b(?:SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|SCA|BLUB|HIPPO|SEND|TURBOS|FLOWX|AFSUI|HASUI|VSUI)\b|\$([A-Za-z][A-Za-z0-9]{1,10})\b/gi;
+
+const NON_SWAP_ASSET_WORDS = new Set([
+  'TOKEN', 'TOKENS', 'COIN', 'COINS', 'ASSET', 'ASSETS', 'IT', 'THAT', 'THIS', 'THE', 'MY', 'YOUR',
+  'SOME', 'ALL', 'MORE', 'USD', 'NGN', 'NAIRA', 'MIST', 'UNITS', 'CAP', 'LIMIT', 'BUDGET', 'BALANCE',
+  'AND', 'OR', 'TO', 'INTO', 'FOR', 'FROM', 'WITH', 'OUT', 'BACK', 'NOW', 'THEN', 'HERE', 'THERE',
+  'MUCH', 'MANY', 'HOW', 'WHICH', 'WHAT', 'WOULD', 'YOU', 'LIKE', 'WANT', 'PLEASE', 'AGAIN', 'INSTEAD',
+]);
+
+function isValidSwapAssetSymbol(raw: string): boolean {
+  const sym = String(raw || '').replace(/^\$/, '').trim().toUpperCase();
+  return sym.length >= 2 && sym.length <= 12 && !NON_SWAP_ASSET_WORDS.has(sym) && /^[A-Z][A-Z0-9]{1,11}$/.test(sym);
+}
+
+/**
+ * Resolves an omitted source or destination token for elliptical multi-turn swap follow-ups
+ * (e.g. Turn 1: "swap LOFI" or "200 LOFI exceeds cap" -> Turn 2: "swap 200 of that token to USDC")
+ * strictly when recent conversation history names an unambiguous focal token.
+ */
+function inferMissingSwapAssetFromHistory(
+  history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }> | undefined,
+  opts: { excludeSymbol: string; wantSide: 'from' | 'to' }
+): string | null {
+  if (!Array.isArray(history) || history.length === 0) return null;
+  const exclude = opts.excludeSymbol.trim().toUpperCase();
+  const recent = history.slice(-10);
+
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const turn = recent[i];
+    const content = String(turn?.content || '').trim();
+    if (!content) continue;
+
+    // 1. Explicit directional swap/convert mention in recent turn (e.g. "swap LOFI to USDC", "convert 200 LOFI into USDC")
+    const dirMatch = content.match(
+      /\b(?:swap|swapping|convert|converting|exchange)\s+(?:(?:my|some|the|\d+(?:\.\d+)?)\s+)?\$?([a-z0-9]{2,12})\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})\b/i
+    );
+    if (dirMatch) {
+      const fromCand = dirMatch[1]!.toUpperCase();
+      const toCand = dirMatch[2]!.toUpperCase();
+      if (opts.wantSide === 'from' && isValidSwapAssetSymbol(fromCand) && fromCand !== exclude) {
+        return fromCand;
+      }
+      if (opts.wantSide === 'to' && isValidSwapAssetSymbol(toCand) && toCand !== exclude) {
+        return toCand;
+      }
+    }
+
+    // 2. Explicit single-token budget / swap / sell / price focus turn (e.g. "200 LOFI exceeds...",
+    //    "How much LOFI would you like to swap?", "I want to swap LOFI", "update my LOFI budget")
+    if (opts.wantSide === 'from') {
+      const focalMatch = content.match(
+        /\b(?:how\s+much|swap(?:ping)?|convert(?:ing)?|sell(?:ing)?|requested\s+[0-9,.]+|dedicated|update\s+(?:my|your|the))\s+(?:(?:my|your|the|some|all\s+of\s+my|[0-9][0-9,.]*)\s+)?\$?(SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|SCA|BLUB|HIPPO|SEND|TURBOS|FLOWX|AFSUI|HASUI|VSUI|\$[A-Za-z][A-Za-z0-9]{1,10})\b/i
+      );
+      if (focalMatch) {
+        const cand = focalMatch[1]!.replace(/^\$/, '').toUpperCase();
+        if (isValidSwapAssetSymbol(cand) && cand !== exclude) {
+          return cand;
+        }
+      }
+    } else {
+      const toMatch = content.match(
+        /\b(?:to|into|for)\s+\$?(SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|BLUB|HIPPO)\b/i
+      );
+      if (toMatch) {
+        const cand = toMatch[1]!.toUpperCase();
+        if (isValidSwapAssetSymbol(cand) && cand !== exclude) {
+          return cand;
+        }
+      }
+    }
+
+    // 3. Unambiguous single known token in a turn (skip multi-token balance lists so we never guess!)
+    const distinctInTurn = new Set<string>();
+    for (const m of content.matchAll(HISTORY_SWAP_TOKEN_RE)) {
+      const sym = String(m[1] || m[0] || '')
+        .replace(/^\$/, '')
+        .trim()
+        .toUpperCase();
+      if (isValidSwapAssetSymbol(sym) && sym !== exclude) {
+        distinctInTurn.add(sym);
+      }
+    }
+    if (distinctInTurn.size === 1) {
+      return [...distinctInTurn][0]!;
+    }
+  }
+
+  return null;
+}
+
+export function parseSwapInputs(ctx: Pick<SpecialistRunContext, 'task' | 'history'>): ParsedSwapIntent | null {
   const inputs = ctx.task.inputs || {};
-  let fromAsset = String(inputs.fromAsset || inputs.from || '').trim();
-  let toAsset = String(inputs.toAsset || inputs.to || '').trim();
+  let fromAsset = String(inputs.fromAsset || inputs.from || '').trim().toUpperCase();
+  let toAsset = String(inputs.toAsset || inputs.to || '').trim().toUpperCase();
+  if (fromAsset && !isValidSwapAssetSymbol(fromAsset)) fromAsset = '';
+  if (toAsset && !isValidSwapAssetSymbol(toAsset)) toAsset = '';
   const rawAmount = Number(inputs.amount);
   const rawTarget = Number(inputs.targetAmount ?? inputs.buyAmount ?? inputs.desiredOutput);
   let amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined;
@@ -211,34 +304,72 @@ function parseSwapInputs(ctx: SpecialistRunContext): ParsedSwapIntent | null {
     const swapM = goal.match(
       /\b(?:swap|convert|exchange)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})\b/i
     );
-    if (swapM) {
+    if (swapM && isValidSwapAssetSymbol(swapM[2]!) && isValidSwapAssetSymbol(swapM[3]!)) {
       amount = amount ?? Number(swapM[1]);
       fromAsset = fromAsset || swapM[2]!.toUpperCase();
       toAsset = toAsset || swapM[3]!.toUpperCase();
     } else {
-      const buyM = goal.match(
-        /\b(?:buy|purchase)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+(?:with|using)\s+\$?([a-z0-9]{2,12}))?\b/i
+      // Elliptical multi-turn swap: "swap 200 of that token to USDC" / "convert 200 to USDC" / "200 to USDC"
+      const ellipticalToM = goal.match(
+        /(?:\b(?:swap|swapping|convert|converting|exchange)\s+)?([0-9]+(?:\.[0-9]+)?)\s*(?:(?:of\s+)?(?:that|this|the|my)\s+(?:token|coin|asset)\s+|of\s+it\s+)?(?:to|into|for)\s+\$?([a-z0-9]{2,12})\b/i
       );
-      if (buyM) {
-        const buySym = buyM[2]!.toUpperCase();
-        targetAmount = targetAmount ?? Number(buyM[1]);
-        toAsset = toAsset || buySym;
-        fromAsset = fromAsset || (buyM[3]?.toUpperCase() || (buySym === 'SUI' ? 'USDC' : 'SUI'));
+      if (ellipticalToM && isValidSwapAssetSymbol(ellipticalToM[2]!)) {
+        amount = amount ?? Number(ellipticalToM[1]);
+        toAsset = toAsset || ellipticalToM[2]!.toUpperCase();
       } else {
-        const sellM = goal.match(
-          /\bsell\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+(?:for|to|into)\s+\$?([a-z0-9]{2,12}))?\b/i
+        const buyM = goal.match(
+          /\b(?:buy|purchase)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+(?:with|using)\s+\$?([a-z0-9]{2,12}))?\b/i
         );
-        if (sellM) {
-          const sellSym = sellM[2]!.toUpperCase();
-          amount = amount ?? Number(sellM[1]);
-          fromAsset = fromAsset || sellSym;
-          toAsset = toAsset || (sellM[3]?.toUpperCase() || (sellSym === 'SUI' ? 'USDC' : 'SUI'));
+        if (buyM && isValidSwapAssetSymbol(buyM[2]!)) {
+          const buySym = buyM[2]!.toUpperCase();
+          targetAmount = targetAmount ?? Number(buyM[1]);
+          toAsset = toAsset || buySym;
+          fromAsset = fromAsset || (buyM[3]?.toUpperCase() || (buySym === 'SUI' ? 'USDC' : 'SUI'));
+        } else {
+          const sellM = goal.match(
+            /\bsell\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+(?:for|to|into)\s+\$?([a-z0-9]{2,12}))?\b/i
+          );
+          if (sellM && isValidSwapAssetSymbol(sellM[2]!)) {
+            const sellSym = sellM[2]!.toUpperCase();
+            amount = amount ?? Number(sellM[1]);
+            fromAsset = fromAsset || sellSym;
+            toAsset = toAsset || (sellM[3]?.toUpperCase() || (sellSym === 'SUI' ? 'USDC' : 'SUI'));
+          } else {
+            // Partial swap specifying only amount + source token ("swap 200 LOFI")
+            const partialFromM = goal.match(
+              /\b(?:swap|swapping|convert|converting|exchange)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\b/i
+            );
+            if (partialFromM && isValidSwapAssetSymbol(partialFromM[2]!)) {
+              amount = amount ?? Number(partialFromM[1]);
+              fromAsset = fromAsset || partialFromM[2]!.toUpperCase();
+            }
+          }
         }
       }
     }
   }
 
-  if (!fromAsset || !toAsset || (amount === undefined && targetAmount === undefined)) {
+  // Resolve omitted side from recent conversation history when unambiguous
+  if (!fromAsset && toAsset && (amount !== undefined || targetAmount !== undefined)) {
+    const inferred = inferMissingSwapAssetFromHistory(ctx.history, {
+      excludeSymbol: toAsset,
+      wantSide: 'from',
+    });
+    if (inferred) fromAsset = inferred;
+  } else if (fromAsset && !toAsset && (amount !== undefined || targetAmount !== undefined)) {
+    const inferred = inferMissingSwapAssetFromHistory(ctx.history, {
+      excludeSymbol: fromAsset,
+      wantSide: 'to',
+    });
+    if (inferred) toAsset = inferred;
+  }
+
+  if (
+    !fromAsset ||
+    !toAsset ||
+    fromAsset === toAsset ||
+    (amount === undefined && targetAmount === undefined)
+  ) {
     return null;
   }
   return {

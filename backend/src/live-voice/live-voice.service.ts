@@ -154,6 +154,19 @@ function isHistoricalBalanceQuoteTurn(text: string): boolean {
   return HISTORICAL_BALANCE_QUOTE_RE.test(clean);
 }
 
+function extractBalanceSnapshotSymbols(text: string): string[] {
+  const found = new Set<string>();
+  const re =
+    /\b\d+(?:,\d{3})*(?:\.\d+)?\s*(SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|SCA|BLUB|HIPPO|SEND|AFSUI|HASUI|VSUI|SOL|JUP|BONK|WIF|XLM|NEAR|[A-Z]{2,10})\b/g;
+  for (const m of String(text || '').matchAll(re)) {
+    const sym = String(m[1] || '').trim().toUpperCase();
+    if (sym && !/^(?:AND|THE|FOR|USD|NGN|MIST|RAW|UNITS|TX|TXS)$/.test(sym)) {
+      found.add(sym);
+    }
+  }
+  return [...found].slice(0, 8);
+}
+
 /**
  * Formats recent SQL/Studio conversation history into clean alternating Gemini `user` / `model`
  * turns suitable for `session.sendClientContent({ turns, turnComplete: false })` upon connect,
@@ -162,7 +175,7 @@ function isHistoricalBalanceQuoteTurn(text: string): boolean {
  */
 export function buildGeminiLiveSeedTurns(
   history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
-  maxTurns = 10
+  maxTurns = 16
 ): GeminiLiveTurnContent[] {
   if (!Array.isArray(history) || history.length === 0) return [];
   const merged: GeminiLiveTurnContent[] = [];
@@ -172,16 +185,20 @@ export function buildGeminiLiveSeedTurns(
     if (!raw) continue;
     const role: 'user' | 'model' = item.role === 'user' ? 'user' : 'model';
     const userSafeRaw = role === 'model' ? sanitizeUserFacingReply(raw) : raw;
-    const rawSanitized = sanitizeForSpeech(userSafeRaw).slice(0, 320).trim();
+    const rawSanitized = sanitizeForSpeech(userSafeRaw).slice(0, 420).trim();
     if (!rawSanitized) continue;
-    const sanitized =
-      role === 'model' && isHistoricalBalanceQuoteTurn(rawSanitized)
-        ? '[historical balance snapshot — call execute_iwallet_action for live Sui balances]'
-        : rawSanitized;
+    let sanitized = rawSanitized;
+    if (role === 'model' && isHistoricalBalanceQuoteTurn(rawSanitized)) {
+      const syms = extractBalanceSnapshotSymbols(userSafeRaw);
+      sanitized =
+        syms.length > 0
+          ? `[historical balance snapshot (tokens: ${syms.join(', ')}) — call execute_iwallet_action for live Sui balances]`
+          : '[historical balance snapshot — call execute_iwallet_action for live Sui balances]';
+    }
     const prev = merged[merged.length - 1];
     if (prev && prev.role === role) {
       prev.parts[0] = {
-        text: `${prev.parts[0]?.text || ''} ${sanitized}`.trim().slice(0, 360),
+        text: `${prev.parts[0]?.text || ''} ${sanitized}`.trim().slice(0, 480),
       };
     } else {
       merged.push({
@@ -417,12 +434,14 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bse\s+nd\b/gi, 'send')
     .replace(/\bup\s+da\s+te\b/gi, 'update')
     .replace(/\bup\s+date\b/gi, 'update')
-    .replace(/\bto\s+ken\b/gi, 'token')
+    .replace(/\b(?:to\s+ken|too\s+k\s*in|too\s+ken)\b/gi, 'token')
+    .replace(/\b(?:to\s+kens|too\s+k\s*ins|too\s+kens)\b/gi, 'tokens')
     .replace(/\bbud\s+get\b/gi, 'budget')
     .replace(/\bli\s+mit\b/gi, 'limit')
     .replace(/\bpass\s+key\b/gi, 'passkey')
     .replace(/\bap\s+prove\b/gi, 'approve')
-    .replace(/\blo\s+fi\b/gi, 'LOFI')
+    .replace(/\b(?:lo\s+fi|low\s+fi|lo\s+fee)\b/gi, 'LOFI')
+    .replace(/\b(?:bit\s+coin|bi\s+t\s*coin)\b/gi, 'BTC')
     .replace(/\bequi\s*vale\s*nt\b/gi, 'equivalent')
     .replace(/\bwha\s+tever\b/gi, 'whatever')
     .replace(/\bche\s+ck\b/gi, 'check')
@@ -438,6 +457,7 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bcompa\s*rab\s*les\b/gi, 'comparables')
     .replace(/\bswa\s+pp?ing\b/gi, 'swapping')
     .replace(/\bswa\s+p\b/gi, 'swap')
+    .replace(/\bcon\s+vert\b/gi, 'convert')
     .replace(/\bqu\s+ote\b/gi, 'quote')
     .replace(/\bbad\s+(?:co\s*at|quo\s*te|code)\b/gi, 'bad quote')
     .replace(/\bau\s+dit\b/gi, 'audit')
@@ -461,13 +481,22 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
       (_m, w: string) => `${Number(SPOKEN_DIGIT_WORDS[w.toLowerCase()] ?? w) * 100} `
     )
     .replace(/\b(?:x\s+l\s+m|ex\s+el\s+em|x\s+lm|xl\s+m)\b/gi, 'XLM')
-    .replace(/\bu\s+s\s+d\s+c\b/gi, 'USDC')
+    .replace(/\b(?:u\s+s\s+d\s+c|u\s*s\s*d\s+see|usd\s+c|you\s+s\s+d\s+c)\b/gi, 'USDC')
     .replace(/\bu\s+s\s+d\s+t\b/gi, 'USDT')
     .replace(/\bs\s+u\s+i\b/gi, 'SUI')
     .replace(/\bs\s+o\s+l\b/gi, 'SOL')
     .replace(/\bb\s+t\s+c\b/gi, 'BTC')
     .replace(/\be\s+t\s+h\b/gi, 'ETH')
     .replace(/\b(?:sle\s*eve|su\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
+    // Repair common swap/transfer ASR garbles like "swa p 2 00 of that token two years you see" -> "swap 200 of that token to USDC"
+    .replace(
+      /\b(swap|swapping|convert|converting|exchange|send|transfer|pay|buy|sell|budget|cap|limit|to|for|raise|set)\s+(\d{1,3})\s+(00|000)\b(?!\s*bad\s+quote\b)/gi,
+      (_m, verb: string, head: string, zeros: string) => `${verb} ${head}${zeros}`
+    )
+    .replace(
+      /\b(?:two|to|in\s+to|into)\s+(?:years?\s+you\s+see|you\s+s\s+d\s+c|usd\s+see|u\s+s\s+d\s+see)\b/gi,
+      'to USDC'
+    )
     // Split compact `<amount><ticker>` tokens like "1xlm" -> "1 XLM", "2.5sui" -> "2.5 SUI", "200lofi" -> "200 LOFI"
     .replace(
       /\b(\d+(?:\.\d+)?)(xlm|sui|sol|usdc|usdt|btc|eth|jup|bonk|wif|deep|wal|lofi|blue|cetus|navx|blub)\b/gi,
@@ -750,7 +779,125 @@ export function isSkippedActionableLiveVoiceTurn(
   ) {
     return true;
   }
+  // Catch elliptical swap/convert follow-ups right after a recent swap/token mention (e.g.
+  // "swap 200 of that token to USDC", "convert 200 to USDC", "200 to USDC") when Gemini Live
+  // answers verbally instead of calling `execute_iwallet_action`.
+  if (
+    /\b(?:swap|swapping|convert|converting|exchange)\b[^.?!]{0,45}\b(?:\d+(?:\.\d+)?|that\s+token|this\s+token|the\s+token|it|all\s+of\s+it|usdc|sui|lofi|btc|wbtc|eth|deep|wal|cetus|blue|navx|blub|hippo|usdt|dbusdc)\b/i.test(
+      cleanUser
+    )
+  ) {
+    return true;
+  }
   return EXPLICIT_LIVE_ACTION_REQUEST_RE.test(cleanUser);
+}
+
+const LIVE_KNOWN_TOKEN_CUE_RE =
+  /\b(?:SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|SCA|BLUB|HIPPO|SEND|TURBOS|FLOWX|AFSUI|HASUI|VSUI|SOL|JUP|BONK|WIF|RAY|JTO|ORCA|JITOSOL|XLM|NEAR|ADA|BNB|AVAX|DOGE|XRP)\b|\$([A-Za-z][A-Za-z0-9]{1,10})\b/gi;
+
+const LIVE_RECIPIENT_CUE_RE =
+  /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{16,64}\b|\b[GC][A-Z2-7]{55}\b)/gi;
+
+const LIVE_NUMERIC_CUE_RE = /\b\d+(?:\.\d+)?\b/g;
+
+function extractFinancialCues(text: string): {
+  tokens: Set<string>;
+  numbers: Set<string>;
+  recipients: Set<string>;
+} {
+  const clean = String(text || '');
+  const tokens = new Set<string>();
+  for (const m of clean.matchAll(LIVE_KNOWN_TOKEN_CUE_RE)) {
+    const sym = String(m[1] || m[0] || '')
+      .replace(/^\$/, '')
+      .trim()
+      .toUpperCase();
+    if (sym) tokens.add(sym);
+  }
+  // Also recognize explicit `<amount> <ticker>` tokens in swap/transfer/budget context
+  // (e.g. "swap 200 PEPE to USDC" where PEPE isn't in the static list)
+  const genericAmtTokenRe =
+    /\b\d+(?:\.\d+)?\s+\$?([A-Za-z][A-Za-z0-9]{1,10})\b/g;
+  const nonTokenWords = new Set([
+    'TO', 'INTO', 'FOR', 'OF', 'IN', 'ON', 'AT', 'BY', 'FROM', 'WITH', 'AND', 'OR',
+    'THE', 'THAT', 'THIS', 'MY', 'YOUR', 'TOKEN', 'TOKENS', 'COIN', 'COINS',
+    'PERCENT', 'DOLLARS', 'NAIRA', 'DAYS', 'HOURS', 'MINUTES', 'WEEKS', 'MONTHS', 'YEARS',
+    'TIMES', 'BAD', 'QUOTE', 'SLIPPAGE', 'DEVIATION', 'NFTS', 'NFT', 'MORE', 'LESS',
+  ]);
+  for (const m of clean.matchAll(genericAmtTokenRe)) {
+    const sym = String(m[1] || '').trim().toUpperCase();
+    if (sym && !nonTokenWords.has(sym)) {
+      tokens.add(sym);
+    }
+  }
+  const numbers = new Set<string>();
+  for (const m of clean.matchAll(LIVE_NUMERIC_CUE_RE)) {
+    numbers.add(String(Number(m[0])));
+  }
+  const recipients = new Set<string>();
+  for (const m of clean.matchAll(LIVE_RECIPIENT_CUE_RE)) {
+    recipients.add(m[0]!.toLowerCase());
+  }
+  return { tokens, numbers, recipients };
+}
+
+/**
+ * Reconciles the user's spoken ASR transcript (`spokenPrefix`) against Gemini Live's
+ * `execute_iwallet_action({ request })` paraphrase (`rawArgsRequest`) so:
+ * 1. If Gemini Live dropped a token symbol, amount, or recipient the user explicitly said
+ *    (e.g. user said "swap 200 LOFI to USDC" -> Gemini sent "swap 200 to USDC"), we NEVER lose `LOFI`.
+ * 2. If ASR garbled a token/pair that Gemini Live's native audio model understood cleanly
+ *    (e.g. ASR "swap 200 of that token" -> Gemini sent "swap 200 LOFI to USDC"), we keep Gemini's richer request.
+ * 3. If BOTH sides have complementary financial cues (e.g. speech kept `LOFI` while Gemini heard `USDC`),
+ *    we merge them cleanly into a single executable instruction.
+ */
+export function resolveBestLiveActionRequest(
+  spokenPrefix: string,
+  rawArgsRequest: string
+): string {
+  const spoken = String(spokenPrefix || '').trim();
+  const argsReq = String(rawArgsRequest || '').trim();
+  if (!spoken) return argsReq;
+  if (!argsReq) return spoken;
+
+  const spokenCues = extractFinancialCues(spoken);
+  const argsCues = extractFinancialCues(argsReq);
+
+  const droppedTokens = [...spokenCues.tokens].filter((t) => !argsCues.tokens.has(t));
+  const droppedNumbers = [...spokenCues.numbers].filter((n) => !argsCues.numbers.has(n));
+  const droppedRecipients = [...spokenCues.recipients].filter((r) => !argsCues.recipients.has(r));
+
+  const addedTokens = [...argsCues.tokens].filter((t) => !spokenCues.tokens.has(t));
+  const addedNumbers = [...argsCues.numbers].filter((n) => !spokenCues.numbers.has(n));
+  const addedRecipients = [...argsCues.recipients].filter((r) => !spokenCues.recipients.has(r));
+
+  const spokenHasUnique =
+    droppedTokens.length > 0 || droppedNumbers.length > 0 || droppedRecipients.length > 0;
+  const argsHasUnique =
+    addedTokens.length > 0 || addedNumbers.length > 0 || addedRecipients.length > 0;
+
+  // Gemini dropped concrete financial cues from speech without adding any new ones -> keep verbatim speech!
+  if (spokenHasUnique && !argsHasUnique) {
+    return spoken;
+  }
+
+  // Complementary cues on both sides: e.g. spoken kept `LOFI`, Gemini heard `to USDC`
+  if (spokenHasUnique && argsHasUnique) {
+    if (droppedTokens.length === 1) {
+      const missingTok = droppedTokens[0]!;
+      const rewrittenSwap = argsReq.replace(
+        /\b(swap|convert|exchange)\s+([0-9]+(?:\.[0-9]+)?)\s+(?:(?:of\s+)?(?:that|this|the|my)\s+(?:token|coin|asset)\s+)?(to|into|for)\s+(\$?[A-Za-z][A-Za-z0-9]{1,10})\b/i,
+        (_m, verb: string, amt: string, prep: string, toSym: string) =>
+          `${verb} ${amt} ${missingTok} ${prep} ${toSym}`
+      );
+      if (rewrittenSwap !== argsReq) {
+        return rewrittenSwap;
+      }
+    }
+    return `${argsReq} (${spoken})`;
+  }
+
+  return argsReq;
 }
 
 const MUTATING_WORKER_INTENT_RE =
@@ -1198,9 +1345,9 @@ export function buildGeminiLiveConnectConfig(params: {
       },
     },
     contextWindowCompression: {
-      triggerTokens: '12000',
+      triggerTokens: '28000',
       slidingWindow: {
-        targetTokens: '6000',
+        targetTokens: '14000',
       },
     },
     tools: [
@@ -1350,7 +1497,12 @@ export class LiveVoiceSessionBridge {
   private pendingInputTranscript = '';
   private lastInterimInputTranscript = '';
   private pendingTypedUserText = '';
-  private lastEmittedUserSpeech: { text: string; atMs: number } | null = null;
+  private lastEmittedUserSpeech: {
+    text: string;
+    atMs: number;
+    hadAssistantTurnSince?: boolean;
+  } | null = null;
+  private hasRecordedLiveTurnInSession = false;
   private pendingOutputTranscript = '';
   private clientPlaybackSpeaking = false;
   private clientPlaybackEndedAtMs = 0;
@@ -1871,14 +2023,7 @@ export class LiveVoiceSessionBridge {
       this.pendingReplayArtifacts = [...snapshot.missedArtifacts];
     }
     if (Array.isArray(snapshot.conversationHistory) && snapshot.conversationHistory.length > 0) {
-      for (const turn of snapshot.conversationHistory.slice(-30)) {
-        const content = String(turn?.content || '').trim();
-        if (!content) continue;
-        const role: 'user' | 'assistant' = turn.role === 'user' ? 'user' : 'assistant';
-        const last = this.conversationHistory[this.conversationHistory.length - 1];
-        if (last && last.role === role && last.content === content) continue;
-        this.pushHistory(role, content);
-      }
+      this.seedConversationHistory(snapshot.conversationHistory, { source: 'recovery' });
     }
   }
 
@@ -1903,24 +2048,127 @@ export class LiveVoiceSessionBridge {
     return this.sessionResumptionHandle;
   }
 
+  private static normalizeTurnForMerge(content: string): string {
+    return String(content || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private static turnsMatchForMerge(
+    existing: { role: 'user' | 'assistant'; content: string },
+    incoming: { role: 'user' | 'assistant'; content: string }
+  ): boolean {
+    if (existing.role !== incoming.role) return false;
+    const a = LiveVoiceSessionBridge.normalizeTurnForMerge(existing.content);
+    const b = LiveVoiceSessionBridge.normalizeTurnForMerge(incoming.content);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // Match frontend-truncated turns (e.g. 400-600 chars) against 1200-char server entries,
+    // and match spoken transcripts ("I want to swap 200 LOFI to USDC") against tool args ("swap 200 LOFI to USDC")
+    const minLen = Math.min(a.length, b.length);
+    if (minLen >= 12) {
+      const prefixLen = Math.min(minLen, 260);
+      if (a.slice(0, prefixLen) === b.slice(0, prefixLen)) {
+        return true;
+      }
+      if (a.includes(b) || b.includes(a)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   seedConversationHistory(
-    turns: Array<{ role: 'user' | 'assistant'; content: string }>
+    turns: Array<{ role: 'user' | 'assistant'; content: string }>,
+    opts?: { source?: 'db' | 'recovery' | 'client_context' }
   ): void {
     if (!Array.isArray(turns) || turns.length === 0) return;
+    const cleaned: Array<{ role: 'user' | 'assistant'; content: string }> = [];
     for (const t of turns.slice(-30)) {
       const content = String(t?.content || '').trim();
       if (!content) continue;
       const role: 'user' | 'assistant' = t.role === 'user' ? 'user' : 'assistant';
+      const prev = cleaned[cleaned.length - 1];
+      if (prev && LiveVoiceSessionBridge.turnsMatchForMerge(prev, { role, content })) continue;
+      cleaned.push({ role, content });
+    }
+    if (cleaned.length === 0) return;
+
+    if (this.conversationHistory.length === 0) {
+      for (const item of cleaned) {
+        this.pushHistory(item.role, item.content, { markLiveTurn: false });
+      }
+      return;
+    }
+
+    // Suffix-aligned idempotent merge: locate the latest incoming turn already present
+    // in `this.conversationHistory` so repeated `client_context` / recovery hydrations
+    // NEVER re-append stale turns behind newer live voice turns.
+    let matchedIncomingIdx = -1;
+    let matchedExistingIdx = -1;
+    for (let i = cleaned.length - 1; i >= 0; i -= 1) {
+      const candidate = cleaned[i]!;
+      for (let j = this.conversationHistory.length - 1; j >= 0; j -= 1) {
+        if (LiveVoiceSessionBridge.turnsMatchForMerge(this.conversationHistory[j]!, candidate)) {
+          matchedIncomingIdx = i;
+          matchedExistingIdx = j;
+          break;
+        }
+      }
+      if (matchedIncomingIdx >= 0) break;
+    }
+
+    if (matchedIncomingIdx >= 0) {
+      // All incoming turns are already in `conversationHistory` (or older than newer live turns) -> no-op!
+      if (matchedIncomingIdx === cleaned.length - 1) {
+        return;
+      }
+      const trailingNew = cleaned.slice(matchedIncomingIdx + 1);
+      const existingAfterMatch = this.conversationHistory.slice(matchedExistingIdx + 1);
+      // If the server already advanced past `matchedExistingIdx` during this live session,
+      // never append a lagging client_context partial snapshot behind the server's newer assistant turn.
+      if (
+        opts?.source === 'client_context' &&
+        this.hasRecordedLiveTurnInSession &&
+        existingAfterMatch.length > 0
+      ) {
+        const hasNewAssistantAfterServer = trailingNew.some(
+          (item) =>
+            item.role === 'assistant' &&
+            !existingAfterMatch.some((ex) => LiveVoiceSessionBridge.turnsMatchForMerge(ex, item))
+        );
+        if (!hasNewAssistantAfterServer) {
+          return;
+        }
+      }
+      for (const item of trailingNew) {
+        const alreadyPresent = existingAfterMatch.some((ex) =>
+          LiveVoiceSessionBridge.turnsMatchForMerge(ex, item)
+        );
+        if (alreadyPresent) continue;
+        this.pushHistory(item.role, item.content, { markLiveTurn: false });
+      }
+      return;
+    }
+
+    // Zero overlap: during an active live session, ignore stale client_context snapshots
+    // that have zero overlap with the active voice turns so they cannot bury live context.
+    if (opts?.source === 'client_context' && this.hasRecordedLiveTurnInSession) {
+      return;
+    }
+
+    for (const item of cleaned) {
       const last = this.conversationHistory[this.conversationHistory.length - 1];
-      if (last && last.role === role && last.content === content) continue;
-      this.pushHistory(role, content);
+      if (last && LiveVoiceSessionBridge.turnsMatchForMerge(last, item)) continue;
+      this.pushHistory(item.role, item.content, { markLiveTurn: false });
     }
   }
 
   attachGeminiSession(session: GeminiLiveSessionLike, modelUsed: string, voiceName: string): void {
     this.geminiSession = session;
     if (this.conversationHistory.length > 0 && typeof session.sendClientContent === 'function') {
-      const geminiTurns = buildGeminiLiveSeedTurns(this.conversationHistory, 10);
+      const geminiTurns = buildGeminiLiveSeedTurns(this.conversationHistory, 16);
       if (geminiTurns.length > 0) {
         try {
           session.sendClientContent({
@@ -2049,14 +2297,14 @@ export class LiveVoiceSessionBridge {
       }
       if (Array.isArray(msg.recentChatTurns) && msg.recentChatTurns.length > 0) {
         const cleanTurns = msg.recentChatTurns
-          .slice(-16)
+          .slice(-20)
           .map((t: any) => ({
             role: t?.role === 'user' ? ('user' as const) : ('assistant' as const),
-            content: String(t?.content || '').trim().slice(0, 500),
+            content: String(t?.content || '').trim().slice(0, 600),
           }))
           .filter((t: { content: string }) => t.content.length > 0);
         if (cleanTurns.length > 0) {
-          this.seedConversationHistory(cleanTurns);
+          this.seedConversationHistory(cleanTurns, { source: 'client_context' });
           recordRecentChatTurnsInRam({
             userAddress: this.user.address,
             gmail: this.user.gmail,
@@ -2071,6 +2319,7 @@ export class LiveVoiceSessionBridge {
       const nowMs = Date.now();
       if (this.pendingOutputTranscript.trim()) {
         this.recordModelOutputForEchoFilter(this.pendingOutputTranscript, nowMs);
+        this.flushInterruptedTurnToHistory();
         this.pendingOutputTranscript = '';
       }
       this.clientPlaybackSpeaking = false;
@@ -2306,6 +2555,7 @@ export class LiveVoiceSessionBridge {
       if (sc.interrupted) {
         if (this.pendingOutputTranscript.trim()) {
           this.recordModelOutputForEchoFilter(this.pendingOutputTranscript, nowMs);
+          this.flushInterruptedTurnToHistory();
         }
         this.pendingOutputTranscript = '';
         this.sendToClient({ type: 'interrupted' });
@@ -2529,7 +2779,7 @@ export class LiveVoiceSessionBridge {
           this.emitFinalUserTranscript(cleanUser);
         }
         if (cleanAgent) {
-          if (!workerPending) {
+          if (!workerPending && !this.turnHandledToolCall) {
             this.pushHistory('assistant', cleanAgent);
           }
           this.sendToClient({
@@ -2545,6 +2795,9 @@ export class LiveVoiceSessionBridge {
         this.turnHandledToolCall = workerPending;
         if (!workerPending) {
           this.turnAudioChunksSent = 0;
+          if (this.lastEmittedUserSpeech && (cleanAgent || this.conversationHistory.length > 0)) {
+            this.lastEmittedUserSpeech.hadAssistantTurnSince = true;
+          }
         }
         this.pendingInputTranscript = '';
         this.lastInterimInputTranscript = '';
@@ -2572,9 +2825,49 @@ export class LiveVoiceSessionBridge {
     }
   }
 
-  private pushHistory(role: 'user' | 'assistant', content: string): void {
-    if (!content) return;
-    this.conversationHistory.push({ role, content: content.slice(0, 1200) });
+  /**
+   * Preserves a non-tool conversational turn when the user interrupts (barges in on) Gemini Live
+   * mid-sentence before `turnComplete` arrives (e.g. user says "swap LOFI", AI starts asking
+   * "How much LOFI would you like to swap...", user interrupts with "200 to USDC").
+   */
+  private flushInterruptedTurnToHistory(): void {
+    if (this.turnHandledToolCall || this.activeWorkerCount > 0) return;
+    const partialOut = stripInternalToolNames(this.pendingOutputTranscript.trim());
+    if (partialOut.length < 8) return;
+    const rawUser =
+      this.pendingInputTranscript.trim() ||
+      this.lastInterimInputTranscript.trim() ||
+      this.pendingTypedUserText.trim();
+    if (rawUser) {
+      const cleanUser = normalizeVoiceAsrTranscript(rawUser) || rawUser;
+      this.emitFinalUserTranscript(cleanUser);
+      this.pendingTypedUserText = '';
+    }
+    this.pushHistory('assistant', partialOut);
+    if (this.lastEmittedUserSpeech) {
+      this.lastEmittedUserSpeech.hadAssistantTurnSince = true;
+    }
+  }
+
+  private pushHistory(
+    role: 'user' | 'assistant',
+    content: string,
+    opts?: { markLiveTurn?: boolean }
+  ): void {
+    const clean = String(content || '').trim();
+    if (!clean) return;
+    if (opts?.markLiveTurn !== false) {
+      this.hasRecordedLiveTurnInSession = true;
+    }
+    const bounded = clean.slice(0, 1200);
+    const last = this.conversationHistory[this.conversationHistory.length - 1];
+    if (last && LiveVoiceSessionBridge.turnsMatchForMerge(last, { role, content: bounded })) {
+      if (bounded.length > last.content.length) {
+        this.conversationHistory[this.conversationHistory.length - 1] = { role, content: bounded };
+      }
+      return;
+    }
+    this.conversationHistory.push({ role, content: bounded });
     if (this.conversationHistory.length > 36) {
       this.conversationHistory = this.conversationHistory.slice(-36);
     }
@@ -2592,7 +2885,7 @@ export class LiveVoiceSessionBridge {
     const nowMs = Date.now();
     const norm = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     const prev = this.lastEmittedUserSpeech;
-    if (prev && nowMs - prev.atMs <= 10_000) {
+    if (prev && !prev.hadAssistantTurnSince && nowMs - prev.atMs <= 3_500) {
       const prevNorm = prev.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
       if (
         prevNorm === norm ||
@@ -2603,7 +2896,7 @@ export class LiveVoiceSessionBridge {
       }
     }
 
-    this.lastEmittedUserSpeech = { text: clean, atMs: nowMs };
+    this.lastEmittedUserSpeech = { text: clean, atMs: nowMs, hadAssistantTurnSince: false };
     if (opts?.pushToHistory !== false) {
       this.pushHistory('user', clean);
     }
@@ -2987,6 +3280,9 @@ export class LiveVoiceSessionBridge {
       }
 
       this.pushHistory('assistant', replyText);
+      if (this.lastEmittedUserSpeech) {
+        this.lastEmittedUserSpeech.hadAssistantTurnSince = true;
+      }
       const workerTrace = this.buildWorkerTraceSummary(traceCollector);
       const safeReplyText = sanitizeUserFacingReply(replyText, steps);
       const stalledArtifactPayload: Record<string, unknown> = {
@@ -3407,6 +3703,9 @@ export class LiveVoiceSessionBridge {
               : 'cancel';
           const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : undefined;
           const detail = typeof args.detail === 'string' ? args.detail.trim() : undefined;
+          const decisionSpoken = normalizeVoiceAsrTranscript(
+            this.flushPendingUserSpeech(detail || decision)
+          );
           this.speculativeBalance = null;
           this.speculativePrice = null;
 
@@ -3582,6 +3881,9 @@ export class LiveVoiceSessionBridge {
                   },
                 });
               } else {
+                const userDecisionSpoken = decisionSpoken || detail || decision;
+                if (userDecisionSpoken) this.pushHistory('user', userDecisionSpoken);
+                if (decRes.spokenReply) this.pushHistory('assistant', decRes.spokenReply);
                 functionResponses.push({
                   id: fc.id,
                   name,
@@ -3680,7 +3982,7 @@ export class LiveVoiceSessionBridge {
             !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork));
         const requestText = preserveExactUtterance
           ? spokenPrefix
-          : rawArgsRequest || spokenPrefix;
+          : resolveBestLiveActionRequest(spokenPrefix, rawArgsRequest);
 
         if (!requestText) {
           functionResponses.push({
@@ -4068,6 +4370,8 @@ export class LiveVoiceSessionBridge {
               } else {
                 const errMsg = err instanceof Error ? err.message : String(err);
                 const spokenErr = `I ran into an error: ${sanitizeForSpeech(errMsg)}`;
+                this.pushHistory('user', requestText);
+                this.pushHistory('assistant', spokenErr);
                 settledOutcome = {
                   artifactId: batchArtifactId,
                   replyText: errMsg,
@@ -4416,6 +4720,8 @@ export class LiveVoiceSessionBridge {
                 sanitizeUserFacingReply(rawErrMsg) ||
                 'There was a problem completing your request. Please try again in a moment.';
               const spokenErr = sanitizeForSpeech(safeErrMsg);
+              this.pushHistory('user', requestText);
+              this.pushHistory('assistant', safeErrMsg);
               settledOutcome = {
                 artifactId: batchArtifactId,
                 replyText: safeErrMsg,
@@ -4914,9 +5220,9 @@ export class LiveVoiceService implements OnModuleDestroy {
         ),
         this.resolveCandidateLiveModels(apiKey),
       ]);
-      bridge.seedConversationHistory(persona.recentHistory || []);
+      bridge.seedConversationHistory(persona.recentHistory || [], { source: 'db' });
       if (recoveredSnapshot?.conversationHistory?.length) {
-        bridge.seedConversationHistory(recoveredSnapshot.conversationHistory);
+        bridge.seedConversationHistory(recoveredSnapshot.conversationHistory, { source: 'recovery' });
       }
 
       const voiceName = persona.voiceName || getConfiguredGeminiVoiceName();

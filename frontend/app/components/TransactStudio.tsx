@@ -11659,10 +11659,10 @@ export default function TransactStudio({
     stellarNetwork: chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
     recentChatTurns: messages
       .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
-      .slice(-12)
+      .slice(-20)
       .map((m) => ({
         role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
-        content: m.text.trim().slice(0, 400),
+        content: m.text.trim().slice(0, 600),
       })),
     onAiStateChange: (nextState) => {
       setAiState(nextState);

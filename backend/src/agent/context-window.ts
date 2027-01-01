@@ -73,7 +73,10 @@ const ACTION_SALIENCE_RE =
   /\b(?:sent|transfer(?:red)?|launched|tunnel|bought|sold|swapped|minted|graduated|policy|budget|remember(?:ed)?|saved|confirmed|allowlist)\b/i;
 
 const KNOWN_ASSETS_RE =
-  /\b(?:SUI|USDC|DEEP|CETUS|WAL|NS|SOL|JUP|BONK|WIF|RAY|JTO|ORCA)\b|\$[A-Za-z]{2,10}\b/g;
+  /\b(?:SUI|USDC|DBUSDC|USDT|DEEP|CETUS|WAL|NS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|BUCK|SCA|BLUB|HIPPO|SEND|TURBOS|FLOWX|AFSUI|HASUI|VSUI|SOL|JUP|BONK|WIF|RAY|JTO|ORCA|XLM|NEAR|ADA|BNB|AVAX|DOGE|XRP)\b|\$[A-Za-z]{2,10}\b/g;
+
+const ELLIPTICAL_ACTION_FOLLOWUP_RE =
+  /\b(?:swap|swapping|convert|converting|exchange)\s+(?:[0-9]+(?:\.[0-9]+)?\s*(?:(?:of\s+)?(?:that|this|the|my)\s+(?:token|coin|asset)\s+)?(?:to|into|for)\b|(?:that|this|the|my)\s+(?:token|coin|asset)\b)|^\s*(?:to|into|for)\s+\$?[a-z0-9]{2,12}\b/i;
 
 /**
  * Fast, deterministic token estimator (~3.8 chars/token + 4 framing tokens per message).
@@ -97,8 +100,9 @@ export function detectReferentialIntent(userInput: string): boolean {
   if (!clean) return false;
   if (SELF_CONTAINED_COMMAND_RE.test(clean)) return false;
   if (REFERENTIAL_CUE_RE.test(clean)) return true;
-  // Terse follow-up phrases ("what about USDC?", "and @david?", "do 5 instead")
-  if (clean.length <= 30 && !/\b(?:balance|history|launch|mint)\b/i.test(clean)) {
+  if (ELLIPTICAL_ACTION_FOLLOWUP_RE.test(clean)) return true;
+  // Terse follow-up phrases ("what about USDC?", "and @david?", "do 5 instead", "200 to USDC")
+  if (clean.length <= 36 && !/\b(?:balance|history|launch|mint)\b/i.test(clean)) {
     return true;
   }
   return false;
@@ -190,6 +194,20 @@ function extractQueryTermsAndEntities(text: string): {
   if (terms.has('sell') || terms.has('sold')) {
     terms.add('sell');
     terms.add('sold');
+  }
+  if (
+    terms.has('swap') ||
+    terms.has('swapping') ||
+    terms.has('swapped') ||
+    terms.has('convert') ||
+    terms.has('converting') ||
+    terms.has('converted') ||
+    terms.has('exchange')
+  ) {
+    terms.add('swap');
+    terms.add('swapped');
+    terms.add('convert');
+    terms.add('exchange');
   }
 
   return { terms, entities };

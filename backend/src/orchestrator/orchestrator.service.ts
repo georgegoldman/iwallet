@@ -303,6 +303,7 @@ export class OrchestratorService implements OnModuleDestroy {
       serverAuthorizedExternal: input.serverAuthorizedExternal,
     });
     blackboard.seedEntitiesFromUtterance(input.request);
+    blackboard.seedEntitiesFromHistory(input.history);
 
     // Synchronous O(1) bound-rail topology projection (zero RPC/D1 delay so read fast-lanes stay <5ms same-tick)
     const railKeys = [

@@ -1167,12 +1167,40 @@ export class OrchestratorScheduler {
 
     // Preserve the user's exact utterance for single-task NFT specialist runs so planner
     // paraphrasing never strips collection names/quantities or bypasses A2UI studio/chooser paths,
-    // and deterministically rewrite any misrouted major spot token buy/sell off Launchpad curves.
+    // and protect single-task swap/transfer/policy runs when planner paraphrasing drops an explicit
+    // token or amount present in `input.request` (without overriding when planner enriched a pronoun
+    // with a resolved token from history).
     const normalizedPlanTasks = normalizeMisroutedSpotCurveTasks(plan.tasks, input.request);
-    const effectivePlanTasks: PlannedTaskSpec[] =
-      normalizedPlanTasks.length === 1 && normalizedPlanTasks[0]?.specialist === 'nft'
-        ? [{ ...normalizedPlanTasks[0]!, goal: input.request }]
-        : normalizedPlanTasks;
+    let effectivePlanTasks: PlannedTaskSpec[] = normalizedPlanTasks;
+    if (normalizedPlanTasks.length === 1 && normalizedPlanTasks[0]) {
+      const single = normalizedPlanTasks[0]!;
+      if (single.specialist === 'nft') {
+        effectivePlanTasks = [{ ...single, goal: input.request }];
+      } else if (
+        single.specialist === 'wallet' ||
+        single.specialist === 'policy' ||
+        single.specialist === 'deepbook'
+      ) {
+        const tokenRe =
+          /\b(?:SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|SCA|BLUB|HIPPO|SEND|AFSUI|HASUI|VSUI|SOL|XLM)\b|\$([A-Za-z][A-Za-z0-9]{1,10})\b/gi;
+        const reqTokens = new Set(
+          [...input.request.matchAll(tokenRe)].map((m) =>
+            String(m[1] || m[0] || '').replace(/^\$/, '').toUpperCase()
+          )
+        );
+        const goalAndInputsText = `${single.goal} ${JSON.stringify(single.inputs || {})}`;
+        const planTokens = new Set(
+          [...goalAndInputsText.matchAll(tokenRe)].map((m) =>
+            String(m[1] || m[0] || '').replace(/^\$/, '').toUpperCase()
+          )
+        );
+        const droppedAnyToken = [...reqTokens].some((tok) => !planTokens.has(tok));
+        const addedAnyToken = [...planTokens].some((tok) => !reqTokens.has(tok));
+        if (droppedAnyToken && !addedAnyToken) {
+          effectivePlanTasks = [{ ...single, goal: input.request }];
+        }
+      }
+    }
 
     // 3. Execute the task DAG with parallel waves, Risk Guard, and bounded replanning
     if (effectivePlanTasks.length >= 2) {

@@ -290,7 +290,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const postBurstQuietSinceMsRef = useRef<number | null>(null);
   const streamEndFlushedForBurstRef = useRef<boolean>(false);
   const hadTextSyncWhileIdleRef = useRef<boolean>(false);
-  const hydratedRecentTurnsCountRef = useRef<number>(0);
+  const hydratedRecentTurnsSigRef = useRef<string>('');
   const socketReadyAtMsRef = useRef<number>(0);
   const echoGateRef = useRef<EchoGateState>(createInitialEchoGateState());
   const lastSentPlaybackSpeakingRef = useRef<boolean>(false);
@@ -472,16 +472,29 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   ]);
 
   const selectedNftArtworkKey = JSON.stringify(options.selectedNftArtwork || null);
-  const recentChatTurnsCount = Array.isArray(options.recentChatTurns) ? options.recentChatTurns.length : 0;
+  const recentTurnsSlice = Array.isArray(options.recentChatTurns)
+    ? options.recentChatTurns.slice(-20)
+    : [];
+  const recentChatTurnsSig =
+    recentTurnsSlice.length === 0
+      ? ''
+      : `${recentTurnsSlice.length}|${recentTurnsSlice
+          .slice(-2)
+          .map((t) => `${t.role}:${String(t.content || '').slice(0, 120)}`)
+          .join('||')}`;
 
   // Sync visible History panel, pending confirmation, & inline NFT Art Studio selection whenever they change during a connected session
   useEffect(() => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // Compare tail signature instead of raw `.length` (which froze forever once messages hit the slice cap!),
+    // and avoid pushing mid-flight snapshots while an active live voice worker is already writing history server-side.
     const shouldIncludeTurns =
-      recentChatTurnsCount > 0 && recentChatTurnsCount > hydratedRecentTurnsCountRef.current;
+      Boolean(recentChatTurnsSig) &&
+      recentChatTurnsSig !== hydratedRecentTurnsSigRef.current &&
+      !(isLiveActiveRef.current && isWorkerPendingRef.current);
     if (shouldIncludeTurns) {
-      hydratedRecentTurnsCountRef.current = recentChatTurnsCount;
+      hydratedRecentTurnsSigRef.current = recentChatTurnsSig;
       if (!isLiveActiveRef.current) {
         hadTextSyncWhileIdleRef.current = true;
       }
@@ -496,9 +509,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           stellarOwnerAddress: options.stellarOwnerAddress || null,
           stellarDeviceOwnerAddress: options.stellarDeviceOwnerAddress || null,
           stellarNetwork: options.stellarNetwork || null,
-          ...(shouldIncludeTurns
-            ? { recentChatTurns: (options.recentChatTurns || []).slice(-12) }
-            : {}),
+          ...(shouldIncludeTurns ? { recentChatTurns: recentTurnsSlice } : {}),
         })
       );
     } catch {
@@ -513,7 +524,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     options.stellarOwnerAddress,
     options.stellarDeviceOwnerAddress,
     options.stellarNetwork,
-    recentChatTurnsCount,
+    recentChatTurnsSig,
   ]);
 
   const ensurePlaybackContext = useCallback(() => {
@@ -1009,6 +1020,16 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                 optsRef.current.onStatusText('Gemini Live ready — tap the mic button to speak');
               }
 
+              const initialTurns = Array.isArray(optsRef.current.recentChatTurns)
+                ? optsRef.current.recentChatTurns.slice(-20)
+                : [];
+              hydratedRecentTurnsSigRef.current =
+                initialTurns.length === 0
+                  ? ''
+                  : `${initialTurns.length}|${initialTurns
+                      .slice(-2)
+                      .map((t) => `${t.role}:${String(t.content || '').slice(0, 120)}`)
+                      .join('||')}`;
               ws.send(
                 JSON.stringify({
                   type: 'client_context',
@@ -1018,9 +1039,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                   stellarOwnerAddress: optsRef.current.stellarOwnerAddress || null,
                   stellarDeviceOwnerAddress: optsRef.current.stellarDeviceOwnerAddress || null,
                   stellarNetwork: optsRef.current.stellarNetwork || null,
-                  recentChatTurns: Array.isArray(optsRef.current.recentChatTurns)
-                    ? optsRef.current.recentChatTurns.slice(-12)
-                    : [],
+                  recentChatTurns: initialTurns,
                 })
               );
 
@@ -2243,6 +2262,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
    */
   const markConversationContextDirty = useCallback((): void => {
     hadTextSyncWhileIdleRef.current = true;
+    hydratedRecentTurnsSigRef.current = '';
     if (isLiveActiveRef.current) {
       endLiveSession();
     }

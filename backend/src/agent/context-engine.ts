@@ -615,7 +615,7 @@ export function classifyTurnDomains(
   // inherit domains from recent turns so multi-turn swap/transfer tools remain mounted.
   const isFollowupOrConfirm =
     text.length <= 64 ||
-      /\b(?:confirm(?:ed|ation)?|approve[ds]?|proceed|go\s+ahead|execute|do\s+it|send\s+it|widget|click\s+to\s+confirm|that(?:'s|\s+is)\s+(?:right|correct|the\s+(?:right|correct|current)\s+(?:recipient|recipe)))\b/i.test(
+      /\b(?:confirm(?:ed|ation)?|approve[ds]?|proceed|go\s+ahead|execute|do\s+it|send\s+it|widget|click\s+to\s+confirm|that(?:'s|\s+is)\s+(?:right|correct|the\s+(?:right|correct|current)\s+(?:recipient|recipe))|(?:that|this|the|my)\s+(?:token|coin|asset)|same\s+(?:token|amount)|swap\s+it|convert\s+it)\b/i.test(
         text
       );
   if (isFollowupOrConfirm && Array.isArray(recentHistory) && recentHistory.length > 0) {
@@ -1680,12 +1680,12 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
           '<recent_turns>',
           '(Historical only — NEVER reuse balances; call execute_iwallet_action for live Sui balances.)',
           ...input.recentHistory
-            .slice(-6)
+            .slice(-8)
             .map(
               (m) =>
                 `${m.role === 'user' ? 'User' : input.callName}: ${m.content
                   .replace(/\s+/g, ' ')
-                  .slice(0, 140)}`
+                  .slice(0, 180)}`
             ),
           '</recent_turns>',
         ]
@@ -1704,7 +1704,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", or tool names aloud.',
-    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, spending budget/cap adjustment (any token — renders a 1-tap Passkey card on screen; NEVER say you cannot access Passkey or update limits), scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp (Linq NUBAN ↔ Sui/Stellar), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say these are unsupported — always call execute_iwallet_action. For external-chain or ₦ Naira funding: never guess amount, source token, or vault (Sui vs Stellar) — ask first if omitted. Never claim UI/results before a tool returns.',
+    'Act Immediately: Call execute_iwallet_action(request) for ANY wallet, spending budget/cap (renders 1-tap Passkey card on screen; NEVER say Passkey is inaccessible), scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp (Linq NUBAN ↔ Sui/Stellar), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER call these unsupported. Keep exact token/amount/pair from speech & prior turns in request; NEVER re-ask a token just named. For external-chain or ₦ Naira funding, ask if amount/token/vault omitted. Never claim UI/results before tool returns.',
     'Speech: Narrate tool calls in 1 brief sentence (live balances via tool; never invent 0x/prices/URLs; state balances verbatim). Follow newest instruction on interruption.',
     'Tools: delegate_market_research(request, asset?, horizon?) | execute_iwallet_action(request) | task_status(taskId?) | user_decision(decision, taskId?, detail?) | navigate_history_panel(action, rowNumber?, category?).',
     ...sharedContextLines,

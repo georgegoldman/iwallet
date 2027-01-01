@@ -184,6 +184,46 @@ export class OrchestratorBlackboard {
     }
   }
 
+  /**
+   * Seeds recently discussed token symbols from the last few conversation turns as unverified
+   * `memory_fact` context hints so specialists and swap resolvers retain multi-turn continuity
+   * on elliptical follow-ups ("swap 200 of that token to USDC", "convert it") without ever
+   * granting external-recipient verification.
+   */
+  seedEntitiesFromHistory(
+    history?: ReadonlyArray<{ role: string; content: string }>
+  ): void {
+    if (!Array.isArray(history) || history.length === 0) return;
+    const knownTokRe =
+      /\b(?:SUI|USDC|DBUSDC|USDT|DEEP|WAL|CETUS|LOFI|BTC|WBTC|LBTC|SBTC|ETH|WETH|BLUE|NAVX|NS|BUCK|SCA|BLUB|HIPPO|SEND|TURBOS|FLOWX|AFSUI|HASUI|VSUI|SOL|JUP|BONK|WIF|XLM|NEAR)\b|\$([A-Za-z][A-Za-z0-9]{1,10})\b/gi;
+    const seen: string[] = [];
+    const recent = history.slice(-8);
+    for (let i = recent.length - 1; i >= 0 && seen.length < 3; i -= 1) {
+      const content = String(recent[i]?.content || '');
+      if (!content) continue;
+      for (const m of content.matchAll(knownTokRe)) {
+        const sym = String(m[1] || m[0] || '')
+          .replace(/^\$/, '')
+          .trim()
+          .toUpperCase();
+        if (!sym || seen.includes(sym)) continue;
+        seen.push(sym);
+        const key = `asset:recent:${sym.toLowerCase()}`;
+        if (!this.entities.has(key)) {
+          this.recordEntity({
+            key,
+            kind: 'asset',
+            label: `recent_token:${sym}`,
+            value: sym,
+            verified: false,
+            source: 'memory_fact',
+          });
+        }
+        if (seen.length >= 3) break;
+      }
+    }
+  }
+
   recordEntity(entity: ResolvedEntity): void {
     this.entities.set(entity.key, { ...entity });
   }
