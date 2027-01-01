@@ -217,13 +217,28 @@ export interface PendingPolicyBudgetPayload {
 export function parseExceededPolicyBudgetDetails(
   rawText?: string | null,
   fallbackArgs?: Record<string, any> | null
-): { symbol: string; requestedAmount: number | null; usdValue: number | null; isExpired: boolean } {
+): {
+  symbol: string;
+  requestedAmount: number | null;
+  usdValue: number | null;
+  isExpired: boolean;
+  needsOnChainSync: boolean;
+  existingUsdcCap: number | null;
+} {
   const text = String(rawText || '');
   const isExpired = /POLICY_EXPIRED|spending policy has expired|spending cap has expired/i.test(text);
+  const needsOnChainSync = /1-tap\s+Passkey\s+refresh|activate\s+all-token\s+coverage\s+on-chain/i.test(text);
 
   let symbol = '';
   let requestedAmount: number | null = null;
   let usdValue: number | null = null;
+  let existingUsdcCap: number | null = null;
+
+  const existingCapMatch = text.match(/within\s+your\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s+USDC\s+vault\s+spending\s+cap/i);
+  if (existingCapMatch) {
+    const parsedCap = Number(existingCapMatch[1]!.replace(/,/g, ''));
+    if (Number.isFinite(parsedCap) && parsedCap > 0) existingUsdcCap = parsedCap;
+  }
 
   const usdMatch = text.match(/~?\$?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*USD(?:C)?\b/i);
   if (usdMatch) {
@@ -277,6 +292,8 @@ export function parseExceededPolicyBudgetDetails(
     requestedAmount,
     usdValue,
     isExpired,
+    needsOnChainSync,
+    existingUsdcCap,
   };
 }
 
@@ -291,6 +308,8 @@ export async function buildPendingPolicyBudgetOffer(
     coinType?: string;
     requestedAmount?: number | null;
     usdValue?: number | null;
+    existingUsdcCap?: number | null;
+    needsOnChainSync?: boolean;
     resumeRequest?: string | null;
     preferVaultUsdc?: boolean;
   },
@@ -317,10 +336,16 @@ export async function buildPendingPolicyBudgetOffer(
       amount: reqAmt,
     }).catch(() => null);
   }
+  const preserveCap =
+    useVaultUsdc &&
+    params.needsOnChainSync &&
+    typeof params.existingUsdcCap === 'number' &&
+    Number.isFinite(params.existingUsdcCap) &&
+    params.existingUsdcCap > 0
+      ? params.existingUsdcCap
+      : null;
   const effectiveRequestedForTarget = useVaultUsdc
-    ? targetUsd !== null
-      ? Math.max(100, Math.ceil(targetUsd / 50) * 50)
-      : 100
+    ? preserveCap ?? (targetUsd !== null ? Math.max(100, Math.ceil(targetUsd / 50) * 50) : 100)
     : reqAmt;
 
   const targetSym = useVaultUsdc ? 'USDC' : blockedSym;
@@ -329,6 +354,7 @@ export async function buildPendingPolicyBudgetOffer(
     const prepared = await prepareFn({
       symbol: targetSym,
       coinType: useVaultUsdc ? undefined : params.coinType,
+      ...(preserveCap !== null ? { budgetCapAmount: preserveCap } : {}),
       requestedAmount: effectiveRequestedForTarget ?? undefined,
       allowDecrease: true,
       vaultWide: useVaultUsdc,

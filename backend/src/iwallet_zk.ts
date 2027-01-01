@@ -1567,6 +1567,28 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
     if (saved && saved.coin_type) {
       lookupCoinType = saved.coin_type;
       dbFallbackToken = saved;
+    } else {
+      // Resolve canonical Sui ecosystem tickers (LOFI, CETUS, BLUE, BTC, WBTC, LBTC, ETH, NAVX, etc.)
+      // via TokenRegistryService so policy reads, USD valuation, and swaps always get exact Move coinType + decimals.
+      try {
+        const { tokenRegistryServiceSingleton } = await import('./wallet/token-registry.service.js');
+        const regMeta = await tokenRegistryServiceSingleton
+          .resolveTokenMetadata(raw, {
+            network: SUI_NETWORK === 'mainnet' ? 'mainnet' : 'testnet',
+            allowLongTailDiscovery: false,
+          })
+          .catch(() => null);
+        if (regMeta?.coinType && regMeta.coinType.includes('::')) {
+          return {
+            symbol: regMeta.symbol || upper,
+            name: regMeta.name || `${regMeta.symbol || upper} Token`,
+            coinType: regMeta.coinType,
+            decimals: Number.isFinite(regMeta.decimals) ? regMeta.decimals : 9,
+          };
+        }
+      } catch {
+        // Fall through to metadata lookup below
+      }
     }
   }
 
@@ -1999,8 +2021,39 @@ function buildOnChainCoinPolicySummary(params: {
 }
 
 /**
+ * Decodes `vault::coin_policy<T>` (7-tuple: exists, budget_cap, amount_spent, daily_limit,
+ * spent_today, last_reset_timestamp, expiration_ms) or legacy `prototype::coin_policy_v3<T>`
+ * (4-tuple: exists, budget_cap, amount_spent, expiration_ms) from Sui simulation returnValues.
+ */
+export function decodeVaultCoinPolicyReturnValues(
+  rets: Array<{ bcs?: Uint8Array | null } | null | undefined> | null | undefined,
+  cleanAbi: boolean
+): { budgetCapRaw: bigint; amountSpentRaw: bigint; expirationMs: number } | null {
+  if (!rets || !rets[0]?.bcs) return null;
+  if (cleanAbi && rets.length >= 6) {
+    const exists = bcs.bool().parse(rets[0].bcs);
+    if (!exists) return null;
+    const budgetCapRaw = BigInt(bcs.u64().parse(rets[1]!.bcs!));
+    const amountSpentRaw = BigInt(bcs.u64().parse(rets[2]!.bcs!));
+    // `vault::coin_policy` returns 7 values: [5] is `last_reset_timestamp`, [6] is `expiration_ms`!
+    const expBcs = rets.length >= 7 && rets[6]?.bcs ? rets[6].bcs : rets[5]?.bcs;
+    const expirationMs = expBcs ? Number(bcs.u64().parse(expBcs)) : 0;
+    return { budgetCapRaw, amountSpentRaw, expirationMs };
+  }
+  if (!cleanAbi && rets.length >= 4) {
+    const exists = bcs.bool().parse(rets[0].bcs);
+    if (!exists) return null;
+    const budgetCapRaw = BigInt(bcs.u64().parse(rets[1]!.bcs!));
+    const amountSpentRaw = BigInt(bcs.u64().parse(rets[2]!.bcs!));
+    const expirationMs = Number(bcs.u64().parse(rets[3]!.bcs!));
+    return { budgetCapRaw, amountSpentRaw, expirationMs };
+  }
+  return null;
+}
+
+/**
  * Reads the dedicated per-coin `CoinPolicyCap` dynamic field attached to `IIdentityV2`
- * via `prototype::coin_policy_v3<T>`. Returns `null` when no dedicated cap has been set.
+ * via `vault::coin_policy<T>` / `prototype::coin_policy_v3<T>`. Returns `null` when no dedicated cap has been set.
  */
 export async function readCoinPolicyOnChain(
   identityId: string,
@@ -2025,31 +2078,17 @@ export async function readCoinPolicyOnChain(
       include: { commandResults: true },
     });
     const rets = sim.commandResults?.[0]?.returnValues;
-    if (cleanAbi && rets && rets.length >= 6 && rets[0]?.bcs) {
-      const exists = bcs.bool().parse(rets[0].bcs);
-      if (!exists) return null;
-      const budgetCapRaw = BigInt(bcs.u64().parse(rets[1].bcs));
-      const amountSpentRaw = BigInt(bcs.u64().parse(rets[2].bcs));
-      const expirationMs = Number(bcs.u64().parse(rets[5].bcs));
+    const decoded = decodeVaultCoinPolicyReturnValues(rets, cleanAbi);
+    if (decoded) {
       return buildOnChainCoinPolicySummary({
         meta,
-        budgetCapRaw,
-        amountSpentRaw,
-        expirationMs,
+        budgetCapRaw: decoded.budgetCapRaw,
+        amountSpentRaw: decoded.amountSpentRaw,
+        expirationMs: decoded.expirationMs,
       });
     }
-    if (!cleanAbi && rets && rets.length >= 4 && rets[0]?.bcs) {
-      const exists = bcs.bool().parse(rets[0].bcs);
-      if (!exists) return null;
-      const budgetCapRaw = BigInt(bcs.u64().parse(rets[1].bcs));
-      const amountSpentRaw = BigInt(bcs.u64().parse(rets[2].bcs));
-      const expirationMs = Number(bcs.u64().parse(rets[3].bcs));
-      return buildOnChainCoinPolicySummary({
-        meta,
-        budgetCapRaw,
-        amountSpentRaw,
-        expirationMs,
-      });
+    if (rets && rets[0]?.bcs && !bcs.bool().parse(rets[0].bcs)) {
+      return null;
     }
   } catch {
     // Fallback to dynamic-field scan below when packageId or RPC differs
@@ -5936,6 +5975,7 @@ export async function withdrawWithIWalletZkProof(params: {
     } else {
       const transferNotionalUsd = await resolveAssetNotionalUsd({
         symbol: resolvedAsset.symbol,
+        coinType: resolvedAsset.coinType,
         amount: Number(amountBase) / divisor,
       });
       const feeSplit = appendSuiPlatformFeeSplit(tx, {

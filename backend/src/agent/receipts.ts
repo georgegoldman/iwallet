@@ -62,6 +62,10 @@ export function truncateHexAddressesInText(text: string): string {
  */
 export function sanitizeForSpeech(text: string): string {
   return text
+    .replace(
+      /^(?:EXCEEDS_POLICY_BUDGET|POLICY_EXPIRED|INSUFFICIENT_IWALLET_BALANCE|SPLIT_BAG_BALANCE|VALIDATION_ERROR|SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED):\s*/i,
+      ''
+    )
     .replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/gi, '$1')
     .replace(/https?:\/\/(?:suiscan\.xyz|suivision\.xyz)\S*/gi, 'on Suiscan')
     .replace(/https?:\/\/explorer\.solana\.com\S*/gi, 'on Solana Explorer')

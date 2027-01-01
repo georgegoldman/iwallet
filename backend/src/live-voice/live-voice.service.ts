@@ -462,7 +462,7 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bcompa\s*rab\s*les\b/gi, 'comparables')
     .replace(/\bswa\s+pp?ing\b/gi, 'swapping')
     .replace(/\bswa\s+p\b/gi, 'swap')
-    .replace(/\bcon\s+vert\b/gi, 'convert')
+    .replace(/\bcon\s+ver\s*t\b/gi, 'convert')
     .replace(/\bqu\s+ote\b/gi, 'quote')
     .replace(/\bbad\s+(?:co\s*at|quo\s*te|code)\b/gi, 'bad quote')
     .replace(/\bau\s+dit\b/gi, 'audit')

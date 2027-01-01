@@ -1050,12 +1050,16 @@ export class SpecialistRegistry {
                   symbol: details.symbol || swapReq.fromAsset,
                   requestedAmount: details.requestedAmount ?? swapReq.amount,
                   usdValue: details.usdValue,
+                  existingUsdcCap: details.existingUsdcCap,
+                  needsOnChainSync: details.needsOnChainSync,
                   resumeRequest: ctx.task.goal,
                 });
                 const preparedCardNote =
-                  pendingPolicyBudget.mode === 'prepared'
-                    ? ` I prepared a ${pendingPolicyBudget.budgetCapHuman} ${pendingPolicyBudget.symbol} spending cap update right on screen — you can adjust the limit there and tap "Authorize with Passkey", or tell me the new cap you want.`
-                    : ` I opened your ${pendingPolicyBudget.symbol} spending budget card right on screen — adjust the limit and tap "Authorize with Passkey", or tell me the new cap you want.`;
+                  details.needsOnChainSync && pendingPolicyBudget.mode === 'prepared'
+                    ? ` I prepared a 1-tap Passkey sync keeping your existing ${pendingPolicyBudget.budgetCapHuman} ${pendingPolicyBudget.symbol} spending cap — tap "Authorize with Passkey" once to activate all-token coverage on-chain.`
+                    : pendingPolicyBudget.mode === 'prepared'
+                      ? ` I prepared a ${pendingPolicyBudget.budgetCapHuman} ${pendingPolicyBudget.symbol} spending cap update right on screen — you can adjust the limit there and tap "Authorize with Passkey", or tell me the new cap you want.`
+                      : ` I opened your ${pendingPolicyBudget.symbol} spending budget card right on screen — adjust the limit and tap "Authorize with Passkey", or tell me the new cap you want.`;
                 return {
                   taskId: ctx.task.id,
                   specialist: 'wallet',

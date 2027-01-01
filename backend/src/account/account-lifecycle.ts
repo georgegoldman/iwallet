@@ -1139,8 +1139,11 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
           for (const item of pricedOthers) {
             if (!item.px || item.px <= 0) continue;
             try {
+              const decScale = Math.pow(10, Math.max(0, Math.min(18, item.dec)));
+              const maxU64Human = Math.max(1, Math.floor((Number(U64_MAX) * 0.5) / decScale));
               const equivHuman = Math.min(
                 POLICY_BUDGET_MAX_TOKEN,
+                maxU64Human,
                 Math.max(POLICY_BUDGET_MIN_SUI, Number((budgetCapHuman / item.px).toFixed(4)))
               );
               const tokParsed = parsePolicyBudgetAmountToRaw(equivHuman, item.dec, item.sym);

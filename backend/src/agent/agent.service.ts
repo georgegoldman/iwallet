@@ -1780,6 +1780,8 @@ export class AgentService {
           symbol: details.symbol,
           requestedAmount: details.requestedAmount,
           usdValue: details.usdValue,
+          existingUsdcCap: details.existingUsdcCap,
+          needsOnChainSync: details.needsOnChainSync,
           resumeRequest: params.userInput,
         });
       }

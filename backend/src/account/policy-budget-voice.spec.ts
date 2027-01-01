@@ -5,11 +5,20 @@ import {
   computeSmartSuggestedPolicyCap,
   resolvePolicyCoinMetadata,
 } from './account-lifecycle.js';
-import { evaluateVaultUsdcPolicyGate } from '../iwallet_zk.js';
+import { bcs } from '@mysten/sui/bcs';
 import {
+  decodeVaultCoinPolicyReturnValues,
+  evaluateVaultUsdcPolicyGate,
+  formatExceedsVaultUsdcCapMessage,
+} from '../iwallet_zk.js';
+import {
+  buildPendingPolicyBudgetOffer,
   executePreparePolicyBudgetUpdate,
   parseExceededPolicyBudgetDetails,
 } from '../mcp/tools/transfer-coin.tool.js';
+import { evaluateRiskGuard } from '../orchestrator/risk-guard.js';
+import { OrchestratorBlackboard } from '../orchestrator/blackboard.js';
+import { OrchestratorService } from '../orchestrator/orchestrator.service.js';
 import { MCP_TOOLS_BY_NAME } from '../mcp/tools/index.js';
 import {
   assembleLiveVoiceContextPacket,
@@ -480,5 +489,116 @@ describe('Voice & Chat Token Spending Budget Cap Adjustment', () => {
       policyTicket: 'ticket-lofi-500',
     });
     assert.equal(matched?.taskId, task.taskId);
+  });
+
+  it('decodes 7-tuple vault::coin_policy expiration_ms from rets[6] (not last_reset_timestamp at rets[5]), prevents raw-LOFI RiskGuard false blocks, and preserves existing USDC cap on sync', async () => {
+    // 1. vault::coin_policy 7-tuple:
+    //    [0] exists, [1] budget_cap, [2] amount_spent, [3] daily_limit, [4] spent_today,
+    //    [5] last_reset_timestamp (IN THE PAST!), [6] expiration_ms (30 DAYS IN FUTURE!)
+    const pastLastReset = Date.now() - 120_000;
+    const futureExpiry = Date.now() + 30 * 86_400_000;
+    const rets7 = [
+      { bcs: bcs.bool().serialize(true).toBytes() },
+      { bcs: bcs.u64().serialize(1_000_000_000n).toBytes() }, // 1,000 USDC
+      { bcs: bcs.u64().serialize(5_000_000n).toBytes() },     // 5 USDC spent
+      { bcs: bcs.u64().serialize(1_000_000_000n).toBytes() }, // daily_limit
+      { bcs: bcs.u64().serialize(5_000_000n).toBytes() },     // spent_today
+      { bcs: bcs.u64().serialize(BigInt(pastLastReset)).toBytes() },
+      { bcs: bcs.u64().serialize(BigInt(futureExpiry)).toBytes() },
+    ];
+    const decoded = decodeVaultCoinPolicyReturnValues(rets7, true);
+    assert.ok(decoded, 'Expected clean ABI 7-tuple CoinPolicyCap to decode');
+    assert.equal(decoded?.budgetCapRaw, 1_000_000_000n);
+    assert.equal(decoded?.amountSpentRaw, 5_000_000n);
+    assert.equal(
+      decoded?.expirationMs,
+      futureExpiry,
+      'Must read expiration_ms from rets[6], NEVER last_reset_timestamp from rets[5]'
+    );
+    assert.equal(decoded!.expirationMs > Date.now(), true);
+
+    // Confirm evaluateVaultUsdcPolicyGate allows a $2.70 LOFI swap under that unexpired 1000 USDC cap
+    const gateRes = evaluateVaultUsdcPolicyGate({
+      symbol: 'LOFI',
+      decimals: 9,
+      amountBase: 41_580_000_000_000n,
+      txUsdValue: 2.7,
+      usdcPolicy: {
+        budgetCapHuman: Number(decoded!.budgetCapRaw) / 1e6,
+        isExpired: decoded!.expirationMs > 0 && Date.now() > decoded!.expirationMs,
+      },
+      isTrustedOnChain: true,
+      isSelfVaultSwap: true,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(gateRes.decision, 'allow');
+
+    // 2. RiskGuard must NOT compare raw non-SUI token quantity (41,580 LOFI) against SUI policyMaxAmount (10)
+    const bb = new OrchestratorBlackboard(
+      'p-lofi-usdc-cap',
+      OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-lofi-usdc-cap')
+    );
+    const lofiSwapGuard = evaluateRiskGuard(
+      {
+        id: 't1',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: 'Swap 41580 LOFI to USDC',
+        inputs: { fromAsset: 'LOFI', toAsset: 'USDC', amount: 41580 },
+        dependsOn: [],
+        kind: 'commit',
+      },
+      { userUtterance: 'Swap 41580 LOFI to USDC', blackboard: bb, policyMaxAmount: 10 }
+    );
+    assert.equal(lofiSwapGuard.action, 'allow');
+
+    // SUI-denominated transfers above SUI policyMaxAmount still trigger EXCEEDS_POLICY_BUDGET
+    const suiOverGuard = evaluateRiskGuard(
+      {
+        id: 't2',
+        specialist: 'wallet',
+        capability: 'send_asset',
+        goal: 'Send 15 SUI to @david',
+        inputs: { recipientAddress: '@david', asset: 'SUI', amount: 15 },
+        dependsOn: [],
+        kind: 'commit',
+      },
+      { userUtterance: 'Send 15 SUI to @david', blackboard: bb, policyMaxAmount: 10 }
+    );
+    assert.equal(suiOverGuard.action, 'awaiting_user');
+    assert.equal(suiOverGuard.code, 'EXCEEDS_POLICY_BUDGET');
+
+    // 3. When a tx is already below an existing 1000 USDC cap and only needs on-chain sync,
+    //    buildPendingPolicyBudgetOffer preserves the exact 1000 USDC cap instead of changing it!
+    const syncMsg = formatExceedsVaultUsdcCapMessage({
+      symbol: 'LOFI',
+      decimals: 9,
+      amountBase: 41_580_000_000_000n,
+      txUsdValue: 2.7,
+      usdcCapHuman: 1000,
+      needsOnChainSync: true,
+    });
+    const details = parseExceededPolicyBudgetDetails(syncMsg, { fromAsset: 'LOFI', amount: 41580 });
+    assert.equal(details.needsOnChainSync, true);
+    assert.equal(details.existingUsdcCap, 1000);
+
+    let capturedBudgetCapAmount: number | string | undefined;
+    await buildPendingPolicyBudgetOffer(
+      {
+        symbol: details.symbol,
+        requestedAmount: details.requestedAmount,
+        usdValue: details.usdValue,
+        existingUsdcCap: details.existingUsdcCap,
+        needsOnChainSync: details.needsOnChainSync,
+      },
+      {
+        preparePolicyBudgetFn: async (params) => {
+          capturedBudgetCapAmount = params.budgetCapAmount;
+          throw new Error('fallback to offer');
+        },
+      }
+    );
+    assert.equal(capturedBudgetCapAmount, 1000);
   });
 });

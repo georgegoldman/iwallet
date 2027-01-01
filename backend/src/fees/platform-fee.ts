@@ -262,7 +262,35 @@ export async function resolveTokenUnitPriceUsdLive(params: {
     }
   }
 
-  // 2. DexScreener live Sui pool USD price by exact Move Coin<T> type (covers LOFI, meme coins, wrapped BTC, etc.)
+  // 2. Coinbase public spot price fallback for majors (resilient when CoinGecko rate-limits 429)
+  const coinbaseSym =
+    cleanSym === 'WBTC' || cleanSym === 'LBTC' || cleanSym === 'SBTC' || cleanSym === 'XBTC' || cleanSym === 'TBTC' || cleanSym === 'DBTC'
+      ? 'BTC'
+      : cleanSym === 'WETH'
+        ? 'ETH'
+        : cleanSym === 'SUI' || cleanSym === 'BTC' || cleanSym === 'ETH' || cleanSym === 'SOL' || cleanSym === 'XLM' || cleanSym === 'ADA'
+          ? cleanSym
+          : '';
+  if (coinbaseSym) {
+    try {
+      const res = await fetch(
+        `https://api.coinbase.com/v2/prices/${encodeURIComponent(coinbaseSym)}-USD/spot`,
+        { signal: AbortSignal.timeout(timeoutMs) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { data?: { amount?: string | number } };
+        const px = Number(json?.data?.amount ?? NaN);
+        if (Number.isFinite(px) && px > 0) {
+          remember(px);
+          return px;
+        }
+      }
+    } catch {
+      // Fall through to DexScreener
+    }
+  }
+
+  // 3. DexScreener live Sui pool USD price by exact Move Coin<T> type (covers LOFI, meme coins, wrapped BTC, etc.)
   if (coinTypeClean && coinTypeClean.includes('::')) {
     try {
       const res = await fetch(
@@ -281,6 +309,42 @@ export async function resolveTokenUnitPriceUsdLive(params: {
           .filter(
             (p) =>
               String(p?.chainId || '').toLowerCase() === 'sui' &&
+              Number.isFinite(Number(p?.priceUsd)) &&
+              Number(p?.priceUsd) > 0
+          )
+          .sort((a, b) => Number(b?.liquidity?.usd ?? 0) - Number(a?.liquidity?.usd ?? 0));
+        const bestPx = Number(suiPairs[0]?.priceUsd ?? NaN);
+        if (Number.isFinite(bestPx) && bestPx > 0) {
+          remember(bestPx);
+          return bestPx;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // 4. DexScreener Sui symbol search fallback (covers ticker-only calls when CoinGecko is rate-limited)
+  if (cleanSym && /^[A-Z0-9]{2,14}$/.test(cleanSym)) {
+    try {
+      const res = await fetch(
+        `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(`${cleanSym} sui`)}`,
+        { signal: AbortSignal.timeout(timeoutMs) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          pairs?: Array<{
+            chainId?: string;
+            baseToken?: { symbol?: string };
+            priceUsd?: string | number;
+            liquidity?: { usd?: number };
+          }>;
+        };
+        const suiPairs = (Array.isArray(json?.pairs) ? json.pairs : [])
+          .filter(
+            (p) =>
+              String(p?.chainId || '').toLowerCase() === 'sui' &&
+              String(p?.baseToken?.symbol || '').trim().replace(/^\$/, '').toUpperCase() === cleanSym &&
               Number.isFinite(Number(p?.priceUsd)) &&
               Number(p?.priceUsd) > 0
           )

@@ -185,8 +185,27 @@ export function evaluateRiskGuard(
     task.capability === 'near_intents_prepare_swap' ||
     task.capability === 'naira_offramp_create';
 
+  const rawTaskAsset = String(
+    task.inputs?.fromAsset ||
+      task.inputs?.asset ||
+      task.inputs?.tokenSymbol ||
+      task.inputs?.symbol ||
+      ''
+  )
+    .trim()
+    .replace(/^\$/, '')
+    .toUpperCase();
+  const isSuiDenominatedTask =
+    !rawTaskAsset ||
+    rawTaskAsset === 'SUI' ||
+    /^0X0*2::SUI::SUI$/i.test(rawTaskAsset) ||
+    task.inputs?.amountSui !== undefined ||
+    task.inputs?.priceSui !== undefined ||
+    task.inputs?.totalCostSui !== undefined;
+
   if (
     !isNonSuiChainCommit &&
+    isSuiDenominatedTask &&
     amount !== null &&
     typeof ctx.policyMaxAmount === 'number' &&
     ctx.policyMaxAmount > 0 &&
