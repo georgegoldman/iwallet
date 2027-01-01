@@ -2,13 +2,14 @@ import { EventEmitter } from 'node:events';
 import type { ExecutionReceipt } from '../agent/receipts.js';
 
 export interface SettlementEvent {
-  kind: 'zk_intent' | 'passkey_owner_send';
+  kind: 'zk_intent' | 'passkey_owner_send' | 'passkey_policy_budget';
   status: 'done' | 'failed';
   principalKey: string;
   userAddress?: string;
   gmail?: string;
   intentId?: string;
   sendTicket?: string;
+  policyTicket?: string;
   action: string;
   digest?: string;
   summary: string;

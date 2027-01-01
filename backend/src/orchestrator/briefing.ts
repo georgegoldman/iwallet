@@ -88,6 +88,9 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (cap === 'passkey_direct_send' || cap === 'prepare_passkey_direct_send') {
     return "I'm preparing your Passkey direct transfer now.";
   }
+  if (cap === 'prepare_policy_budget_update') {
+    return "I'm preparing your Passkey spending budget update now.";
+  }
   if (cap === 'manage_bulk_payout_list') {
     return "I'm updating and verifying your bulk payout list right now.";
   }
@@ -358,6 +361,12 @@ export function formatToolProgressLabel(
       return "I'm pulling up your iWallet deposit details now.";
     case 'stage_received_assets':
       return "I'm consolidating your incoming coins into your vault.";
+    case 'prepare_policy_budget_update': {
+      const asset = sym(args?.asset);
+      return asset
+        ? `I'm preparing your Passkey ${asset} spending budget update now.`
+        : "I'm preparing your Passkey spending budget update now.";
+    }
     case 'add_allowlisted_address':
     case 'create_risk_policy':
     case 'validate_agent_trade':

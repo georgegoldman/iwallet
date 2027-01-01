@@ -17,7 +17,11 @@ import {
   type MarketResearchReport,
 } from '../../market-research/market-research.service.js';
 import { buildReceiptFromStep } from '../../agent/receipts.js';
-import { runWithServerConfirmedTransfer } from '../../mcp/tools/transfer-coin.tool.js';
+import {
+  buildPendingPolicyBudgetOffer,
+  parseExceededPolicyBudgetDetails,
+  runWithServerConfirmedTransfer,
+} from '../../mcp/tools/transfer-coin.tool.js';
 import { REGISTERED_AGENT_IDS, type AgentId } from '../../mcp/tools/types.js';
 import { WalletRoutePlanner } from '../../agents/wallet/route-planner.js';
 import type { SwapRequest, VenueDescriptor } from '../../agents/venues/types.js';
@@ -158,9 +162,11 @@ function detectPlaybookErrorCode(turnRes: AgentTurnResult): string | undefined {
   for (const code of [
     'SPLIT_BAG_BALANCE',
     'EXCEEDS_POLICY_BUDGET',
+    'POLICY_EXPIRED',
     'NEEDS_CONFIRMATION',
     'INSUFFICIENT_IWALLET_BALANCE',
     'REQUIRES_PASSKEY_DIRECT_SEND',
+    'REQUIRES_PASSKEY_POLICY_BUDGET',
     'REQUIRES_CLIENT_ZK_PROOF',
     'OUT_OF_SCOPE',
   ]) {
@@ -271,7 +277,8 @@ function mapTurnResultToTaskResult(
     (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
   const hasPendingPasskeyOnly =
     (turnRes.pendingOwnerSend?.mode === 'prepared' ||
-      Boolean(turnRes.pendingTrustedRecipient)) &&
+      Boolean(turnRes.pendingTrustedRecipient) ||
+      turnRes.pendingPolicyBudget?.mode === 'prepared') &&
     (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
 
   let status: TaskResult['status'] = 'done';
@@ -303,6 +310,7 @@ function mapTurnResultToTaskResult(
     pendingZkIntents: turnRes.pendingZkIntents || [],
     pendingOwnerSend: turnRes.pendingOwnerSend ?? null,
     pendingTrustedRecipient: turnRes.pendingTrustedRecipient ?? null,
+    pendingPolicyBudget: turnRes.pendingPolicyBudget ?? null,
     pendingStellarZkIntent: turnRes.pendingStellarZkIntent ?? null,
     pendingNearIntentsSwap: turnRes.pendingNearIntentsSwap ?? null,
     pendingDeposit: turnRes.pendingDeposit ?? null,
@@ -821,15 +829,36 @@ export class SpecialistRegistry {
                 throw err;
               }
 
-              if (decision.status === 'blocked') {
+              if (
+                decision.status === 'blocked' ||
+                (decision.status === 'failed' &&
+                  /EXCEEDS_POLICY_BUDGET|POLICY_EXPIRED|exceeds.*budget\s+cap|spending\s+policy\s+has\s+expired/i.test(
+                    decision.summary || ''
+                  ))
+              ) {
+                const details = parseExceededPolicyBudgetDetails(decision.summary, {
+                  fromAsset: swapReq.fromAsset,
+                  amount: swapReq.amount,
+                });
+                const pendingPolicyBudget = await buildPendingPolicyBudgetOffer({
+                  symbol: details.symbol || swapReq.fromAsset,
+                  requestedAmount: details.requestedAmount ?? swapReq.amount,
+                  resumeRequest: ctx.task.goal,
+                });
+                const preparedCardNote =
+                  pendingPolicyBudget.mode === 'prepared'
+                    ? ` I prepared a ${pendingPolicyBudget.budgetCapHuman} ${pendingPolicyBudget.symbol} spending cap update right on screen — you can adjust the limit there and tap "Authorize with Passkey", or tell me the new cap you want.`
+                    : ` I opened your ${pendingPolicyBudget.symbol} spending budget card right on screen — adjust the limit and tap "Authorize with Passkey", or tell me the new cap you want.`;
                 return {
                   taskId: ctx.task.id,
                   specialist: 'wallet',
                   capability: 'swap',
-                  status: 'awaiting_user',
-                  reply: decision.summary,
+                  status:
+                    pendingPolicyBudget.mode === 'prepared' ? 'awaiting_device' : 'awaiting_user',
+                  reply: `${decision.summary}${preparedCardNote}`,
+                  pendingPolicyBudget,
                   routeDecision: decision,
-                  errorCode: 'EXCEEDS_POLICY_BUDGET',
+                  errorCode: details.isExpired ? 'POLICY_EXPIRED' : 'EXCEEDS_POLICY_BUDGET',
                 };
               }
 

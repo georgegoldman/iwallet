@@ -28,6 +28,11 @@ import {
 } from './user-error-sanitizer.js';
 import { MCP_TOOLS_BY_NAME } from '../mcp/tools/index.js';
 import {
+  buildPendingPolicyBudgetOffer,
+  parseExceededPolicyBudgetDetails,
+  type PendingPolicyBudgetPayload,
+} from '../mcp/tools/transfer-coin.tool.js';
+import {
   assertExecutionContextParity,
   createExecutionContext,
   currentUser,
@@ -975,6 +980,7 @@ export interface AgentTurnResult {
   pendingConfirmation?: PendingConfirmationState | null;
   pendingOwnerSend?: PendingOwnerSendPayload | null;
   pendingTrustedRecipient?: Record<string, any> | null;
+  pendingPolicyBudget?: PendingPolicyBudgetPayload | null;
   pendingStellarZkIntent?: Record<string, any> | null;
   pendingNearIntentsSwap?: Record<string, any> | null;
   pendingZkIntents?: Array<Record<string, any>>;
@@ -1694,6 +1700,7 @@ export class AgentService {
     let blockedUnregisteredSubdomain = false;
     let pendingOwnerSend: PendingOwnerSendPayload | null = null;
     let pendingTrustedRecipient: Record<string, any> | null = null;
+    let pendingPolicyBudget: PendingPolicyBudgetPayload | null = null;
     let pendingStellarZkIntent: Record<string, any> | null = null;
     let pendingNearIntentsSwap: Record<string, any> | null = null;
     const succeededTools = new Set<string>(
@@ -1767,6 +1774,13 @@ export class AgentService {
             amountFormatted: `${amtVal} ${assetSym}`,
           };
         }
+      } else if (unwrapped.isBudgetExceeded && !pendingPolicyBudget) {
+        const details = parseExceededPolicyBudgetDetails(s.result || unwrapped.reply, s.args);
+        pendingPolicyBudget = await buildPendingPolicyBudgetOffer({
+          symbol: details.symbol,
+          requestedAmount: details.requestedAmount,
+          resumeRequest: params.userInput,
+        });
       }
     }
 
@@ -1883,6 +1897,12 @@ export class AgentService {
           pendingTrustedRecipient = { ...parsed.pendingTrustedRecipient };
         }
         if (
+          parsed?.status === 'REQUIRES_PASSKEY_POLICY_BUDGET' &&
+          parsed?.pendingPolicyBudget
+        ) {
+          pendingPolicyBudget = { ...parsed.pendingPolicyBudget };
+        }
+        if (
           parsed?.status === 'REQUIRES_CLIENT_STELLAR_ZK_PROOF' &&
           parsed?.pendingStellarZkIntent
         ) {
@@ -1956,6 +1976,17 @@ export class AgentService {
       reply = isBulkSend
         ? `I've got your bulk payout of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${bulkCount} recipients ready — tap "Authorize with Passkey" on screen to send them all in 1 atomic transaction.`
         : `I've got your transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel} ready — tap "Authorize with Passkey" on screen to send it.`;
+    }
+
+    if (
+      pendingPolicyBudget?.mode === 'prepared' &&
+      receipts.length === 0 &&
+      /\b(?:updated|complete|completed|finished|all\s+set|all\s+done|done\s+now|has\s+been\s+(?:updated|raised|set|increased|adjusted)|successfully\s+(?:updated|raised|set|increased))\b/i.test(
+        reply
+      ) &&
+      !/authorize\s+with\s+passkey|on\s+screen|tap\s+"?authorize/i.test(reply)
+    ) {
+      reply = `I prepared your ${pendingPolicyBudget.symbol} spending budget update to ${pendingPolicyBudget.budgetCapHuman} ${pendingPolicyBudget.symbol} right on screen — adjust the limit if you'd like and tap "Authorize with Passkey".`;
     }
 
     if (
@@ -2048,10 +2079,12 @@ export class AgentService {
       pendingZkIntents.length > 0 ||
       Boolean(pendingOwnerSend) ||
       Boolean(pendingTrustedRecipient) ||
+      Boolean(pendingPolicyBudget) ||
       steps.some(
         (s) =>
           BALANCE_MUTATING_TOOLS.has(s.tool) ||
           s.tool === 'add_allowlisted_address' ||
+          s.tool === 'prepare_policy_budget_update' ||
           s.tool === 'create_risk_policy' ||
           s.tool === 'validate_agent_trade'
       );
@@ -2242,6 +2275,7 @@ export class AgentService {
       pendingConfirmation,
       ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
+      ...(pendingPolicyBudget ? { pendingPolicyBudget } : {}),
       ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
       ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
       pendingZkIntents,

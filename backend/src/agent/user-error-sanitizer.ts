@@ -66,6 +66,7 @@ const TRANSFER_TOOL_NAMES = new Set([
   'send_asset',
   'transfer_coin',
   'prepare_passkey_direct_send',
+  'prepare_policy_budget_update',
 ]);
 
 const PREDICTION_TOOL_NAMES = new Set([
@@ -182,7 +183,7 @@ function stripTechnicalErrorPrefixes(raw: string): string {
     .trim()
     .replace(/^Error(?:\s+[^:]{1,48})?:\s*/i, '')
     .replace(
-      /^(?:SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED|INSUFFICIENT_IWALLET_BALANCE|EXCEEDS_POLICY_BUDGET|LOCKED_IN_KIOSK|SOULBOUND_NON_TRANSFERABLE|MINT_POLICY_DENIED|UNSUPPORTED_TRANSFER_POLICY_RULES|FLOOR_PRICE_RULE_VIOLATION|TRANSFER_POLICY_NOT_FOUND|FORBIDDEN_OWNERSHIP|VALIDATION_ERROR|NOT_FOUND|TOKEN_NOT_FOUND):\s*/i,
+      /^(?:SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED|INSUFFICIENT_IWALLET_BALANCE|EXCEEDS_POLICY_BUDGET|POLICY_EXPIRED|BUDGET_UNCHANGED|INVALID_POLICY_BUDGET|MASTER_POLICY_MISSING|LOCKED_IN_KIOSK|SOULBOUND_NON_TRANSFERABLE|MINT_POLICY_DENIED|UNSUPPORTED_TRANSFER_POLICY_RULES|FLOOR_PRICE_RULE_VIOLATION|TRANSFER_POLICY_NOT_FOUND|FORBIDDEN_OWNERSHIP|VALIDATION_ERROR|NOT_FOUND|TOKEN_NOT_FOUND):\s*/i,
       ''
     )
     .trim();
@@ -338,13 +339,18 @@ export function unwrapUserActionableToolError(
     };
   }
 
-  if (checkCode('EXCEEDS_POLICY_BUDGET')) {
+  if (checkCode('EXCEEDS_POLICY_BUDGET') || checkCode('POLICY_EXPIRED')) {
+    const isExp = checkCode('POLICY_EXPIRED');
     const clean = stripTechnicalErrorPrefixes(effectiveMessage);
     return {
       handled: true,
       isBudgetExceeded: true,
-      errorCode: 'EXCEEDS_POLICY_BUDGET',
-      reply: clean || 'That amount exceeds your current spending limit.',
+      errorCode: isExp ? 'POLICY_EXPIRED' : 'EXCEEDS_POLICY_BUDGET',
+      reply:
+        clean ||
+        (isExp
+          ? 'Your spending policy has expired. You can renew it right here with Passkey.'
+          : 'That amount exceeds your current spending limit. You can raise it right here with Passkey.'),
     };
   }
 

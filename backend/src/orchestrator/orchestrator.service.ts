@@ -56,6 +56,7 @@ export interface OrchestratorPushArtifacts {
   pendingZkIntents?: any[];
   pendingOwnerSend?: any;
   pendingTrustedRecipient?: any;
+  pendingPolicyBudget?: any;
   pendingConfirmation?: any;
 }
 
@@ -590,6 +591,7 @@ export class OrchestratorService implements OnModuleDestroy {
     let pendingConfirmation = input.pendingConfirmation ?? null;
     let pendingOwnerSend: OrchestratorRunOutcome['pendingOwnerSend'] = null;
     let pendingTrustedRecipient: OrchestratorRunOutcome['pendingTrustedRecipient'] = null;
+    let pendingPolicyBudget: OrchestratorRunOutcome['pendingPolicyBudget'] = null;
     let pendingStellarZkIntent: OrchestratorRunOutcome['pendingStellarZkIntent'] = null;
     let pendingNearIntentsSwap: OrchestratorRunOutcome['pendingNearIntentsSwap'] = null;
     let pendingDeposit: OrchestratorRunOutcome['pendingDeposit'] = null;
@@ -606,6 +608,7 @@ export class OrchestratorService implements OnModuleDestroy {
       if (r.pendingConfirmation !== undefined) pendingConfirmation = r.pendingConfirmation;
       if (r.pendingOwnerSend) pendingOwnerSend = r.pendingOwnerSend;
       if (r.pendingTrustedRecipient) pendingTrustedRecipient = r.pendingTrustedRecipient;
+      if (r.pendingPolicyBudget) pendingPolicyBudget = r.pendingPolicyBudget;
       if (r.pendingStellarZkIntent) pendingStellarZkIntent = r.pendingStellarZkIntent;
       if (r.pendingNearIntentsSwap) pendingNearIntentsSwap = r.pendingNearIntentsSwap;
       if (r.pendingDeposit) pendingDeposit = r.pendingDeposit;
@@ -634,7 +637,8 @@ export class OrchestratorService implements OnModuleDestroy {
 
     const isPasskeyPending =
       (pendingOwnerSend?.mode === 'prepared' ||
-        Boolean(pendingTrustedRecipient)) &&
+        Boolean(pendingTrustedRecipient) ||
+        pendingPolicyBudget?.mode === 'prepared') &&
       receipts.length === 0;
     const isDeviceZkPending =
       (pendingZkIntents.length > 0 ||
@@ -672,6 +676,9 @@ export class OrchestratorService implements OnModuleDestroy {
     const pendingSendTicket = pendingOwnerSend?.sendTicket
       ? String(pendingOwnerSend.sendTicket).trim()
       : undefined;
+    const pendingPolicyTicket = pendingPolicyBudget?.policyTicket
+      ? String(pendingPolicyBudget.policyTicket).trim()
+      : undefined;
 
     this.registry.updateTask(parentTask.taskId, {
       status: finalStatus,
@@ -680,10 +687,12 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingConfirmation,
       pendingOwnerSend,
       pendingTrustedRecipient,
+      pendingPolicyBudget,
       pendingStellarZkIntent,
       pendingNearIntentsSwap,
       pendingIntentIds: pendingIntentIds.length > 0 ? pendingIntentIds : undefined,
       pendingSendTicket,
+      pendingPolicyTicket,
       pendingChainTasks:
         schedOut.pendingChainTasks.length > 0 ? schedOut.pendingChainTasks : undefined,
       result: results[results.length - 1],
@@ -760,6 +769,7 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingZkIntents,
       pendingOwnerSend,
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
+      ...(pendingPolicyBudget ? { pendingPolicyBudget } : {}),
       ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
       ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
       pendingDeposit,
@@ -996,6 +1006,7 @@ export class OrchestratorService implements OnModuleDestroy {
       principalKey: event.principalKey,
       intentId: event.intentId,
       sendTicket: event.sendTicket,
+      policyTicket: event.policyTicket,
     });
     if (!task) return;
 
@@ -1163,16 +1174,21 @@ export class OrchestratorService implements OnModuleDestroy {
       let step2NftArtStudio: any = null;
       let step2OwnerSend: any = null;
       let step2TrustedRecipient: any = null;
+      let step2PolicyBudget: any = null;
       let step2PendingConfirmation: any = null;
       for (const r of chainOut.results) {
         if (r.nftArtStudio) step2NftArtStudio = r.nftArtStudio;
         if (r.pendingOwnerSend) step2OwnerSend = r.pendingOwnerSend;
         if (r.pendingTrustedRecipient) step2TrustedRecipient = r.pendingTrustedRecipient;
+        if (r.pendingPolicyBudget) step2PolicyBudget = r.pendingPolicyBudget;
         if (r.pendingConfirmation !== undefined) step2PendingConfirmation = r.pendingConfirmation;
       }
 
       const step2HasPendingPasskey =
-        step2OwnerSend?.mode === 'prepared' && step2Receipts.length === 0;
+        (step2OwnerSend?.mode === 'prepared' ||
+          Boolean(step2TrustedRecipient) ||
+          step2PolicyBudget?.mode === 'prepared') &&
+        step2Receipts.length === 0;
       const step2HasPendingZk = step2ZkIntents.length > 0 && step2Receipts.length === 0;
 
       const finalStatus: TaskRecord['status'] =
@@ -1202,6 +1218,9 @@ export class OrchestratorService implements OnModuleDestroy {
       const step2SendTicket = step2OwnerSend?.sendTicket
         ? String(step2OwnerSend.sendTicket).trim()
         : undefined;
+      const step2PolicyTicket = step2PolicyBudget?.policyTicket
+        ? String(step2PolicyBudget.policyTicket).trim()
+        : undefined;
 
       this.registry.updateTask(task.taskId, {
         status: finalStatus,
@@ -1214,8 +1233,10 @@ export class OrchestratorService implements OnModuleDestroy {
             : finalStatus,
         pendingIntentIds: step2IntentIds.length > 0 ? step2IntentIds : undefined,
         pendingSendTicket: step2SendTicket,
+        pendingPolicyTicket: step2PolicyTicket,
         pendingConfirmation: step2PendingConfirmation ?? undefined,
         pendingOwnerSend: step2OwnerSend ?? undefined,
+        pendingPolicyBudget: step2PolicyBudget ?? undefined,
         pendingChainTasks:
           chainOut.pendingChainTasks.length > 0 ? chainOut.pendingChainTasks : undefined,
       });
@@ -1231,6 +1252,7 @@ export class OrchestratorService implements OnModuleDestroy {
         step2ZkIntents.length > 0 ||
         Boolean(step2OwnerSend) ||
         Boolean(step2TrustedRecipient) ||
+        Boolean(step2PolicyBudget) ||
         Boolean(step2PendingConfirmation) ||
         Boolean(step2NftArtStudio) ||
         step2A2uiSurfaces.length > 0 ||
@@ -1250,6 +1272,7 @@ export class OrchestratorService implements OnModuleDestroy {
             ...(step2ZkIntents.length > 0 ? { pendingZkIntents: step2ZkIntents } : {}),
             ...(step2OwnerSend ? { pendingOwnerSend: step2OwnerSend } : {}),
             ...(step2TrustedRecipient ? { pendingTrustedRecipient: step2TrustedRecipient } : {}),
+            ...(step2PolicyBudget ? { pendingPolicyBudget: step2PolicyBudget } : {}),
             ...(step2PendingConfirmation ? { pendingConfirmation: step2PendingConfirmation } : {}),
           }
         : undefined;

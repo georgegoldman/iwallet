@@ -181,6 +181,7 @@ export class OrchestratorTaskRegistry {
     principalKey: string;
     intentId?: string;
     sendTicket?: string;
+    policyTicket?: string;
   }): TaskRecord | null {
     this.pruneExpired();
     const ids = this.taskIdsByPrincipal.get(params.principalKey) || [];
@@ -191,6 +192,9 @@ export class OrchestratorTaskRegistry {
         return rec;
       }
       if (params.sendTicket && rec.pendingSendTicket === params.sendTicket) {
+        return rec;
+      }
+      if (params.policyTicket && rec.pendingPolicyTicket === params.policyTicket) {
         return rec;
       }
     }

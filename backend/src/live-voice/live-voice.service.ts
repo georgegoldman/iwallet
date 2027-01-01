@@ -415,6 +415,14 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bb\s+n\s+b\b/gi, 'BNB')
     .replace(/\bc\s*ard\s*ano\b/gi, 'Cardano')
     .replace(/\bse\s+nd\b/gi, 'send')
+    .replace(/\bup\s+da\s+te\b/gi, 'update')
+    .replace(/\bup\s+date\b/gi, 'update')
+    .replace(/\bto\s+ken\b/gi, 'token')
+    .replace(/\bbud\s+get\b/gi, 'budget')
+    .replace(/\bli\s+mit\b/gi, 'limit')
+    .replace(/\bpass\s+key\b/gi, 'passkey')
+    .replace(/\bap\s+prove\b/gi, 'approve')
+    .replace(/\blo\s+fi\b/gi, 'LOFI')
     .replace(/\bequi\s*vale\s*nt\b/gi, 'equivalent')
     .replace(/\bwha\s+tever\b/gi, 'whatever')
     .replace(/\bche\s+ck\b/gi, 'check')
@@ -460,9 +468,9 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bb\s+t\s+c\b/gi, 'BTC')
     .replace(/\be\s+t\s+h\b/gi, 'ETH')
     .replace(/\b(?:sle\s*eve|su\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
-    // Split compact `<amount><ticker>` tokens like "1xlm" -> "1 XLM", "2.5sui" -> "2.5 SUI"
+    // Split compact `<amount><ticker>` tokens like "1xlm" -> "1 XLM", "2.5sui" -> "2.5 SUI", "200lofi" -> "200 LOFI"
     .replace(
-      /\b(\d+(?:\.\d+)?)(xlm|sui|sol|usdc|usdt|btc|eth|jup|bonk|wif|deep|wal)\b/gi,
+      /\b(\d+(?:\.\d+)?)(xlm|sui|sol|usdc|usdt|btc|eth|jup|bonk|wif|deep|wal|lofi|blue|cetus|navx|blub)\b/gi,
       (_m, amt: string, sym: string) => `${amt} ${sym.toUpperCase()}`
     )
     // Spoken decimals before crypto symbols ("one point five XLM" -> "1.5 XLM")
@@ -611,7 +619,7 @@ export function isUnverifiedBalanceVoiceTurn(
 }
 
 const EXPLICIT_LIVE_ACTION_REQUEST_RE =
-  /(?:\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|nuban|linq|nigerian\s+bank|bank\s+transfer|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank)\b|\b(?:deposit|fund|top\s*up|add|load|withdraw|cash\s*out|send|pay|buy)\b[^.?!]{0,55}\b(?:naira|ngn|₦|bank\s+account|bank\s+transfer|my\s+bank|nuban)\b|\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|perpetuals?|prediction\s+markets?|polymarket|bets?|betting|wagers?|odds|funding\s+rates?|breaking\s+news|headlines?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|spread\s+tolerance|max\s+(?:price\s+)?deviation|solana\s+(?:vault|treasury|pools?|balance)|stellar\s+(?:vault|balance|history|alerts?|pools?)|xlm\s+(?:vault|balance|price|market)|near\s*intents?|watch\s*list|watchers?|monitoring\s+list|alerts?)\b|\b(?:polymarket|prediction\s+markets?|on[- ]?chain\s+bets?|best\s+bets?|top\s+bets?|place\s+(?:a\s+)?bet|bet\s+\$?\d+|open\s+(?:a\s+)?(?:\d+x\s+)?(?:long|short)\s+(?:perp|position)|funding\s*rates?|kelly\s+(?:stake|sizing)|breaking\s+(?:crypto\s+)?(?:news|headlines?))\b|\b(?:show|render|draw|plot|graph|display|build|make|create|generate|open|visuali[sz]e)\b[^.?!]{0,55}\b(?:charts?|diagrams?|visuali[sz]ations?|candlesticks?|candles?|ohlcv?|graphs?|plots?|pie\s*chart|donut|doughnut|rose\s*chart|bar\s*chart|histogram|waterfall|scatter|bubble|beeswarm|radar|spider|boxplot|box\s*plot|heatmap|heat\s*map|calendar\s*(?:heatmap|activity)|treemap|tree\s*map|sunburst|tree\s*diagram|sankey|chord|funnel|gauge|meter|pictorial|theme\s*river|streamgraph|matrix|breakdown|allocation)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|stellar|xlm|lumens?|soroban|jup|bonk|wif|popcat|jitosol|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|bitcoin|eth|ethereum|xrp|bnb|doge|global\s+crypto|dominance|tokens?|polymarket|bets?|odds|perps?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44}|[GC][A-Z2-7]{55})\b|\b(?:coingecko\s+mcp|btc\s+dominance|global\s+(?:crypto|market)\s*(?:cap|dominance)?|trending\s+coins?|near\s*intents?|1\s*click|cross[- ]?chain\s+(?:swap|bridge|transfer))\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread)|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|token[- ]?2022|my\s+(?:solana|sol|stellar|xlm)\s+(?:balance|vault|limit)|watch\s*list|watchers?|squads|rebalance\s+proposal)\b|\b(?:stop|pause|resume|disable|enable|turn\s+off|turn\s+on)\s+(?:all\s+)?(?:background\s+)?(?:watchers?|watching|monitoring)\b|\b(?:remove|delete|drop|take|unwatch|add|put)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off|to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|bridge|bridging|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|xlm|lumens?|stellar|jup|bonk|wif|jitosol|usdc|dbusdc|deep|wal|eth|btc|near|\$[a-z]{2,10})|xlm|lumens?|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|[GC][A-Z2-7]{55}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|xlm|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:schedule|scheduled|scheduling|reschedule|monthly\s+(?:bill|payment|rent|allowance|payroll|swap|buy)|weekly\s+(?:bill|payment|allowance|payroll|swap|buy)|daily\s+(?:bill|payment|allowance|swap|buy)|recurring\s+(?:bill|payment|transfer|transaction|swap|allowance|payroll)|auto[- ]?draft|draft\s+funds|my\s+(?:bills?|promises?|debts?|allowances?|to[- ]?get(?:\s+list)?|reminders?|scheduled\s+(?:payments?|transfers?|transactions?|bills?)|schedules?)|when\s+money\s+(?:enters|drops|lands|comes\s+in)|remind\s+me\s+to|don'?t\s+let\s+me\s+forget\s+to|so\s+i\s+don'?t\s+forget\s+to|set\s+(?:a\s+|an\s+)?reminder|add\s+(?:a\s+|an\s+)?reminder|owe\s+@?[a-z0-9_-]+|to[- ]?get\s+list|(?:pause|resume|cancel|delete|settle|edit|update)\s+(?:my\s+|the\s+)?(?:scheduled\s+)?(?:payment|transaction|reminder|bill|allowance|promise|debt|schedule))\b|\b(?:send|transfer|pay|tip|wire|swap|convert|bridge|buy|sell|stake|unstake|claim|withdraw|cash\s*out|off[- ]?ramp|on[- ]?ramp|deposit|fund|mint|close|repay)\b[^.?!]{0,90}\b(?:tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|every\s+(?:day|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+the\s+\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s*(?:minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks))\b|\b(?:switch|change|set|use|tighten|loosen)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona|spread\s+tolerance|price\s*guard|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b)/i;
+  /(?:\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|nuban|linq|nigerian\s+bank|bank\s+transfer|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank)\b|\b(?:deposit|fund|top\s*up|add|load|withdraw|cash\s*out|send|pay|buy)\b[^.?!]{0,55}\b(?:naira|ngn|₦|bank\s+account|bank\s+transfer|my\s+bank|nuban)\b|\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:adjust|update|raise|increase|bump|lower|decrease|reduce|change|set|reset|renew|edit|modify|lift|unlock)\b[^.?!]{0,55}\b(?:(?:my|the)\s+)?(?:[a-z0-9$]{2,12}\s+)?(?:spending\s+)?(?:budget|cap|limit(?!\s+order\b)|policy)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|perpetuals?|prediction\s+markets?|polymarket|bets?|betting|wagers?|odds|funding\s+rates?|breaking\s+news|headlines?|allowlist|whitelist|spending\s+(?:cap|limit|budget)|budget\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|spread\s+tolerance|max\s+(?:price\s+)?deviation|solana\s+(?:vault|treasury|pools?|balance)|stellar\s+(?:vault|balance|history|alerts?|pools?)|xlm\s+(?:vault|balance|price|market)|near\s*intents?|watch\s*list|watchers?|monitoring\s+list|alerts?)\b|\b(?:polymarket|prediction\s+markets?|on[- ]?chain\s+bets?|best\s+bets?|top\s+bets?|place\s+(?:a\s+)?bet|bet\s+\$?\d+|open\s+(?:a\s+)?(?:\d+x\s+)?(?:long|short)\s+(?:perp|position)|funding\s*rates?|kelly\s+(?:stake|sizing)|breaking\s+(?:crypto\s+)?(?:news|headlines?))\b|\b(?:show|render|draw|plot|graph|display|build|make|create|generate|open|visuali[sz]e)\b[^.?!]{0,55}\b(?:charts?|diagrams?|visuali[sz]ations?|candlesticks?|candles?|ohlcv?|graphs?|plots?|pie\s*chart|donut|doughnut|rose\s*chart|bar\s*chart|histogram|waterfall|scatter|bubble|beeswarm|radar|spider|boxplot|box\s*plot|heatmap|heat\s*map|calendar\s*(?:heatmap|activity)|treemap|tree\s*map|sunburst|tree\s*diagram|sankey|chord|funnel|gauge|meter|pictorial|theme\s*river|streamgraph|matrix|breakdown|allocation)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|stellar|xlm|lumens?|soroban|jup|bonk|wif|popcat|jitosol|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|bitcoin|eth|ethereum|xrp|bnb|doge|global\s+crypto|dominance|tokens?|polymarket|bets?|odds|perps?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44}|[GC][A-Z2-7]{55})\b|\b(?:coingecko\s+mcp|btc\s+dominance|global\s+(?:crypto|market)\s*(?:cap|dominance)?|trending\s+coins?|near\s*intents?|1\s*click|cross[- ]?chain\s+(?:swap|bridge|transfer))\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread)|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|token[- ]?2022|my\s+(?:solana|sol|stellar|xlm)\s+(?:balance|vault|limit)|watch\s*list|watchers?|squads|rebalance\s+proposal)\b|\b(?:stop|pause|resume|disable|enable|turn\s+off|turn\s+on)\s+(?:all\s+)?(?:background\s+)?(?:watchers?|watching|monitoring)\b|\b(?:remove|delete|drop|take|unwatch|add|put)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off|to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|bridge|bridging|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|xlm|lumens?|stellar|jup|bonk|wif|jitosol|usdc|dbusdc|deep|wal|eth|btc|near|\$[a-z]{2,10})|xlm|lumens?|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|[GC][A-Z2-7]{55}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|xlm|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:schedule|scheduled|scheduling|reschedule|monthly\s+(?:bill|payment|rent|allowance|payroll|swap|buy)|weekly\s+(?:bill|payment|allowance|payroll|swap|buy)|daily\s+(?:bill|payment|allowance|swap|buy)|recurring\s+(?:bill|payment|transfer|transaction|swap|allowance|payroll)|auto[- ]?draft|draft\s+funds|my\s+(?:bills?|promises?|debts?|allowances?|to[- ]?get(?:\s+list)?|reminders?|scheduled\s+(?:payments?|transfers?|transactions?|bills?)|schedules?)|when\s+money\s+(?:enters|drops|lands|comes\s+in)|remind\s+me\s+to|don'?t\s+let\s+me\s+forget\s+to|so\s+i\s+don'?t\s+forget\s+to|set\s+(?:a\s+|an\s+)?reminder|add\s+(?:a\s+|an\s+)?reminder|owe\s+@?[a-z0-9_-]+|to[- ]?get\s+list|(?:pause|resume|cancel|delete|settle|edit|update)\s+(?:my\s+|the\s+)?(?:scheduled\s+)?(?:payment|transaction|reminder|bill|allowance|promise|debt|schedule))\b|\b(?:send|transfer|pay|tip|wire|swap|convert|bridge|buy|sell|stake|unstake|claim|withdraw|cash\s*out|off[- ]?ramp|on[- ]?ramp|deposit|fund|mint|close|repay)\b[^.?!]{0,90}\b(?:tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|every\s+(?:day|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+the\s+\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s*(?:minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks))\b|\b(?:switch|change|set|use|tighten|loosen)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona|spread\s+tolerance|price\s*guard|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b)/i;
 
 /**
  * Returns true when `text` matches any zero-LLM deterministic screen/read fast path shared
@@ -678,6 +686,17 @@ export function isSkippedActionableLiveVoiceTurn(
   if (turnDomains.has('naira_offramp')) {
     return true;
   }
+  if (turnDomains.has('policy_budget')) {
+    return true;
+  }
+  if (
+    cleanAgent &&
+    /\b(?:unable\s+to\s+access\s+(?:the\s+|your\s+)?passkey|cannot\s+access\s+(?:the\s+|your\s+)?passkey|can'?t\s+access\s+(?:the\s+|your\s+)?passkey|(?:update|adjust|change|set)\s+the\s+[^.?!]{0,55}(?:spending\s+budget|budget\s+cap|spending\s+limit)[^.?!]{0,55}(?:profile|settings)\s+manually)\b/i.test(
+      cleanAgent
+    )
+  ) {
+    return true;
+  }
   if (
     turnDomains.has('near_intents') &&
     isCrossChainClarificationFollowup(cleanUser, opts?.recentHistory) &&
@@ -735,7 +754,7 @@ export function isSkippedActionableLiveVoiceTurn(
 }
 
 const MUTATING_WORKER_INTENT_RE =
-  /\b(?:send|transfer|swap|buy|purchase|sell|launch|mint|burn|lock|place|list|delist|reprice|mutate|manipulate|freeze|attach|detach|deposit|withdraw|sweep|stage|cancel|place|order|limit|confirm|approve|reject|yes|no|(?:set|update|change|tighten|loosen)\b[^.?!]{0,30}\b(?:voice|accent|persona|budget|policy|max|spread|deviation|price\s*guard|rules?)|delete|remove|unwatch|add|pause|resume|stop|enable|disable|disconnect|clear|reset|remember|forget|save\s+(?:fact|memory)|watch\s*list|watchers?|guarded\s+swap)\b/i;
+  /\b(?:send|transfer|swap|buy|purchase|sell|launch|mint|burn|lock|place|list|delist|reprice|mutate|manipulate|freeze|attach|detach|deposit|withdraw|sweep|stage|cancel|place|order|limit|confirm|approve|reject|yes|no|(?:set|update|adjust|raise|increase|bump|lower|decrease|reduce|renew|change|tighten|loosen)\b[^.?!]{0,35}\b(?:voice|accent|persona|budget|cap|limit|policy|max|spread|deviation|price\s*guard|rules?)|delete|remove|unwatch|add|pause|resume|stop|enable|disable|disconnect|clear|reset|remember|forget|save\s+(?:fact|memory)|watch\s*list|watchers?|guarded\s+swap)\b/i;
 
 /**
  * Computes a canonical single-flight key for delegated specialist worker runs so
@@ -968,8 +987,8 @@ export function buildFriendlyWorkerStatus(calls: ReadonlyArray<FunctionCall>): s
     if (/\b(?:voice|accent|british|american|australian|nigerian|masculine|feminine|diction|persona)\b/i.test(rawReq)) {
       return "I'm updating your voice settings right now…";
     }
-    if (/\b(?:policy|allowlist|whitelist|spending\s+(?:cap|limit)|budget)\b/i.test(rawReq)) {
-      return "I'm checking your vault policy settings on Sui…";
+    if (/\b(?:policy|allowlist|whitelist|spending\s+(?:cap|limit|budget)|budget\s+(?:cap|limit)|budget)\b/i.test(rawReq)) {
+      return "I'm preparing your Passkey spending budget update on Sui…";
     }
     if (/\b(?:remember|forget|recall|memor(?:y|ies)|facts?|prefer)\b/i.test(rawReq)) {
       return "I'm updating your saved preferences…";
@@ -1070,7 +1089,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'execute_iwallet_action',
       ...asyncBehavior,
       description:
-        'ALWAYS call immediately using the user exact words for ANY live Sui, Stellar/XLM, Solana/CoinGecko, scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp, OR cross-chain NEAR Intents action or display: scheduled one-time & recurring payments (daily/weekly/monthly with optional expiry, incoming-funds debts/promises & to-get reserves), Stellar Soroban ZK Vault sends (XLM/USDC to @handle or G.../C..., including automatic Sui USDC/SUI -> Stellar NEAR Intents auto-bridging & activation), Stellar balances/history/SDEX swaps, cross-chain NEAR Intents 1Click swaps & bridges (Sui <-> Stellar <-> Solana <-> ETH/Base/BTC), Solana CoinGecko due-diligence memos, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, Megafilter pool scouting, Solana ZK Vault transfers/balances/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
+        'ALWAYS call immediately using the user exact words for ANY live Sui, Stellar/XLM, Solana/CoinGecko, spending budget / token cap adjustment (SUI, LOFI, USDC, DEEP, WAL, or any token — prepares a 1-tap Passkey approval card on screen), scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp, OR cross-chain NEAR Intents action or display: scheduled one-time & recurring payments (daily/weekly/monthly with optional expiry, incoming-funds debts/promises & to-get reserves), Stellar Soroban ZK Vault sends (XLM/USDC to @handle or G.../C..., including automatic Sui USDC/SUI -> Stellar NEAR Intents auto-bridging & activation), Stellar balances/history/SDEX swaps, cross-chain NEAR Intents 1Click swaps & bridges (Sui <-> Stellar <-> Solana <-> ETH/Base/BTC), Solana CoinGecko due-diligence memos, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, Megafilter pool scouting, Solana ZK Vault transfers/balances/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, Passkey Spending Budget updates, confirmations, history, bonding curves, voice persona, and memory.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -1693,6 +1712,9 @@ export class LiveVoiceSessionBridge {
         ...(art.pendingOwnerSend ? { pendingOwnerSend: art.pendingOwnerSend } : {}),
         ...(art.pendingTrustedRecipient
           ? { pendingTrustedRecipient: art.pendingTrustedRecipient }
+          : {}),
+        ...(art.pendingPolicyBudget
+          ? { pendingPolicyBudget: art.pendingPolicyBudget }
           : {}),
         pendingZkIntents,
         updatedVoicePersona: null,
@@ -2869,6 +2891,7 @@ export class LiveVoiceSessionBridge {
       let pendingDeposit: any = null;
       let pendingOwnerSend: any = null;
       let pendingTrustedRecipient: any = null;
+      let pendingPolicyBudget: any = null;
       let pendingStellarZkIntent: any = null;
       let pendingNearIntentsSwap: any = null;
       let pendingZkIntents: any[] = [];
@@ -2910,6 +2933,7 @@ export class LiveVoiceSessionBridge {
         pendingDeposit = turnRes.pendingDeposit || null;
         pendingOwnerSend = turnRes.pendingOwnerSend || null;
         pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
+        pendingPolicyBudget = turnRes.pendingPolicyBudget || null;
         pendingStellarZkIntent = turnRes.pendingStellarZkIntent || null;
         pendingNearIntentsSwap = turnRes.pendingNearIntentsSwap || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
@@ -2981,6 +3005,7 @@ export class LiveVoiceSessionBridge {
         pendingConfirmation: this.pendingConfirmation,
         ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
         ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
+        ...(pendingPolicyBudget ? { pendingPolicyBudget } : {}),
         ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
         ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
         pendingZkIntents,
@@ -3253,6 +3278,7 @@ export class LiveVoiceSessionBridge {
     let batchPendingConfirmation: PendingConfirmationState | null = this.pendingConfirmation;
     let batchPendingOwnerSend: any = null;
     let batchPendingTrustedRecipient: any = null;
+    let batchPendingPolicyBudget: any = null;
     let batchPendingStellarZkIntent: any = null;
     let batchPendingNearIntentsSwap: any = null;
     let batchUpdatedVoicePersona: any = null;
@@ -3446,6 +3472,9 @@ export class LiveVoiceSessionBridge {
                 if (out.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = out.pendingTrustedRecipient;
                 }
+                if (out.pendingPolicyBudget) {
+                  batchPendingPolicyBudget = out.pendingPolicyBudget;
+                }
                 if (out.updatedVoicePersona) batchUpdatedVoicePersona = out.updatedVoicePersona;
                 if (out.historyPanel) batchHistoryPanel = out.historyPanel;
                 if (out.selectedHistoryRow !== undefined) {
@@ -3507,6 +3536,9 @@ export class LiveVoiceSessionBridge {
                 if (turnRes.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
                 }
+                if (turnRes.pendingPolicyBudget) {
+                  batchPendingPolicyBudget = turnRes.pendingPolicyBudget;
+                }
                 if (turnRes.pendingStellarZkIntent) {
                   batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
                 }
@@ -3524,7 +3556,8 @@ export class LiveVoiceSessionBridge {
                   (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
                 const hasPendingPasskeyOnly =
                   (turnRes.pendingOwnerSend?.mode === 'prepared' ||
-                    Boolean(turnRes.pendingTrustedRecipient)) &&
+                    Boolean(turnRes.pendingTrustedRecipient) ||
+                    turnRes.pendingPolicyBudget?.mode === 'prepared') &&
                   (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
                 this.awaitingClientZkProof = hasPendingZkOnly;
                 const fallbackSpoken =
@@ -3958,6 +3991,9 @@ export class LiveVoiceSessionBridge {
                 if (orchOutcome.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = orchOutcome.pendingTrustedRecipient;
                 }
+                if (orchOutcome.pendingPolicyBudget) {
+                  batchPendingPolicyBudget = orchOutcome.pendingPolicyBudget;
+                }
                 if (orchOutcome.pendingStellarZkIntent) {
                   batchPendingStellarZkIntent = orchOutcome.pendingStellarZkIntent;
                 }
@@ -4220,6 +4256,9 @@ export class LiveVoiceSessionBridge {
             if (turnRes.pendingTrustedRecipient) {
               batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
             }
+            if (turnRes.pendingPolicyBudget) {
+              batchPendingPolicyBudget = turnRes.pendingPolicyBudget;
+            }
             if (turnRes.pendingStellarZkIntent) {
               batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
             }
@@ -4239,9 +4278,38 @@ export class LiveVoiceSessionBridge {
             const hasPendingPasskeySendOnly =
               turnRes.pendingOwnerSend?.mode === 'prepared' &&
               (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+            const hasPendingPasskeyBudgetOnly =
+              turnRes.pendingPolicyBudget?.mode === 'prepared' &&
+              (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
 
             const cleanSpoken = sanitizeForSpeech(turnRes.reply);
-            if (hasPendingPasskeySendOnly) {
+            if (hasPendingPasskeyBudgetOnly) {
+              this.awaitingClientZkProof = false;
+              const pBudget = turnRes.pendingPolicyBudget!;
+              const safeBudgetReply =
+                stripPrematureCompletionClaims(cleanSpoken) ||
+                `I prepared your ${pBudget.symbol} spending budget update to ${pBudget.budgetCapHuman} ${pBudget.symbol} on screen. You can adjust it there and tap Authorize with Passkey.`;
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: turnRes.reply,
+                spokenReply: safeBudgetReply,
+                safePresentReply: safeBudgetReply,
+                status: 'ok',
+              };
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'pending_passkey_direct_send',
+                  completedOnChain: false,
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: safeBudgetReply,
+                  instruction:
+                    'The Passkey spending budget update has NOT executed on-chain yet — an interactive Passkey card is now visible on screen where the user can adjust the cap and tap "Authorize with Passkey". Guide them warmly in 1 concise sentence and NEVER claim the budget is already updated.',
+                },
+              });
+            } else if (hasPendingPasskeySendOnly) {
               this.awaitingClientZkProof = false;
               const pSend = turnRes.pendingOwnerSend!;
               const destSpoken = pSend.recipientDomain || pSend.shortAddress || 'your recipient';
@@ -4403,6 +4471,9 @@ export class LiveVoiceSessionBridge {
           ...(batchPendingOwnerSend ? { pendingOwnerSend: batchPendingOwnerSend } : {}),
           ...(batchPendingTrustedRecipient
             ? { pendingTrustedRecipient: batchPendingTrustedRecipient }
+            : {}),
+          ...(batchPendingPolicyBudget
+            ? { pendingPolicyBudget: batchPendingPolicyBudget }
             : {}),
           ...(batchPendingStellarZkIntent
             ? { pendingStellarZkIntent: batchPendingStellarZkIntent }
@@ -4881,6 +4952,7 @@ export class LiveVoiceService implements OnModuleDestroy {
             'DBUSDC',
             'DEEP',
             'WAL',
+            'LOFI',
           ]
             .map((v) => String(v || '').trim())
             .filter(Boolean)

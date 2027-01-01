@@ -68,6 +68,7 @@ export type TurnDomain =
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona'
+  | 'policy_budget'
   | 'sui_guard'
   | 'stellar_rail'
   | 'near_intents'
@@ -129,6 +130,8 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean|blind\s+reveal|mystery\s+reveal|reveal\s+(?:my\s+|the\s+)?(?:nft|collection|drop)|mint\s+phas(?:e|es)|og\s+phase|eligib(?:le|ility)|allowlist|whitelist|drop\s+(?:card|spotlight|stats|details))\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
+  policy_budget:
+    /(?:\b(?:spending\s+(?:budget|cap|limit|policy)|budget\s+(?:cap|limit)|policy\s+(?:cap|budget|limit)|fallback\s+budget(?:\s+cap)?|token\s+(?:budget|cap|spending\s+limit)|coin\s+(?:budget|cap|spending\s+limit)|dedicated\s+[a-z0-9$]{2,12}\s+(?:spending\s+)?(?:budget|cap|limit))\b|\b(?:adjust|update|raise|increase|bump|lower|decrease|reduce|change|set|reset|renew|edit|modify|lift|unlock|check|show|view|inspect|what(?:'s|\s+is|\s+are))\b[^.?!]{0,55}\b(?:(?:my|the)\s+)?(?:[a-z0-9$]{2,12}\s+)?(?:spending\s+)?(?:budget|cap|limit(?!\s+order\b)|policy)\b|\bexceed(?:ed|s)?\b[^.?!]{0,45}\b(?:budget|cap|limit(?!\s+order\b))\b)/i,
   sui_guard:
     /\b(?:due\s*diligence|rug\s*(?:shield|risk|check)?|price\s*(?:sanity|guard)|guarded\s+swap|bad\s*quote|spread\s+tolerance|pool\s*scout|scout\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|screen\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|why\s+(?:did|is|has)\s+.+\s+move|sui\s+(?:watch\s*list|watchers?|treasury|multisig|multi-sig|pool\s*scout|price\s*guard|due\s*diligence|alerts?)|(?:watch\s*list|watchers?|treasury|multisig|multi-sig).*\bsui\b|\bsui\b.*(?:watch\s*list|watchers?|treasury|multisig|multi-sig))\b/i,
   stellar_rail:
@@ -215,6 +218,7 @@ const SUI_ONLY_DOMAINS: readonly TurnDomain[] = [
   'transfer',
   'bulk_transfer',
   'history',
+  'policy_budget',
   'sui_guard',
 ];
 
@@ -256,6 +260,7 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'execute_bulk_transfer',
   'execute_atomic_ptb',
   'prepare_passkey_direct_send',
+  'prepare_policy_budget_update',
   'get_iwallet_onchain_history',
   'request_deposit_to_iwallet',
   'stage_received_assets',
@@ -344,6 +349,8 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'List or fuzzy-search verified @username (<name>.iwallet.sui) handles.',
   add_allowlisted_address:
     'Add, remove, or list cap-exempt Trusted Allowlist addresses on IIdentityV2.',
+  prepare_policy_budget_update:
+    'Prepare a Passkey-signed on-chain spending budget cap update (SUI or ANY token like LOFI, USDC, DEEP, WAL) right in chat/voice, or inspect current spending limits (action="status").',
   get_iwallet_onchain_history:
     'Fetch numbered on-chain transaction history for self or any @user / .iwallet.sui.',
   launch_and_tunnel:
@@ -833,6 +840,39 @@ export function classifyTurnDomains(
     domains.add('scheduled_payments');
     if (keepMemory) domains.add('memory_persona');
     if (keepChart) domains.add('chart_viz');
+  }
+
+  // (g) Spending Budget Cap (`policy_budget`) follow-up & isolation:
+  // Catches direct spending-cap adjustments AND messy voice ASR follow-ups immediately after an
+  // EXCEEDS_POLICY_BUDGET / POLICY_EXPIRED turn (e.g., "why don't you just update the token for me
+  // then and I approve it"), isolating to `policy_budget` unless the same turn also requests a swap/send.
+  const explicitBudgetNow = DOMAIN_PATTERNS.policy_budget.test(text);
+  const lastAssistantMentionedBudget =
+    Boolean(lastAssistantText) &&
+    /\b(?:exceeds\b[^.?!]{0,45}\bbudget\s+cap|spending\s+(?:budget|limit|cap|policy)|fallback\s+budget\s+cap|policy\s+has\s+expired|set\s+a\s+dedicated\s+[a-z0-9$]{2,12}\s+spending\s+budget|unable\s+to\s+access\s+(?:the\s+)?passkey)\b/i.test(
+      lastAssistantText
+    );
+  const looksLikeBudgetFollowup =
+    lastAssistantMentionedBudget &&
+    !/^\s*(?:no|nope|nah|cancel|stop|never\s*mind|forget\s+it|scratch\s+that)\b/i.test(text) &&
+    (/\b(?:update|adjust|raise|increase|bump|lower|decrease|reduce|change|set|reset|renew|edit|fix|do\s+it|for\s+me|approve|prove|passkey|higher|more|cap|limit|budget|token|allow)\b/i.test(
+      text
+    ) ||
+      /^\s*(?:to\s+)?[0-9][0-9,]*(?:\.[0-9]+)?(?:\s+\$?[a-z0-9]{2,12})?\s*[.!?]*\s*$/i.test(text));
+
+  if (explicitBudgetNow || looksLikeBudgetFollowup) {
+    const alsoRequestsExecution =
+      /\b(?:swap(?:ping)?|convert(?:ing)?|exchange|send|transfer|pay|buy|sell|bridge)\b/i.test(
+        text
+      );
+    const keepMemory =
+      domains.has('memory_persona') &&
+      /\b(?:remember|forget|save\s+(?:this|that)\s+fact)\b/i.test(text);
+    if (!alsoRequestsExecution) {
+      domains.clear();
+    }
+    domains.add('policy_budget');
+    if (keepMemory) domains.add('memory_persona');
   }
 
   return domains;
@@ -1516,7 +1556,12 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     `- @names -> <name>.${input.parentDomain}; spell spelledLetters ONLY on NEEDS_CONFIRMATION; never confirm or use ZK jargon on IN_PROGRESS.`,
     ...(input.domains.has('transfer')
       ? [
-          '- Transfers: send_asset runs autonomously within cap or for ANY amount to V8 allowlisted addresses. Clarify only fuzzy typos; ask if recipient missing. Above cap (non-trusted) -> prepare_passkey_direct_send; allowlist -> add_allowlisted_address.',
+          '- Transfers: send_asset runs autonomously within cap or for ANY amount to V8 allowlisted addresses. Clarify only fuzzy typos; ask if recipient missing. Above cap (non-trusted) -> prepare_passkey_direct_send; allowlist -> add_allowlisted_address; spending cap update -> prepare_policy_budget_update.',
+        ]
+      : []),
+    ...(input.domains.has('policy_budget') || input.domains.has('deepbook_trade')
+      ? [
+          '- Spending Budget Caps: You CAN adjust, raise, lower, set, renew, or inspect the on-chain spending budget cap for SUI or ANY token (LOFI, USDC, DEEP, WAL, BLUE, custom coins) directly in chat/voice by calling prepare_policy_budget_update! NEVER say you cannot access Passkey or tell the user to manually open Profile settings — calling prepare_policy_budget_update puts a 1-tap "Authorize with Passkey" card right on screen where they can also adjust the cap and confirm immediately. If the user asks to update a token cap right after hitting an exceeded limit without naming an exact number, pass the token as asset (and the previously requested amount as requestedAmount) to prepare_policy_budget_update immediately.',
         ]
       : []),
     ...(input.domains.has('bulk_transfer')
@@ -1659,7 +1704,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", or tool names aloud.',
-    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp (Linq NUBAN ↔ Sui/Stellar), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents swap/bridge, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say scheduled payments, Naira onramp/offramp, Stellar, XLM, Solana, or cross-chain transfers are unsupported — always call execute_iwallet_action. For funding from an external chain or ₦ Naira: NEVER guess an amount, source token, or destination vault — ask how much and Sui vs Stellar first if omitted. Never claim UI/results before a tool returns.',
+    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, spending budget/cap adjustment (any token — renders a 1-tap Passkey card on screen; NEVER say you cannot access Passkey or update limits), scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp (Linq NUBAN ↔ Sui/Stellar), Sui, Stellar/XLM, Solana/SOL, cross-chain NEAR Intents, transfer, payroll, swap, DeFi, yield, NFT, CoinGecko, price, chart, history, voice, or memory ask. NEVER say these are unsupported — always call execute_iwallet_action. For external-chain or ₦ Naira funding: never guess amount, source token, or vault (Sui vs Stellar) — ask first if omitted. Never claim UI/results before a tool returns.',
     'Speech: Narrate tool calls in 1 brief sentence (live balances via tool; never invent 0x/prices/URLs; state balances verbatim). Follow newest instruction on interruption.',
     'Tools: delegate_market_research(request, asset?, horizon?) | execute_iwallet_action(request) | task_status(taskId?) | user_decision(decision, taskId?, detail?) | navigate_history_panel(action, rowNumber?, category?).',
     ...sharedContextLines,
@@ -1919,6 +1964,31 @@ export function shapeToolObservationForLlm(
         shortHex(parsed.recipientAddress || parsed.recipient),
       uiReceiptDisplayed: Boolean(parsed.digest),
     });
+  }
+
+  if (toolName === 'prepare_policy_budget_update') {
+    if (parsed.status === 'REQUIRES_PASSKEY_POLICY_BUDGET' && parsed.pendingPolicyBudget) {
+      const p = parsed.pendingPolicyBudget;
+      return JSON.stringify({
+        status: 'REQUIRES_PASSKEY_POLICY_BUDGET',
+        completedOnChain: false,
+        asset: p.symbol,
+        newBudgetCap: `${p.budgetCapHuman} ${p.symbol}`,
+        previousBudgetCap:
+          p.hasDedicatedPolicy && typeof p.previousBudgetCapHuman === 'number'
+            ? `${p.previousBudgetCapHuman} ${p.symbol}`
+            : 'default fallback cap',
+        instruction:
+          parsed.instruction ||
+          `The ${p.symbol} spending budget update has NOT executed yet. Tell the user in 1 concise sentence that you prepared a Passkey budget update to ${p.budgetCapHuman} ${p.symbol} right on screen (adjustable on the card) and ask them to tap "Authorize with Passkey".`,
+      });
+    }
+    if (parsed.status === 'ALREADY_SET') {
+      return JSON.stringify({
+        status: 'ALREADY_SET',
+        message: parsed.message,
+      });
+    }
   }
 
   if (toolName === 'add_allowlisted_address') {
@@ -3468,6 +3538,36 @@ export function tryDeterministicToolReply(
           : String(parsed.asset || 'SUI').toUpperCase());
       const destLabel = formatFriendlyDestLabel(parsed, String(step.args?.recipientAddress || ''));
       return `Sent ${amtPhrase} to ${destLabel}.`;
+    }
+    return null;
+  }
+
+  if (step.tool === 'prepare_policy_budget_update') {
+    if (parsed.status === 'REQUIRES_PASSKEY_POLICY_BUDGET' && parsed.pendingPolicyBudget) {
+      const prep = parsed.pendingPolicyBudget;
+      const sym = prep.symbol || 'SUI';
+      return `I prepared a ${prep.budgetCapHuman} ${sym} spending budget update right on screen — you can adjust the cap directly on the card if you'd like and tap Authorize with Passkey.`;
+    }
+    if (parsed.status === 'ALREADY_SET' && parsed.message) {
+      return String(parsed.message);
+    }
+    if (parsed.status === 'ok') {
+      const req = parsed.requestedAsset;
+      if (req) {
+        if (!req.hasDedicatedPolicy && !req.isSui) {
+          return `${req.symbol} doesn't have a dedicated spending budget cap yet (it currently uses the default fallback cap). Tell me what ${req.symbol} limit you want and I'll prepare a Passkey card right here.`;
+        }
+        return `Your ${req.symbol} spending budget cap is ${req.budgetCapHuman} ${req.symbol} (${req.remainingHuman} ${req.symbol} remaining${req.isExpired ? ', expired' : ''}). Tell me a new limit anytime to adjust it with Passkey.`;
+      }
+      const suiCap = parsed.activePolicy?.budgetCapSui;
+      const coinList = Array.isArray(parsed.coinPolicies) ? parsed.coinPolicies : [];
+      const extra =
+        coinList.length > 0
+          ? ` Dedicated token caps: ${coinList.map((c: any) => `${c.symbol} ${c.budgetCapHuman}`).join(', ')}.`
+          : '';
+      return suiCap !== undefined
+        ? `Your master SUI spending cap is ${suiCap} SUI.${extra} Tell me any token and limit to adjust it right here with Passkey.`
+        : 'Tell me which token and spending cap you want and I will prepare a Passkey update right here.';
     }
     return null;
   }

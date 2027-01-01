@@ -259,6 +259,9 @@ export class AgentController {
             ...(orchOutcome.pendingTrustedRecipient
               ? { pendingTrustedRecipient: orchOutcome.pendingTrustedRecipient }
               : {}),
+            ...(orchOutcome.pendingPolicyBudget
+              ? { pendingPolicyBudget: orchOutcome.pendingPolicyBudget }
+              : {}),
             ...(orchOutcome.pendingStellarZkIntent
               ? { pendingStellarZkIntent: orchOutcome.pendingStellarZkIntent }
               : {}),

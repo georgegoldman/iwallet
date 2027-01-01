@@ -166,6 +166,7 @@ export interface LiveTurnArtifactsPayload {
   pendingConfirmation?: any | null;
   pendingOwnerSend?: any | null;
   pendingTrustedRecipient?: any | null;
+  pendingPolicyBudget?: any | null;
   pendingStellarZkIntent?: any | null;
   pendingNearIntentsSwap?: any | null;
   pendingZkIntents?: any[];
@@ -1200,6 +1201,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
               const hasPendingDevice =
                 (Array.isArray(msg.pendingZkIntents) && msg.pendingZkIntents.length > 0) ||
                 Boolean(msg.pendingOwnerSend) ||
+                Boolean(msg.pendingTrustedRecipient) ||
+                Boolean(msg.pendingPolicyBudget) ||
                 Boolean(msg.pendingStellarZkIntent) ||
                 Boolean(msg.pendingNearIntentsSwap);
               const hasPendingConfirm = Boolean(msg.pendingConfirmation);

@@ -16,7 +16,10 @@ import {
   findIWalletAgentStrict,
 } from '../../index.js';
 import {
+  computeSmartSuggestedPolicyCap,
+  getIWalletPolicyBudgetOverview,
   prepareIWalletOwnerDirectSend,
+  prepareIWalletPolicyBudgetUpdate,
   prepareIWalletTrustedRecipientUpdate,
 } from '../../account/account-lifecycle.js';
 import { getIWalletVaultPortfolio, listTrustedRecipientsOnChain } from '../../iwallet_zk.js';
@@ -115,6 +118,252 @@ export const passkeyDirectSendSchema = {
   amountRaw: z.string().optional().describe('Optional exact raw base units'),
   sendAll: z.boolean().optional().describe('Set true to send 100% of the held balance of this asset'),
 };
+
+export const policyBudgetUpdateSchema = {
+  action: z
+    .enum(['update', 'status'])
+    .optional()
+    .default('update')
+    .describe(
+      '"update" (default) prepares a Gas-Station-sponsored Passkey spending budget cap update card on screen; "status" inspects current on-chain master SUI and per-coin spending caps.'
+    ),
+  asset: z
+    .string()
+    .optional()
+    .default('SUI')
+    .describe(
+      'Token symbol (e.g. "LOFI", "SUI", "USDC", "DEEP", "WAL", "$GOLDMAN") or full Move Coin<T> type tag whose spending budget cap to adjust or inspect.'
+    ),
+  budgetCapAmount: z
+    .union([z.number(), z.string()])
+    .optional()
+    .describe(
+      'Desired new human-readable spending budget cap in units of `asset` (e.g. 500 for 500 LOFI, 10 for 10 SUI). If omitted, automatically suggests a cap covering requestedAmount or vault balance and lets the user fine-tune it directly on the Passkey card.'
+    ),
+  requestedAmount: z
+    .union([z.number(), z.string()])
+    .optional()
+    .describe(
+      'Optional blocked swap/send amount (e.g. 200 when a 200 LOFI swap exceeded the cap) so the prepared cap automatically covers it.'
+    ),
+  expirationDays: z
+    .number()
+    .int()
+    .min(1)
+    .max(365)
+    .optional()
+    .describe('Optional policy validity window in days (1-365, default 30).'),
+};
+
+export interface PolicyBudgetToolDeps {
+  preparePolicyBudgetFn?: typeof prepareIWalletPolicyBudgetUpdate;
+  getPolicyOverviewFn?: typeof getIWalletPolicyBudgetOverview;
+}
+
+export interface PendingPolicyBudgetPayload {
+  mode: 'prepared' | 'offer';
+  identityId?: string;
+  passkeyAddress?: string;
+  coinType?: string;
+  symbol: string;
+  decimals?: number;
+  isSui?: boolean;
+  budgetCapRaw?: string;
+  budgetCapHuman: number;
+  budgetCapMist?: string;
+  budgetCapSui?: number;
+  previousBudgetCapRaw?: string;
+  previousAmountSpentRaw?: string;
+  previousBudgetCapHuman?: number;
+  previousAmountSpentHuman?: number;
+  hasDedicatedPolicy?: boolean;
+  vaultBalanceHuman?: number | null;
+  requestedAmountHuman?: number | null;
+  allowDecrease?: boolean;
+  expirationMs?: number;
+  policyTicket?: string;
+  txBytesBase64?: string;
+  resumeRequest?: string | null;
+}
+
+/**
+ * Extracts `{ symbol, requestedAmount, isExpired }` from an `EXCEEDS_POLICY_BUDGET` or
+ * `POLICY_EXPIRED` error text and/or tool arguments so chat/voice can auto-open an inline
+ * Passkey Spending Budget adjustment card.
+ */
+export function parseExceededPolicyBudgetDetails(
+  rawText?: string | null,
+  fallbackArgs?: Record<string, any> | null
+): { symbol: string; requestedAmount: number | null; isExpired: boolean } {
+  const text = String(rawText || '');
+  const isExpired = /POLICY_EXPIRED|spending policy has expired/i.test(text);
+
+  let symbol = '';
+  let requestedAmount: number | null = null;
+
+  const reqMatch = text.match(/Requested\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s+\$?([A-Za-z0-9_]{2,16})\b/i);
+  if (reqMatch) {
+    const parsedNum = Number(reqMatch[1]!.replace(/,/g, ''));
+    if (Number.isFinite(parsedNum) && parsedNum > 0) requestedAmount = parsedNum;
+    symbol = reqMatch[2]!.trim().toUpperCase();
+  }
+
+  if (!symbol) {
+    const expMatch = text.match(/The\s+\$?([A-Za-z0-9_]{2,16})\s+spending\s+policy\s+has\s+expired/i);
+    if (expMatch) symbol = expMatch[1]!.trim().toUpperCase();
+  }
+
+  if (!symbol) {
+    const dedMatch = text.match(/dedicated\s+\$?([A-Za-z0-9_]{2,16})\s+Spending\s+Budget/i);
+    if (dedMatch) symbol = dedMatch[1]!.trim().toUpperCase();
+  }
+
+  if (!symbol && fallbackArgs) {
+    const argSym =
+      fallbackArgs.fromAsset ||
+      fallbackArgs.asset ||
+      fallbackArgs.baseAsset ||
+      fallbackArgs.tokenSymbol ||
+      fallbackArgs.symbol ||
+      '';
+    const cleanArg = String(argSym || '').trim();
+    if (cleanArg) {
+      symbol = cleanArg.includes('::')
+        ? (cleanArg.split('::').pop() || 'SUI').toUpperCase()
+        : cleanArg.replace(/^\$/, '').toUpperCase();
+    }
+  }
+
+  if (requestedAmount === null && fallbackArgs) {
+    const rawAmt = fallbackArgs.amount ?? fallbackArgs.quantity ?? fallbackArgs.suiAmount ?? null;
+    if (rawAmt !== null && rawAmt !== undefined && String(rawAmt).trim() !== '') {
+      const n = Number(String(rawAmt).replace(/,/g, ''));
+      if (Number.isFinite(n) && n > 0) requestedAmount = n;
+    }
+  }
+
+  return {
+    symbol: symbol || 'SUI',
+    requestedAmount,
+    isExpired,
+  };
+}
+
+/**
+ * Attempts to pre-prepare a Gas-Station-sponsored Passkey Spending Budget PTB covering a
+ * blocked action (`mode: 'prepared'`), falling back cleanly to an interactive `'offer'`
+ * card payload if preparation cannot run synchronously (e.g. unit test / transient RPC issue).
+ */
+export async function buildPendingPolicyBudgetOffer(
+  params: {
+    symbol: string;
+    coinType?: string;
+    requestedAmount?: number | null;
+    resumeRequest?: string | null;
+  },
+  deps?: PolicyBudgetToolDeps
+): Promise<PendingPolicyBudgetPayload> {
+  const cleanSym = String(params.symbol || 'SUI').trim().replace(/^\$/, '').toUpperCase() || 'SUI';
+  const reqAmt =
+    typeof params.requestedAmount === 'number' &&
+    Number.isFinite(params.requestedAmount) &&
+    params.requestedAmount > 0
+      ? params.requestedAmount
+      : null;
+
+  const prepareFn = deps?.preparePolicyBudgetFn ?? prepareIWalletPolicyBudgetUpdate;
+  try {
+    const prepared = await prepareFn({
+      symbol: cleanSym,
+      coinType: params.coinType,
+      requestedAmount: reqAmt ?? undefined,
+      allowDecrease: true,
+    });
+    return {
+      mode: 'prepared',
+      ...prepared,
+      resumeRequest: params.resumeRequest ? String(params.resumeRequest).trim() : null,
+    };
+  } catch {
+    const suggested = computeSmartSuggestedPolicyCap({
+      symbol: cleanSym,
+      requestedAmountHuman: reqAmt,
+      hasDedicatedPolicy: cleanSym === 'SUI',
+    });
+    return {
+      mode: 'offer',
+      symbol: cleanSym,
+      coinType: params.coinType,
+      isSui: cleanSym === 'SUI',
+      budgetCapHuman: suggested,
+      requestedAmountHuman: reqAmt,
+      hasDedicatedPolicy: cleanSym === 'SUI',
+      allowDecrease: true,
+      resumeRequest: params.resumeRequest ? String(params.resumeRequest).trim() : null,
+    };
+  }
+}
+
+export async function executePreparePolicyBudgetUpdate(
+  {
+    action,
+    asset,
+    budgetCapAmount,
+    requestedAmount,
+    expirationDays,
+  }: z.infer<z.ZodObject<typeof policyBudgetUpdateSchema>>,
+  _user: AuthUser,
+  deps?: PolicyBudgetToolDeps
+) {
+  try {
+    const mode = action || 'update';
+    const rawAsset = String(asset || 'SUI').trim();
+    const assetClean = rawAsset || 'SUI';
+
+    if (mode === 'status') {
+      const overviewFn = deps?.getPolicyOverviewFn ?? getIWalletPolicyBudgetOverview;
+      const overview = await overviewFn(rawAsset ? assetClean : undefined);
+      return asText({
+        status: 'ok',
+        ...overview,
+      });
+    }
+
+    const prepareFn = deps?.preparePolicyBudgetFn ?? prepareIWalletPolicyBudgetUpdate;
+    const prepared = await prepareFn({
+      ...(assetClean.includes('::') ? { coinType: assetClean } : { symbol: assetClean }),
+      ...(budgetCapAmount !== undefined && String(budgetCapAmount).trim() !== ''
+        ? { budgetCapAmount }
+        : {}),
+      ...(requestedAmount !== undefined && String(requestedAmount).trim() !== ''
+        ? { requestedAmount }
+        : {}),
+      expirationDays,
+      allowDecrease: true,
+    });
+
+    const capLabel = `${prepared.budgetCapHuman} ${prepared.symbol}`;
+    return asText({
+      status: 'REQUIRES_PASSKEY_POLICY_BUDGET',
+      completedOnChain: false,
+      pendingPolicyBudget: {
+        mode: 'prepared',
+        ...prepared,
+      },
+      instruction: `Do NOT claim the spending budget is updated on-chain yet. Tell the user in 1 concise sentence that you prepared a Passkey spending budget update to ${capLabel} right on screen (they can also adjust the amount directly on the card) and ask them to tap "Authorize with Passkey".`,
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/BUDGET_UNCHANGED/i.test(msg)) {
+      return asText({
+        status: 'ALREADY_SET',
+        completedOnChain: false,
+        message: msg.replace(/^BUDGET_UNCHANGED:\s*/i, ''),
+      });
+    }
+    return asError('Error preparing Passkey spending budget update', error);
+  }
+}
 
 const serverConfirmedTransferAls = new AsyncLocalStorage<boolean>();
 
@@ -939,5 +1188,15 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
         return asError('Error updating Trusted Allowlist on IIdentityV2', error);
       }
     },
+  }),
+
+  defineTool({
+    name: 'prepare_policy_budget_update',
+    agent: 'policy',
+    risk: 'C',
+    description:
+      'Adjusts, raises, lowers, sets, renews, or inspects the on-chain spending budget cap on the user iWallet `IIdentityV2` for SUI (`set_policy`) or ANY dedicated token like LOFI, USDC, DEEP, WAL, BLUE, or custom coins (`set_coin_policy<T>`). Gas-Station-sponsored and signed via a 1-tap "Authorize with Passkey" card right inside voice/text chat (supports action="update" default, or action="status").',
+    schema: policyBudgetUpdateSchema,
+    handler: (args, user) => executePreparePolicyBudgetUpdate(args, user),
   }),
 ];

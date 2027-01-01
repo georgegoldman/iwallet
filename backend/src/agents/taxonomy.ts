@@ -365,6 +365,7 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     capabilities: [
       'create_risk_policy',
       'add_allowlisted_address',
+      'prepare_policy_budget_update',
       'validate_agent_trade',
       'sui_manage_alerts',
       'sui_multisig_treasury',
@@ -899,6 +900,7 @@ export type LegacyTurnDomain =
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona'
+  | 'policy_budget'
   | 'sui_guard'
   | 'stellar_rail'
   | 'near_intents'
@@ -963,7 +965,7 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
         'resolve_transfer_recipient',
       ]),
       ...pick('identity', ['find_platform_names', 'resolve_suins_name']),
-      ...pick('policy', ['add_allowlisted_address']),
+      ...pick('policy', ['add_allowlisted_address', 'prepare_policy_budget_update']),
     ],
     bulk_transfer: [
       ...canonical('payroll'),
@@ -983,6 +985,7 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...canonical('sevenk'),
       ...canonical('bluefin'),
       ...canonical('perps'),
+      ...pick('policy', ['prepare_policy_budget_update']),
     ],
     yield_autopilot: [
       ...canonical('yield'),
@@ -993,6 +996,10 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     memory_persona: [
       ...canonical('memory'),
       ...pick('identity', ['set_agent_call_name', 'check_agent_call_name_available']),
+    ],
+    policy_budget: [
+      ...pick('policy', ['prepare_policy_budget_update', 'add_allowlisted_address']),
+      ...pick('wallet', ['get_agent_wallet_assets', 'resolve_token_metadata']),
     ],
     sui_guard: [
       ...pick('market', [

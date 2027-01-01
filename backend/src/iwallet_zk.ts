@@ -2278,7 +2278,8 @@ export function formatExceedsPolicyBudgetMessage(params: {
     const action = symbol === 'SUI' ? 'raise your Spending Budget' : `raise your ${symbol} Spending Budget`;
     return (
       `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} exceeds remaining ${scope} budget cap ` +
-      `(${remHuman} ${symbol} remaining of ${capHuman} ${symbol} cap). Open your Profile to ${action} with Passkey.`
+      `(${remHuman} ${symbol} remaining of ${capHuman} ${symbol} cap). ` +
+      `You can adjust your ${symbol} Spending Budget right here with Passkey, or open your Profile to ${action} with Passkey.`
     );
   }
 
@@ -2287,7 +2288,7 @@ export function formatExceedsPolicyBudgetMessage(params: {
   return (
     `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} (${amountBase.toString()} raw units) ` +
     `exceeds the default fallback budget cap (${remHuman} of ${capHuman} MIST units). ` +
-    `Open your Profile, select ${symbol}, and set a dedicated ${symbol} Spending Budget with Passkey.`
+    `You can set a dedicated ${symbol} Spending Budget right here with Passkey, or open your Profile, select ${symbol}, and set a dedicated ${symbol} Spending Budget with Passkey.`
   );
 }
 
@@ -4377,7 +4378,7 @@ async function resolveZkWithdrawalContext(params: {
       if (coinPolicy) {
         if (coinPolicy.isExpired) {
           throw new Error(
-            `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. Open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
+            `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. You can renew your ${resolvedAsset.symbol} Spending Budget right here with Passkey, or open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
           );
         }
         const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');

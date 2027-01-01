@@ -86,6 +86,7 @@ import {
   resolveTransferRecipient,
   shortSuiAddress,
 } from '../suins_match.js';
+import { tokenRegistryServiceSingleton } from '../wallet/token-registry.service.js';
 
 const ACCOUNT_ISSUER = 'iwallet-account-lifecycle';
 const ACCOUNT_AUDIENCE = 'iwallet-passkey-owner';
@@ -581,8 +582,266 @@ export function parsePolicyBudgetSuiToMist(rawSui: number | string): {
 }
 
 /**
- * Prepares a Gas-Station-sponsored PTB updating either SUI (`prototype::set_policy_v2`) or
- * a dedicated per-coin limit (`prototype::set_coin_policy_v3<T>`), signed by the Passkey owner.
+ * Resolves any token ticker (`SUI`, `USDC`, `LOFI`, `DEEP`, `WAL`, `$GOLDMAN`, etc.) or Move
+ * `Coin<T>` type tag to canonical Move type metadata for policy budget updates, checking:
+ * 1. Core/launchpad resolver (`resolveIWalletCoinType`)
+ * 2. User's own on-chain vault holdings (`getIWalletVaultPortfolio` / staged bag)
+ * 3. Canonical & long-tail Sui token registry (`tokenRegistryServiceSingleton`)
+ */
+export async function resolvePolicyCoinMetadata(
+  assetOrCoinType: string,
+  opts?: { identityId?: string; stagedBagId?: string | null }
+): Promise<{
+  symbol: string;
+  name: string;
+  coinType: string;
+  decimals: number;
+  vaultBalanceHuman: number | null;
+}> {
+  const rawInput = String(assetOrCoinType || 'SUI').trim();
+  const cleanQuery = rawInput.replace(/^\$/, '').trim() || 'SUI';
+  const normSym = cleanQuery.toUpperCase();
+
+  let resolved: { symbol: string; name: string; coinType: string; decimals: number } | null = null;
+  let vaultBalanceHuman: number | null = null;
+
+  // 1. Check built-in/launchpad/Move-type resolver first
+  const direct = await resolveIWalletCoinType(cleanQuery).catch(() => null);
+  if (direct && direct.coinType.includes('::')) {
+    resolved = direct;
+  }
+
+  // 2. Check user's live vault portfolio (catches custom/held tokens & fetches live vault balance)
+  if (opts?.identityId) {
+    try {
+      const portfolio = await getIWalletVaultPortfolio(opts.identityId).catch(() => null);
+      if (portfolio) {
+        const allHeld: Array<{ coinType: string; symbol: string; name?: string; decimals: number; numericBalance: number }> = [
+          {
+            coinType: SUI_COIN_TYPE,
+            symbol: 'SUI',
+            name: 'Sui Network',
+            decimals: 9,
+            numericBalance: Number(
+              (portfolio.sui as any)?.totalAvailableSui ??
+                (portfolio.sui as any)?.balanceSui ??
+                0
+            ),
+          },
+          ...(Array.isArray(portfolio.tokens)
+            ? portfolio.tokens.map((t: any) => ({
+                coinType: String(t.coinType || ''),
+                symbol: String(t.symbol || '').toUpperCase(),
+                name: String(t.name || t.symbol || ''),
+                decimals: Number(t.decimals ?? 9),
+                numericBalance: Number(t.numericBalance ?? t.balance ?? 0),
+              }))
+            : []),
+        ];
+
+        const matchedHeld = allHeld.find((item) => {
+          if (resolved && item.coinType.includes('::')) {
+            return canonicalCoinTypeKey(item.coinType) === canonicalCoinTypeKey(resolved.coinType);
+          }
+          if (cleanQuery.includes('::') && item.coinType.includes('::')) {
+            return canonicalCoinTypeKey(item.coinType) === canonicalCoinTypeKey(cleanQuery);
+          }
+          return item.symbol.toUpperCase() === normSym;
+        });
+
+        if (matchedHeld) {
+          if (Number.isFinite(matchedHeld.numericBalance)) {
+            vaultBalanceHuman = matchedHeld.numericBalance;
+          }
+          if (!resolved && matchedHeld.coinType.includes('::')) {
+            resolved = {
+              symbol: matchedHeld.symbol || normSym,
+              name: matchedHeld.name || matchedHeld.symbol || normSym,
+              coinType: matchedHeld.coinType,
+              decimals: Number.isFinite(matchedHeld.decimals) ? matchedHeld.decimals : 9,
+            };
+          }
+        }
+      }
+    } catch {
+      // Non-fatal; continue to registry
+    }
+  }
+
+  // 3. Canonical Sui ecosystem + verified lists + long-tail DexScreener token registry (e.g. LOFI, BLUE, CETUS, NAVX, BLUB)
+  if (!resolved) {
+    const regMeta = await tokenRegistryServiceSingleton
+      .resolveTokenMetadata(cleanQuery)
+      .catch(() => null);
+    if (regMeta && regMeta.coinType.includes('::')) {
+      resolved = {
+        symbol: regMeta.symbol,
+        name: regMeta.name,
+        coinType: regMeta.coinType,
+        decimals: regMeta.decimals,
+      };
+    }
+  }
+
+  if (!resolved || !resolved.coinType.includes('::')) {
+    throw new Error(
+      `TOKEN_NOT_FOUND: Could not resolve Sui token "${rawInput}". Specify a token symbol (like SUI, USDC, LOFI, DEEP, WAL) or full Move coin type.`
+    );
+  }
+
+  // If we still don't have vaultBalanceHuman, try reading the exact staged balance bag entry
+  if (vaultBalanceHuman === null && opts?.stagedBagId) {
+    try {
+      const stagedMist = await readStagedBalanceMist(opts.stagedBagId, resolved.coinType);
+      if (stagedMist !== null && stagedMist >= 0n) {
+        vaultBalanceHuman = Number(stagedMist) / Math.pow(10, resolved.decimals);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    ...resolved,
+    vaultBalanceHuman,
+  };
+}
+
+/**
+ * Computes a clean, user-friendly suggested spending budget cap when the user asks to
+ * adjust/set a token's cap without naming an exact number or after hitting EXCEEDS_POLICY_BUDGET.
+ */
+export function computeSmartSuggestedPolicyCap(params: {
+  symbol: string;
+  currentCapHuman?: number;
+  amountSpentHuman?: number;
+  requestedAmountHuman?: number | null;
+  vaultBalanceHuman?: number | null;
+  hasDedicatedPolicy?: boolean;
+}): number {
+  const sym = String(params.symbol || 'SUI').trim().toUpperCase();
+  const isSui = sym === 'SUI';
+  const isStable = sym === 'USDC' || sym === 'DBUSDC' || sym === 'USDT' || sym === 'DEEP';
+  const maxVal = isSui ? POLICY_BUDGET_MAX_SUI : POLICY_BUDGET_MAX_TOKEN;
+
+  const roundNice = (v: number): number => {
+    if (!Number.isFinite(v) || v <= 0) return isSui ? 1 : isStable ? 25 : 100;
+    if (v <= 0.1) return Number(Math.max(POLICY_BUDGET_MIN_SUI, Math.ceil(v * 100) / 100).toFixed(2));
+    if (v < 1) return Number((Math.ceil(v * 10) / 10).toFixed(2));
+    if (v < 10) return Math.ceil(v);
+    if (v < 100) return Math.ceil(v / 5) * 5;
+    if (v < 1_000) return Math.ceil(v / 25) * 25;
+    if (v < 10_000) return Math.ceil(v / 100) * 100;
+    if (v < 100_000) return Math.ceil(v / 1_000) * 1_000;
+    return Math.ceil(v / 10_000) * 10_000;
+  };
+
+  const req = Number(params.requestedAmountHuman ?? 0);
+  const current = Number(params.currentCapHuman ?? 0);
+  const vault = Number(params.vaultBalanceHuman ?? 0);
+  const spent = Number(params.amountSpentHuman ?? 0);
+
+  let candidate: number;
+  if (Number.isFinite(req) && req > 0) {
+    // Remember set_policy / set_coin_policy resets amount_spent to 0, so a cap >= req immediately
+    // covers the blocked action. Add slight breathing room or use the clean rounded figure.
+    candidate = Math.max(req, roundNice(req));
+    // Avoid unchanged cap error if current cap already equals candidate with 0 spent
+    if (
+      params.hasDedicatedPolicy !== false &&
+      current > 0 &&
+      Math.abs(candidate - current) < 1e-6 &&
+      spent <= 0
+    ) {
+      candidate = roundNice(current * 2);
+    }
+  } else if (Number.isFinite(vault) && vault > 0) {
+    const base = Math.max(vault, current > 0 ? current * 2 : 0);
+    candidate = roundNice(base);
+  } else if (params.hasDedicatedPolicy && current > 0) {
+    candidate = roundNice(current * 2);
+  } else {
+    candidate = isSui ? 5 : isStable ? 100 : 1000;
+  }
+
+  return Math.max(POLICY_BUDGET_MIN_SUI, Math.min(maxVal, Number(candidate.toFixed(4))));
+}
+
+/**
+ * Reads the authenticated user's live on-chain master SUI policy and all dedicated per-coin policies,
+ * optionally focused on a specific asset ticker / Move type.
+ */
+export async function getIWalletPolicyBudgetOverview(assetOrCoinType?: string) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const coinPolicies = await listAllCoinPoliciesOnChain(ctx.identityId).catch(() => []);
+  let requestedAsset: {
+    symbol: string;
+    name: string;
+    coinType: string;
+    decimals: number;
+    isSui: boolean;
+    hasDedicatedPolicy: boolean;
+    budgetCapHuman: number;
+    amountSpentHuman: number;
+    remainingHuman: number;
+    isExpired: boolean;
+    vaultBalanceHuman: number | null;
+  } | null = null;
+
+  if (assetOrCoinType && String(assetOrCoinType).trim()) {
+    const meta = await resolvePolicyCoinMetadata(assetOrCoinType, {
+      identityId: ctx.identityId,
+      stagedBagId: ctx.onChain.stagedBagId,
+    });
+    const isSui = canonicalCoinTypeKey(meta.coinType) === canonicalCoinTypeKey(SUI_COIN_TYPE);
+    if (isSui) {
+      const p = ctx.onChain.activePolicy;
+      requestedAsset = {
+        symbol: meta.symbol,
+        name: meta.name,
+        coinType: meta.coinType,
+        decimals: meta.decimals,
+        isSui: true,
+        hasDedicatedPolicy: Boolean(p),
+        budgetCapHuman: Number(p?.budgetCapSui ?? 0),
+        amountSpentHuman: Number(p?.amountSpentSui ?? 0),
+        remainingHuman: p ? Number(BigInt(p.remainingMist || '0')) / 1e9 : 0,
+        isExpired: Boolean(p?.isExpired),
+        vaultBalanceHuman: meta.vaultBalanceHuman,
+      };
+    } else {
+      const existing =
+        coinPolicies.find(
+          (cp) => canonicalCoinTypeKey(cp.coinType) === canonicalCoinTypeKey(meta.coinType)
+        ) || (await readCoinPolicyOnChain(ctx.identityId, meta.coinType).catch(() => null));
+      requestedAsset = {
+        symbol: meta.symbol,
+        name: meta.name,
+        coinType: meta.coinType,
+        decimals: meta.decimals,
+        isSui: false,
+        hasDedicatedPolicy: Boolean(existing),
+        budgetCapHuman: Number(existing?.budgetCapHuman ?? 0),
+        amountSpentHuman: Number(existing?.amountSpentHuman ?? 0),
+        remainingHuman: Number(existing?.remainingHuman ?? 0),
+        isExpired: Boolean(existing?.isExpired),
+        vaultBalanceHuman: meta.vaultBalanceHuman,
+      };
+    }
+  }
+
+  return {
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    activePolicy: ctx.onChain.activePolicy || null,
+    coinPolicies,
+    requestedAsset,
+  };
+}
+
+/**
+ * Prepares a Gas-Station-sponsored PTB updating either SUI (`prototype::set_policy_v2` / `vault::set_policy`) or
+ * a dedicated per-coin limit (`prototype::set_coin_policy_v3<T>` / `vault::set_coin_policy<T>`), signed by the Passkey owner.
  */
 export async function prepareIWalletPolicyBudgetUpdate(params: {
   budgetCapSui?: number | string;
@@ -590,16 +849,20 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
   coinType?: string;
   symbol?: string;
   expirationDays?: number;
+  allowDecrease?: boolean;
+  requestedAmount?: number | string;
 }) {
   const ctx = await requireVerifiedOwnedAccount();
-  const coinMeta = await resolveIWalletCoinType(params.coinType || params.symbol || 'SUI');
+  const coinMeta = await resolvePolicyCoinMetadata(params.coinType || params.symbol || 'SUI', {
+    identityId: ctx.identityId,
+    stagedBagId: ctx.onChain.stagedBagId,
+  });
   const isSui = canonicalCoinTypeKey(coinMeta.coinType) === canonicalCoinTypeKey(SUI_COIN_TYPE);
-  const requestedInput = params.budgetCapAmount ?? params.budgetCapSui;
-  const { budgetCapHuman, budgetCapRaw } = parsePolicyBudgetAmountToRaw(
-    requestedInput ?? '',
-    coinMeta.decimals,
-    coinMeta.symbol
-  );
+  const allowDecrease = Boolean(params.allowDecrease);
+  const requestedAmountNum =
+    params.requestedAmount !== undefined && String(params.requestedAmount).trim() !== ''
+      ? Number(String(params.requestedAmount).replace(/,/g, ''))
+      : null;
 
   const days = Math.max(1, Math.min(365, Number(params.expirationDays || DEFAULT_POLICY_EXPIRATION_DAYS)));
   const expirationMs = BigInt(Date.now() + days * 86_400_000);
@@ -607,14 +870,37 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
 
   let previousBudgetCapRaw = 0n;
   let previousAmountSpentRaw = 0n;
+  let previousBudgetCapHuman = 0;
+  let previousAmountSpentHuman = 0;
+  let hasDedicatedPolicy = isSui;
+  let budgetCapHuman = 0;
+  let budgetCapRaw = 0n;
 
   if (isSui) {
     const onChainPolicy = ctx.onChain.activePolicy;
     previousBudgetCapRaw = BigInt(onChainPolicy?.budgetCapMist || '0');
     previousAmountSpentRaw = BigInt(onChainPolicy?.amountSpentMist || '0');
+    previousBudgetCapHuman = Number(onChainPolicy?.budgetCapSui ?? 0);
+    previousAmountSpentHuman = Number(onChainPolicy?.amountSpentSui ?? 0);
+    hasDedicatedPolicy = Boolean(onChainPolicy);
     const isExpired = Boolean(onChainPolicy?.isExpired);
 
-    if (onChainPolicy && !isExpired && budgetCapRaw < previousBudgetCapRaw) {
+    const rawInput =
+      params.budgetCapAmount ??
+      params.budgetCapSui ??
+      computeSmartSuggestedPolicyCap({
+        symbol: coinMeta.symbol,
+        currentCapHuman: previousBudgetCapHuman,
+        amountSpentHuman: previousAmountSpentHuman,
+        requestedAmountHuman: requestedAmountNum,
+        vaultBalanceHuman: coinMeta.vaultBalanceHuman,
+        hasDedicatedPolicy,
+      });
+    const parsed = parsePolicyBudgetAmountToRaw(rawInput, coinMeta.decimals, coinMeta.symbol);
+    budgetCapHuman = parsed.budgetCapHuman;
+    budgetCapRaw = parsed.budgetCapRaw;
+
+    if (!allowDecrease && onChainPolicy && !isExpired && budgetCapRaw < previousBudgetCapRaw) {
       throw new Error(
         `BUDGET_DECREASE_NOT_ALLOWED: Set the spending budget bar to at least ${onChainPolicy.budgetCapSui} SUI to increase your spending limit.`
       );
@@ -626,7 +912,7 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
       previousAmountSpentRaw === 0n
     ) {
       throw new Error(
-        `BUDGET_UNCHANGED: Your on-chain spending budget cap is already ${onChainPolicy.budgetCapSui} SUI. Slide the calibration bar up to increase it.`
+        `BUDGET_UNCHANGED: Your on-chain spending budget cap is already ${onChainPolicy.budgetCapSui} SUI. Choose a different limit to update it.`
       );
     }
 
@@ -665,9 +951,27 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
     const existingCoinPolicy = await readCoinPolicyOnChain(ctx.identityId, coinMeta.coinType);
     previousBudgetCapRaw = BigInt(existingCoinPolicy?.budgetCapRaw || '0');
     previousAmountSpentRaw = BigInt(existingCoinPolicy?.amountSpentRaw || '0');
+    previousBudgetCapHuman = Number(existingCoinPolicy?.budgetCapHuman ?? 0);
+    previousAmountSpentHuman = Number(existingCoinPolicy?.amountSpentHuman ?? 0);
+    hasDedicatedPolicy = Boolean(existingCoinPolicy);
     const isCoinExpired = Boolean(existingCoinPolicy?.isExpired);
 
-    if (existingCoinPolicy && !isCoinExpired && budgetCapRaw < previousBudgetCapRaw) {
+    const rawInput =
+      params.budgetCapAmount ??
+      params.budgetCapSui ??
+      computeSmartSuggestedPolicyCap({
+        symbol: coinMeta.symbol,
+        currentCapHuman: previousBudgetCapHuman,
+        amountSpentHuman: previousAmountSpentHuman,
+        requestedAmountHuman: requestedAmountNum,
+        vaultBalanceHuman: coinMeta.vaultBalanceHuman,
+        hasDedicatedPolicy,
+      });
+    const parsed = parsePolicyBudgetAmountToRaw(rawInput, coinMeta.decimals, coinMeta.symbol);
+    budgetCapHuman = parsed.budgetCapHuman;
+    budgetCapRaw = parsed.budgetCapRaw;
+
+    if (!allowDecrease && existingCoinPolicy && !isCoinExpired && budgetCapRaw < previousBudgetCapRaw) {
       throw new Error(
         `BUDGET_DECREASE_NOT_ALLOWED: Set the ${coinMeta.symbol} budget bar to at least ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol} to increase your ${coinMeta.symbol} limit.`
       );
@@ -679,7 +983,7 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
       previousAmountSpentRaw === 0n
     ) {
       throw new Error(
-        `BUDGET_UNCHANGED: Your on-chain ${coinMeta.symbol} spending budget cap is already ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol}. Slide the calibration bar up to increase it.`
+        `BUDGET_UNCHANGED: Your on-chain ${coinMeta.symbol} spending budget cap is already ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol}. Choose a different limit to update it.`
       );
     }
 
@@ -738,8 +1042,17 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
     budgetCapSui: budgetCapHuman,
     previousBudgetCapRaw: previousBudgetCapRaw.toString(),
     previousAmountSpentRaw: previousAmountSpentRaw.toString(),
+    previousBudgetCapHuman,
+    previousAmountSpentHuman,
     previousBudgetCapMist: previousBudgetCapRaw.toString(),
     previousAmountSpentMist: previousAmountSpentRaw.toString(),
+    hasDedicatedPolicy,
+    vaultBalanceHuman: coinMeta.vaultBalanceHuman,
+    requestedAmountHuman:
+      requestedAmountNum !== null && Number.isFinite(requestedAmountNum) && requestedAmountNum > 0
+        ? requestedAmountNum
+        : null,
+    allowDecrease,
     expirationMs: Number(expirationMs),
     policyTicket,
     txBytesBase64: Buffer.from(txBytes).toString('base64'),

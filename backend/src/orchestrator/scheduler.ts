@@ -634,6 +634,18 @@ export function detectDirectSingleCommitFastLane(
     return null;
   }
 
+  if (preDomains.size === 1 && preDomains.has('policy_budget')) {
+    return {
+      id: 'fast_policy_budget_1',
+      specialist: 'policy',
+      capability: 'prepare_policy_budget_update',
+      goal: clean,
+      inputs: {},
+      dependsOn: [],
+      kind: 'prepare',
+    };
+  }
+
   if (clean.length > 160) return null;
   if (DIRECT_COMMIT_COMPOUND_OR_ALIAS_RE.test(clean)) return null;
   // Never hijack scheduled payments, Stellar/XLM, or cross-chain NEAR Intents requests onto Sui-only immediate commits

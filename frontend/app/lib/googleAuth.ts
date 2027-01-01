@@ -1912,6 +1912,32 @@ export interface PendingOwnerSendState {
   offrampOrderId?: string;
 }
 
+export interface PendingPolicyBudgetState {
+  mode: 'prepared' | 'offer';
+  identityId?: string;
+  passkeyAddress?: string;
+  coinType?: string;
+  symbol: string;
+  decimals?: number;
+  isSui?: boolean;
+  budgetCapRaw?: string;
+  budgetCapHuman: number;
+  budgetCapMist?: string;
+  budgetCapSui?: number;
+  previousBudgetCapRaw?: string;
+  previousAmountSpentRaw?: string;
+  previousBudgetCapHuman?: number;
+  previousAmountSpentHuman?: number;
+  hasDedicatedPolicy?: boolean;
+  vaultBalanceHuman?: number | null;
+  requestedAmountHuman?: number | null;
+  allowDecrease?: boolean;
+  expirationMs?: number;
+  policyTicket?: string;
+  txBytesBase64?: string;
+  resumeRequest?: string | null;
+}
+
 export async function resolveTransferRecipientApi(
   query: string
 ): Promise<ResolvedTransferRecipientApiResponse> {
@@ -2049,10 +2075,12 @@ export async function preparePolicyBudgetUpdate(
   budgetCapAmountOrParams:
     | number
     | {
-        budgetCapAmount: number;
+        budgetCapAmount?: number;
         coinType?: string;
         symbol?: string;
         expirationDays?: number;
+        allowDecrease?: boolean;
+        requestedAmount?: number | string;
       }
 ): Promise<{
   identityId: string;
@@ -2067,6 +2095,12 @@ export async function preparePolicyBudgetUpdate(
   budgetCapSui: number;
   previousBudgetCapMist: string;
   previousAmountSpentMist: string;
+  previousBudgetCapHuman?: number;
+  previousAmountSpentHuman?: number;
+  hasDedicatedPolicy?: boolean;
+  vaultBalanceHuman?: number | null;
+  requestedAmountHuman?: number | null;
+  allowDecrease?: boolean;
   expirationMs: number;
   policyTicket: string;
   txBytesBase64: string;

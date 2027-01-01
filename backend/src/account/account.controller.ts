@@ -1925,12 +1925,16 @@ export class AccountController {
       const coinType = body?.coinType ? String(body.coinType).trim() : undefined;
       const symbol = body?.symbol ? String(body.symbol).trim() : undefined;
       const expirationDays = body?.expirationDays ? Number(body.expirationDays) : undefined;
+      const allowDecrease = Boolean(body?.allowDecrease);
+      const requestedAmount = body?.requestedAmount;
       const res = await prepareIWalletPolicyBudgetUpdate({
         budgetCapSui,
         budgetCapAmount,
         coinType,
         symbol,
         expirationDays,
+        allowDecrease,
+        requestedAmount,
       });
       return { ok: true, ...res };
     } catch (err) {
@@ -2000,8 +2004,47 @@ export class AccountController {
         ],
       };
 
+      const user = currentUser();
+      const principalKey = user
+        ? getAuthPrincipalKey(user) || user.address || user.gmail || user.sub || ''
+        : '';
+      if (principalKey) {
+        settlementBus.emit({
+          kind: 'passkey_policy_budget',
+          status: 'done',
+          principalKey,
+          userAddress: user?.address || undefined,
+          gmail: user?.gmail || undefined,
+          policyTicket,
+          action: 'update_policy_budget',
+          digest: res.digest,
+          summary: `Updated ${coinSym} spending budget cap to ${capFormatted} ${coinSym} on-chain.`,
+          receipt,
+          timestamp: Date.now(),
+        });
+      }
+
       return { ok: true, ...res, receipt };
     } catch (err) {
+      const user = currentUser();
+      const principalKey = user
+        ? getAuthPrincipalKey(user) || user.address || user.gmail || user.sub || ''
+        : '';
+      if (principalKey) {
+        const message = err instanceof Error ? err.message : String(err);
+        settlementBus.emit({
+          kind: 'passkey_policy_budget',
+          status: 'failed',
+          principalKey,
+          userAddress: user?.address || undefined,
+          gmail: user?.gmail || undefined,
+          policyTicket: typeof body?.policyTicket === 'string' ? body.policyTicket : undefined,
+          action: 'update_policy_budget',
+          summary: message,
+          errorMessage: message,
+          timestamp: Date.now(),
+        });
+      }
       this.toBadRequest(err);
     }
   }

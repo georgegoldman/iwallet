@@ -244,6 +244,7 @@ import {
   OnChainIWalletVerification,
   type PasskeyRebindStatusClient,
   PendingOwnerSendState,
+  PendingPolicyBudgetState,
   PlatformDirectoryUser,
   PreparedTrustedRecipientUpdate,
   prepareAccountAssetSweep,
@@ -3013,6 +3014,14 @@ export default function TransactStudio({
     useState<PreparedTrustedRecipientUpdate | null>(null);
   const [trustedRecipientBusy, setTrustedRecipientBusy] = useState(false);
   const [trustedRecipientError, setTrustedRecipientError] = useState<string | null>(null);
+  const [pendingPolicyBudget, setPendingPolicyBudget] =
+    useState<PendingPolicyBudgetState | null>(null);
+  const [chatPolicyBudgetInput, setChatPolicyBudgetInput] = useState<string>('');
+  const [chatPolicyBudgetPreparing, setChatPolicyBudgetPreparing] = useState(false);
+  const [chatPolicyBudgetBusy, setChatPolicyBudgetBusy] = useState(false);
+  const [chatPolicyBudgetError, setChatPolicyBudgetError] = useState<string | null>(null);
+  const [chatPolicyBudgetRetryPrompt, setChatPolicyBudgetRetryPrompt] = useState<string | null>(null);
+  const lastFailedPolicyPrepKeyRef = useRef<string | null>(null);
   const [pendingStellarZkIntent, setPendingStellarZkIntent] = useState<{
     intentId: string;
     ownerAddress: string;
@@ -10868,6 +10877,7 @@ export default function TransactStudio({
             setPendingConfirmation(null);
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
+            setPendingPolicyBudget(null);
           } else if (data.pendingStellarZkIntent) {
             setPendingStellarZkIntent({
               ...data.pendingStellarZkIntent,
@@ -10876,6 +10886,7 @@ export default function TransactStudio({
             });
             setStellarZkIntentError(null);
             setPendingTrustedRecipient(null);
+            setPendingPolicyBudget(null);
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
           } else if (data.pendingNearIntentsSwap) {
@@ -10889,16 +10900,30 @@ export default function TransactStudio({
             setNearIntentsLiveStatus(null);
             setPendingStellarZkIntent(null);
             setPendingTrustedRecipient(null);
+            setPendingPolicyBudget(null);
+            setPendingOwnerSend(null);
+            setPendingConfirmation(null);
+          } else if (data.pendingPolicyBudget) {
+            const pBudget = data.pendingPolicyBudget as PendingPolicyBudgetState;
+            setPendingPolicyBudget(pBudget);
+            setChatPolicyBudgetInput(
+              pBudget.budgetCapHuman > 0 ? String(pBudget.budgetCapHuman) : ''
+            );
+            setChatPolicyBudgetError(null);
+            setChatPolicyBudgetRetryPrompt(null);
+            setPendingTrustedRecipient(null);
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
           } else if (data.pendingTrustedRecipient) {
             setPendingTrustedRecipient(data.pendingTrustedRecipient);
             setTrustedRecipientError(null);
+            setPendingPolicyBudget(null);
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
           } else if (data.pendingOwnerSend) {
             setPendingOwnerSend(data.pendingOwnerSend);
             setOwnerSendError(null);
+            setPendingPolicyBudget(null);
             setPendingTrustedRecipient(null);
             setPendingConfirmation(null);
           } else if (
@@ -10908,10 +10933,12 @@ export default function TransactStudio({
             setPendingConfirmation(data.pendingConfirmation);
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
+            setPendingPolicyBudget(null);
           } else {
             setPendingConfirmation(null);
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
+            setPendingPolicyBudget(null);
           }
         }
         const replyMs = nextMonotonicChatTimestampMs(
@@ -11791,6 +11818,7 @@ export default function TransactStudio({
         setPendingConfirmation(null);
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
+        setPendingPolicyBudget(null);
       } else if (payload.pendingStellarZkIntent) {
         setPendingStellarZkIntent({
           ...payload.pendingStellarZkIntent,
@@ -11799,6 +11827,7 @@ export default function TransactStudio({
         });
         setStellarZkIntentError(null);
         setPendingTrustedRecipient(null);
+        setPendingPolicyBudget(null);
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
       } else if (payload.pendingNearIntentsSwap) {
@@ -11812,16 +11841,30 @@ export default function TransactStudio({
         setNearIntentsLiveStatus(null);
         setPendingStellarZkIntent(null);
         setPendingTrustedRecipient(null);
+        setPendingPolicyBudget(null);
+        setPendingOwnerSend(null);
+        setPendingConfirmation(null);
+      } else if (payload.pendingPolicyBudget) {
+        const pBudget = payload.pendingPolicyBudget as PendingPolicyBudgetState;
+        setPendingPolicyBudget(pBudget);
+        setChatPolicyBudgetInput(
+          pBudget.budgetCapHuman > 0 ? String(pBudget.budgetCapHuman) : ''
+        );
+        setChatPolicyBudgetError(null);
+        setChatPolicyBudgetRetryPrompt(null);
+        setPendingTrustedRecipient(null);
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
       } else if (payload.pendingTrustedRecipient) {
         setPendingTrustedRecipient(payload.pendingTrustedRecipient);
         setTrustedRecipientError(null);
+        setPendingPolicyBudget(null);
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
       } else if (payload.pendingOwnerSend) {
         setPendingOwnerSend(payload.pendingOwnerSend);
         setOwnerSendError(null);
+        setPendingPolicyBudget(null);
         setPendingTrustedRecipient(null);
         setPendingConfirmation(null);
       } else if (
@@ -11831,10 +11874,12 @@ export default function TransactStudio({
         setPendingConfirmation(payload.pendingConfirmation);
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
+        setPendingPolicyBudget(null);
       } else {
         setPendingConfirmation(null);
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
+        setPendingPolicyBudget(null);
       }
 
       const fallbackPendingTranscript = (
@@ -11857,6 +11902,7 @@ export default function TransactStudio({
         payload.pendingConfirmation ||
           payload.pendingOwnerSend ||
           payload.pendingTrustedRecipient ||
+          payload.pendingPolicyBudget ||
           payload.pendingStellarZkIntent ||
           payload.pendingNearIntentsSwap
       );
@@ -13114,6 +13160,243 @@ export default function TransactStudio({
       setTrustedRecipientBusy(false);
     }
   }, [pendingTrustedRecipient, authSession?.passkeyPublicKey]);
+
+  // Background pre-preparation for inline chat/voice Spending Budget Cap card so Passkey
+  // signs synchronously inside the user's tap gesture (even after editing the cap or clicking presets).
+  useEffect(() => {
+    if (!pendingPolicyBudget || chatPolicyBudgetBusy) return;
+    const parsedNum = Number(String(chatPolicyBudgetInput || '').replace(/,/g, '').trim());
+    if (!Number.isFinite(parsedNum) || parsedNum <= 0) return;
+
+    const alreadyPreparedForAmount =
+      pendingPolicyBudget.mode === 'prepared' &&
+      Boolean(pendingPolicyBudget.policyTicket) &&
+      Boolean(pendingPolicyBudget.txBytesBase64) &&
+      Math.abs(Number(pendingPolicyBudget.budgetCapHuman) - parsedNum) < 0.0001;
+    if (alreadyPreparedForAmount) {
+      lastFailedPolicyPrepKeyRef.current = null;
+      setChatPolicyBudgetPreparing(false);
+      return;
+    }
+
+    const prepKey = `${pendingPolicyBudget.coinType || pendingPolicyBudget.symbol}:${parsedNum}`;
+    if (lastFailedPolicyPrepKeyRef.current === prepKey) {
+      setChatPolicyBudgetPreparing(false);
+      return;
+    }
+
+    let cancelled = false;
+    setChatPolicyBudgetPreparing(true);
+    setChatPolicyBudgetError(null);
+    const targetCoinType = pendingPolicyBudget.coinType;
+    const targetSymbol = pendingPolicyBudget.symbol || 'SUI';
+    const resumeRequest = pendingPolicyBudget.resumeRequest ?? null;
+    const requestedAmountHuman = pendingPolicyBudget.requestedAmountHuman ?? null;
+
+    const timer = setTimeout(() => {
+      preparePolicyBudgetUpdate({
+        budgetCapAmount: parsedNum,
+        coinType: targetCoinType,
+        symbol: targetSymbol,
+        allowDecrease: true,
+        ...(requestedAmountHuman ? { requestedAmount: requestedAmountHuman } : {}),
+      })
+        .then((res) => {
+          if (cancelled) return;
+          lastFailedPolicyPrepKeyRef.current = null;
+          setPendingPolicyBudget((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  mode: 'prepared',
+                  ...res,
+                  resumeRequest,
+                  requestedAmountHuman: res.requestedAmountHuman ?? requestedAmountHuman,
+                }
+              : null
+          );
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          lastFailedPolicyPrepKeyRef.current = prepKey;
+          const msg = err instanceof Error ? err.message : String(err);
+          setChatPolicyBudgetError(msg.replace(/^[A-Z0-9_]+:\s*/i, ''));
+          setPendingPolicyBudget((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  mode: 'offer',
+                  policyTicket: undefined,
+                  txBytesBase64: undefined,
+                }
+              : null
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setChatPolicyBudgetPreparing(false);
+        });
+    }, 240);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    pendingPolicyBudget?.coinType,
+    pendingPolicyBudget?.symbol,
+    pendingPolicyBudget?.mode,
+    pendingPolicyBudget?.budgetCapHuman,
+    pendingPolicyBudget?.policyTicket,
+    chatPolicyBudgetInput,
+    chatPolicyBudgetBusy,
+  ]);
+
+  const handleAuthorizeChatPolicyBudget = useCallback(async () => {
+    if (!pendingPolicyBudget) return;
+    if (!authSession?.passkeyPublicKey) {
+      setChatPolicyBudgetError(
+        'Passkey public key missing on this session. Recover your Passkey in Settings first.'
+      );
+      return;
+    }
+    const desiredNum = Number(String(chatPolicyBudgetInput || pendingPolicyBudget.budgetCapHuman).replace(/,/g, '').trim());
+    if (!Number.isFinite(desiredNum) || desiredNum <= 0) {
+      setChatPolicyBudgetError('Enter a valid positive spending budget amount.');
+      return;
+    }
+
+    setChatPolicyBudgetBusy(true);
+    setChatPolicyBudgetError(null);
+    lastFailedPolicyPrepKeyRef.current = null;
+    try {
+      let preparedTicket = pendingPolicyBudget.policyTicket;
+      let preparedTxBytes = pendingPolicyBudget.txBytesBase64;
+      const matchesDraft =
+        pendingPolicyBudget.mode === 'prepared' &&
+        Boolean(preparedTicket) &&
+        Boolean(preparedTxBytes) &&
+        Math.abs(Number(pendingPolicyBudget.budgetCapHuman) - desiredNum) < 0.0001;
+
+      if (!matchesDraft) {
+        const fresh = await preparePolicyBudgetUpdate({
+          budgetCapAmount: desiredNum,
+          coinType: pendingPolicyBudget.coinType,
+          symbol: pendingPolicyBudget.symbol,
+          allowDecrease: true,
+        });
+        preparedTicket = fresh.policyTicket;
+        preparedTxBytes = fresh.txBytesBase64;
+      }
+
+      if (!preparedTicket || !preparedTxBytes) {
+        throw new Error('Could not prepare Passkey budget transaction. Please try again.');
+      }
+
+      const passkeySignature = await signSponsoredPasskeyTransaction(
+        preparedTxBytes,
+        authSession.passkeyPublicKey
+      );
+      const res = await executePolicyBudgetUpdate({
+        policyTicket: preparedTicket,
+        txBytesBase64: preparedTxBytes,
+        passkeySignature,
+      });
+
+      const updatedSym = res.symbol || pendingPolicyBudget.symbol || 'SUI';
+      const updatedCap = Number(res.budgetCapHuman ?? res.budgetCapSui ?? desiredNum);
+      const capFormatted = formatBudgetCoinNum(updatedCap);
+      const resumeReq = pendingPolicyBudget.resumeRequest || null;
+
+      setPendingPolicyBudget(null);
+      setChatPolicyBudgetError(null);
+      if (res.isSui !== false) {
+        setMaxBudgetSui(String(updatedCap));
+      }
+      if (Array.isArray(res.coinPolicies)) {
+        setCoinPolicies(res.coinPolicies);
+      } else if (res.coinPolicy) {
+        setCoinPolicies((prev) => {
+          const next = prev.filter(
+            (cp) => normalizeCoinTypeKey(cp.coinType) !== normalizeCoinTypeKey(res.coinPolicy!.coinType)
+          );
+          return [...next, res.coinPolicy!];
+        });
+      }
+      if (res.isSui !== false && res.activePolicy) {
+        setOnChainIWallet((prev) => (prev ? { ...prev, activePolicy: res.activePolicy } : prev));
+        setServerStatus((prev) => (prev ? { ...prev, activePolicy: res.activePolicy } : prev));
+        setAuthSession((prev) => {
+          if (!prev) return prev;
+          const nextSess: GoogleAuthSession = {
+            ...prev,
+            activePolicy: res.activePolicy,
+          };
+          saveGoogleSession(nextSess);
+          return nextSess;
+        });
+      }
+      if (res.receipt) {
+        setLatestReceipt(res.receipt);
+      }
+
+      const confirmText = `Updated your ${updatedSym} spending budget cap to ${capFormatted} ${updatedSym} on-chain.${
+        resumeReq ? ' You can retry your previous transaction now.' : ''
+      }`;
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: confirmText,
+            receipt: res.receipt,
+            receipts: res.receipt ? [res.receipt] : undefined,
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
+      setChatPolicyBudgetRetryPrompt(resumeReq);
+      syncTextTurnToLiveRef.current?.(
+        `Authorized ${updatedSym} spending budget cap update to ${capFormatted} ${updatedSym} with Passkey`,
+        confirmText
+      );
+      void refreshProfileVaultData();
+    } catch (err) {
+      setChatPolicyBudgetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChatPolicyBudgetBusy(false);
+    }
+  }, [pendingPolicyBudget, chatPolicyBudgetInput, authSession?.passkeyPublicKey]);
+
+  const handlePreparePolicyBudgetFromOwnerSend = useCallback(async () => {
+    if (!pendingOwnerSend) return;
+    const sym = (pendingOwnerSend.symbol || 'SUI').trim().toUpperCase();
+    const reqNum = Number(String(pendingOwnerSend.amount || '').replace(/,/g, '').trim());
+    setOwnerSendBusy(true);
+    setOwnerSendError(null);
+    try {
+      const prepared = await preparePolicyBudgetUpdate({
+        symbol: sym,
+        coinType: pendingOwnerSend.coinType,
+        allowDecrease: true,
+        ...(Number.isFinite(reqNum) && reqNum > 0 ? { requestedAmount: reqNum } : {}),
+      });
+      setPendingOwnerSend(null);
+      setPendingPolicyBudget({
+        mode: 'prepared',
+        ...prepared,
+      });
+      setChatPolicyBudgetInput(String(prepared.budgetCapHuman));
+      setChatPolicyBudgetError(null);
+      setChatPolicyBudgetRetryPrompt(null);
+    } catch (err) {
+      setOwnerSendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOwnerSendBusy(false);
+    }
+  }, [pendingOwnerSend]);
 
   const updateLiveAgentBubble = useCallback(
     (
@@ -14795,6 +15078,28 @@ export default function TransactStudio({
                   <span>☆ Trust Address (Skip Passkey Next Time)</span>
                 </button>
               )}
+              {pendingOwnerSend.mode === 'budget_exceeded_offer' && (
+                <button
+                  type="button"
+                  disabled={ownerSendBusy}
+                  onClick={() => void handlePreparePolicyBudgetFromOwnerSend()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 13px',
+                    borderRadius: 999,
+                    background: 'var(--hig-tint-soft)',
+                    border: '1px solid var(--hig-tint-border)',
+                    color: 'var(--hig-label)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: ownerSendBusy ? 'wait' : 'pointer',
+                  }}
+                >
+                  <span>↑ Raise {pendingOwnerSend.symbol || 'SUI'} Budget Cap</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={ownerSendBusy}
@@ -14819,6 +15124,335 @@ export default function TransactStudio({
                 <span>✕ Cancel</span>
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Inline Passkey Spending Budget Cap Card (Adjust Any Token Cap Directly in Voice/Text Chat) */}
+        {pendingPolicyBudget && (() => {
+          const sym = pendingPolicyBudget.symbol || 'SUI';
+          const draftNum = Number(String(chatPolicyBudgetInput || '').replace(/,/g, '').trim());
+          const hasValidDraft = Number.isFinite(draftNum) && draftNum > 0;
+          const isReadyForSyncPasskey =
+            pendingPolicyBudget.mode === 'prepared' &&
+            Boolean(pendingPolicyBudget.policyTicket) &&
+            Boolean(pendingPolicyBudget.txBytesBase64) &&
+            hasValidDraft &&
+            Math.abs(Number(pendingPolicyBudget.budgetCapHuman) - draftNum) < 0.0001;
+
+          const reqAmt = Number(pendingPolicyBudget.requestedAmountHuman ?? 0);
+          const curCap = Number(pendingPolicyBudget.previousBudgetCapHuman ?? 0);
+          const vaultBal = Number(pendingPolicyBudget.vaultBalanceHuman ?? 0);
+          const baseRef = reqAmt > 0 ? reqAmt : curCap > 0 ? curCap : Number(pendingPolicyBudget.budgetCapHuman || 100);
+          const roundPreset = (v: number) => {
+            if (!Number.isFinite(v) || v <= 0) return 1;
+            if (v < 1) return Number(v.toFixed(2));
+            if (v < 10) return Math.ceil(v);
+            if (v < 100) return Math.ceil(v / 5) * 5;
+            if (v < 1000) return Math.ceil(v / 50) * 50;
+            if (v < 10000) return Math.ceil(v / 250) * 250;
+            return Math.ceil(v / 1000) * 1000;
+          };
+          const rawPresets: Array<{ value: number; label: string }> = [];
+          if (reqAmt > 0) {
+            rawPresets.push({ value: reqAmt, label: `${formatBudgetCoinNum(reqAmt)} ${sym}` });
+          }
+          for (const mult of [2.5, 5, 10]) {
+            const val = roundPreset(baseRef * mult);
+            if (val > 0) rawPresets.push({ value: val, label: `${formatBudgetCoinNum(val)} ${sym}` });
+          }
+          if (vaultBal > 0 && vaultBal >= (reqAmt || 0)) {
+            const cleanBal = Number(vaultBal.toFixed(4));
+            rawPresets.push({
+              value: cleanBal,
+              label: `${formatBudgetCoinNum(cleanBal)} ${sym} (Vault)`,
+            });
+          }
+          const seenPresets = new Set<string>();
+          const presetChips = rawPresets
+            .filter((p) => {
+              const k = String(Number(p.value.toFixed(4)));
+              if (seenPresets.has(k)) return false;
+              seenPresets.add(k);
+              return true;
+            })
+            .sort((a, b) => a.value - b.value)
+            .slice(0, 4);
+
+          const statusPillText =
+            !pendingPolicyBudget.hasDedicatedPolicy && !pendingPolicyBudget.isSui
+              ? `Fallback cap active · No ${sym} cap yet`
+              : `Current: ${formatBudgetCoinNum(curCap)} ${sym}`;
+
+          return (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                marginTop: 6,
+                padding: '12px 14px',
+                borderRadius: 16,
+                background: 'var(--hig-bg-elevated)',
+                border: '1px solid var(--hig-tint-border)',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.14)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  fontSize: 12.5,
+                  color: 'var(--hig-label)',
+                }}
+              >
+                <span style={{ fontWeight: 700 }}>
+                  {!pendingPolicyBudget.hasDedicatedPolicy && !pendingPolicyBudget.isSui
+                    ? `Set Dedicated ${sym} Spending Budget (Passkey)`
+                    : `Adjust ${sym} Spending Budget Cap (Passkey)`}
+                </span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    padding: '2px 9px',
+                    borderRadius: 999,
+                    background: 'var(--hig-tint-soft)',
+                    color: 'var(--hig-label)',
+                  }}
+                >
+                  {statusPillText}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    flex: '1 1 180px',
+                    minWidth: 160,
+                    padding: '6px 11px',
+                    borderRadius: 11,
+                    background: 'var(--hig-fill-tertiary)',
+                    border: '1px solid var(--hig-separator)',
+                  }}
+                >
+                  <input
+                    {...DECIMAL_AMOUNT_INPUT_PROPS}
+                    aria-label={`New ${sym} spending budget cap`}
+                    value={chatPolicyBudgetInput}
+                    disabled={chatPolicyBudgetBusy}
+                    placeholder={String(pendingPolicyBudget.budgetCapHuman || '')}
+                    onKeyDown={blockNonDecimalKeyDown}
+                    onChange={(e) => {
+                      lastFailedPolicyPrepKeyRef.current = null;
+                      setChatPolicyBudgetError(null);
+                      setChatPolicyBudgetInput(sanitizeDecimalAmountInput(e.target.value));
+                    }}
+                    style={{
+                      width: '100%',
+                      border: 'none',
+                      outline: 'none',
+                      background: 'transparent',
+                      color: 'var(--hig-label)',
+                      fontSize: 14,
+                      fontWeight: 600,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: 'var(--hig-label-secondary)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {sym}
+                  </span>
+                </div>
+                {vaultBal > 0 && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--hig-label-secondary)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Vault balance: {formatBudgetCoinNum(vaultBal)} {sym}
+                  </span>
+                )}
+              </div>
+
+              {presetChips.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {presetChips.map((chip) => {
+                    const isSelected =
+                      hasValidDraft && Math.abs(draftNum - chip.value) < 0.0001;
+                    return (
+                      <button
+                        key={`budget-preset-${chip.value}`}
+                        type="button"
+                        disabled={chatPolicyBudgetBusy}
+                        onClick={() => {
+                          lastFailedPolicyPrepKeyRef.current = null;
+                          setChatPolicyBudgetError(null);
+                          setChatPolicyBudgetInput(String(chip.value));
+                        }}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: 999,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          background: isSelected ? 'var(--hig-tint)' : 'var(--hig-fill-tertiary)',
+                          color: isSelected ? 'var(--hig-tint-fg, #ffffff)' : 'var(--hig-label)',
+                          border: `1px solid ${isSelected ? 'var(--hig-tint)' : 'var(--hig-separator)'}`,
+                          cursor: chatPolicyBudgetBusy ? 'wait' : 'pointer',
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {chatPolicyBudgetError && (
+                <div style={{ fontSize: 11.5, color: 'var(--hig-red)', lineHeight: 1.4 }}>
+                  {chatPolicyBudgetError}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  disabled={chatPolicyBudgetBusy || chatPolicyBudgetPreparing || !hasValidDraft}
+                  onClick={() => void handleAuthorizeChatPolicyBudget()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '7px 15px',
+                    borderRadius: 999,
+                    background: 'var(--hig-tint)',
+                    border: '1px solid var(--hig-tint)',
+                    color: 'var(--hig-tint-fg, #ffffff)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    opacity:
+                      chatPolicyBudgetBusy || chatPolicyBudgetPreparing || !hasValidDraft
+                        ? 0.68
+                        : 1,
+                    cursor:
+                      chatPolicyBudgetBusy || chatPolicyBudgetPreparing
+                        ? 'wait'
+                        : !hasValidDraft
+                          ? 'not-allowed'
+                          : 'pointer',
+                  }}
+                >
+                  {chatPolicyBudgetBusy
+                    ? 'Signing with Passkey…'
+                    : chatPolicyBudgetPreparing
+                      ? `Preparing ${hasValidDraft ? formatBudgetCoinNum(draftNum) : ''} ${sym} Cap…`
+                      : !isReadyForSyncPasskey
+                        ? `Prepare & Authorize ${hasValidDraft ? formatBudgetCoinNum(draftNum) : ''} ${sym} Cap`
+                        : `✓ Authorize with Passkey & Set ${formatBudgetCoinNum(draftNum)} ${sym} Cap`}
+                </button>
+                <button
+                  type="button"
+                  disabled={chatPolicyBudgetBusy}
+                  onClick={() => {
+                    setPendingPolicyBudget(null);
+                    setChatPolicyBudgetError(null);
+                    setChatPolicyBudgetPreparing(false);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 13px',
+                    borderRadius: 999,
+                    background: 'var(--hig-fill-tertiary)',
+                    border: '1px solid var(--hig-separator)',
+                    color: 'var(--hig-label-secondary)',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>✕ Cancel</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Post-Budget-Update 1-Tap Retry Pill for Previously Blocked Swap/Action */}
+        {!pendingPolicyBudget && chatPolicyBudgetRetryPrompt && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 8,
+              marginTop: 4,
+            }}
+          >
+            <button
+              type="button"
+              disabled={aiState === 'thinking'}
+              onClick={() => {
+                const reqToRun = chatPolicyBudgetRetryPrompt;
+                setChatPolicyBudgetRetryPrompt(null);
+                void sendPromptRef.current(reqToRun);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 7,
+                padding: '7px 14px',
+                borderRadius: 999,
+                background: 'var(--hig-tint)',
+                border: '1px solid var(--hig-tint)',
+                color: 'var(--hig-tint-fg, #ffffff)',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: aiState === 'thinking' ? 'wait' : 'pointer',
+              }}
+            >
+              <span>↻ Retry: {chatPolicyBudgetRetryPrompt.slice(0, 64)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatPolicyBudgetRetryPrompt(null)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '6px 11px',
+                borderRadius: 999,
+                background: 'var(--hig-fill-tertiary)',
+                border: '1px solid var(--hig-separator)',
+                color: 'var(--hig-label-secondary)',
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              <span>✕ Dismiss</span>
+            </button>
           </div>
         )}
 
@@ -15436,6 +16070,14 @@ export default function TransactStudio({
     handlePrepareChatOwnerSend,
     handleAuthorizeChatOwnerSend,
     handlePrepareTrustFromOwnerSend,
+    handlePreparePolicyBudgetFromOwnerSend,
+    pendingPolicyBudget,
+    chatPolicyBudgetInput,
+    chatPolicyBudgetPreparing,
+    chatPolicyBudgetBusy,
+    chatPolicyBudgetError,
+    chatPolicyBudgetRetryPrompt,
+    handleAuthorizeChatPolicyBudget,
     pendingTrustedRecipient,
     trustedRecipientBusy,
     trustedRecipientError,
@@ -16583,6 +17225,8 @@ export default function TransactStudio({
       isStandbyWake ||
       pendingConfirmation ||
       pendingOwnerSend ||
+      pendingTrustedRecipient ||
+      pendingPolicyBudget ||
       pendingZkIntents.length > 0
   );
 
@@ -16600,6 +17244,8 @@ export default function TransactStudio({
       !pendingConfirmation &&
       !pendingOwnerSend &&
       !pendingTrustedRecipient &&
+      !pendingPolicyBudget &&
+      !chatPolicyBudgetRetryPrompt &&
       !pendingStellarZkIntent &&
       !pendingNearIntentsSwap &&
       pendingZkIntents.length === 0
@@ -22987,6 +23633,8 @@ export default function TransactStudio({
                   pendingConfirmation ||
                     pendingOwnerSend ||
                     pendingTrustedRecipient ||
+                    pendingPolicyBudget ||
+                    chatPolicyBudgetRetryPrompt ||
                     pendingStellarZkIntent ||
                     pendingNearIntentsSwap ||
                     pendingZkIntents.length > 0

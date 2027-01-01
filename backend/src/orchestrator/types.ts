@@ -124,6 +124,7 @@ export interface TaskResult {
   pendingZkIntents?: any[];
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
   pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
+  pendingPolicyBudget?: AgentTurnResult['pendingPolicyBudget'];
   pendingStellarZkIntent?: AgentTurnResult['pendingStellarZkIntent'];
   pendingNearIntentsSwap?: AgentTurnResult['pendingNearIntentsSwap'];
   pendingDeposit?: AgentTurnResult['pendingDeposit'];
@@ -166,11 +167,13 @@ export interface TaskRecord {
   pendingConfirmation?: PendingConfirmationState | null;
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
   pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
+  pendingPolicyBudget?: AgentTurnResult['pendingPolicyBudget'];
   pendingStellarZkIntent?: AgentTurnResult['pendingStellarZkIntent'];
   pendingNearIntentsSwap?: AgentTurnResult['pendingNearIntentsSwap'];
   /** Pending device ZK intent IDs or Passkey sendTicket for settlement matching. */
   pendingIntentIds?: string[];
   pendingSendTicket?: string;
+  pendingPolicyTicket?: string;
   result?: TaskResult;
   spokenBrief?: string;
   error?: string;
@@ -236,6 +239,7 @@ export interface OrchestratorRunOutcome {
   pendingZkIntents: any[];
   pendingOwnerSend: AgentTurnResult['pendingOwnerSend'];
   pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
+  pendingPolicyBudget?: AgentTurnResult['pendingPolicyBudget'];
   pendingStellarZkIntent?: AgentTurnResult['pendingStellarZkIntent'];
   pendingNearIntentsSwap?: AgentTurnResult['pendingNearIntentsSwap'];
   pendingDeposit: AgentTurnResult['pendingDeposit'];
