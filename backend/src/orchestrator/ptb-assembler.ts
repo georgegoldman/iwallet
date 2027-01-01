@@ -71,6 +71,10 @@ export interface PtbTransferLeg {
   recipientAddress: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  /** Optional taskId of an earlier swap leg whose output coin is merged with this leg's withdrawn coin before paying `recipientAddress`. */
+  mergeSwapOutputTaskId?: string;
+  /** When merging a prior swap output + existing vault coin, split this exact base-unit total for `recipientAddress` and return any slippage surplus to the user's vault. */
+  exactTotalAmountBase?: string;
 }
 
 export interface PtbDeepBookSwapLeg {
@@ -123,6 +127,8 @@ export interface PtbSpotAggregatorSwapLeg {
     recipientAddress: string;
     recipientSuinsName?: string;
     exactOutputAmount?: number;
+    /** Exact base-unit output split (avoids float rounding on NEAR Intents / exact deposits). */
+    exactOutputAmountBase?: string;
   };
 }
 
@@ -1189,10 +1195,47 @@ export async function assembleAtomicPtb(
         recipientAddress: leg.recipientAddress,
         autoAllowlist: leg.autoAllowlist ?? true,
       });
-      appendTransfer(activeTx, {
-        withdrawnCoin: zkRes.withdrawnCoin,
-        recipientAddress: leg.recipientAddress,
-      });
+      if (leg.mergeSwapOutputTaskId) {
+        const priorSwap = swapOutputCoins.get(leg.mergeSwapOutputTaskId);
+        if (!priorSwap || !priorSwap.coin || !priorSwap.coinType) {
+          throw new Error(
+            `Atomic PTB transfer leg "${leg.taskId}" expected prior swap output "${leg.mergeSwapOutputTaskId}".`
+          );
+        }
+        swapOutputCoins.delete(leg.mergeSwapOutputTaskId);
+        const mergedCoin = priorSwap.coin;
+        const mergedCoinType = priorSwap.coinType;
+        activeTx.mergeCoins(mergedCoin, [zkRes.withdrawnCoin]);
+        const exactTotalBase = leg.exactTotalAmountBase
+          ? BigInt(leg.exactTotalAmountBase)
+          : 0n;
+        if (exactTotalBase > 0n) {
+          const [payCoin] = activeTx.splitCoins(mergedCoin, [
+            activeTx.pure.u64(exactTotalBase),
+          ]);
+          appendTransfer(activeTx, {
+            withdrawnCoin: payCoin,
+            recipientAddress: leg.recipientAddress,
+          });
+          appendReturnCoinToVaultAddress(
+            activeTx,
+            zkRes.identityId,
+            mergedCoinType,
+            mergedCoin,
+            IWALLET_PACKAGE_ID
+          );
+        } else {
+          appendTransfer(activeTx, {
+            withdrawnCoin: mergedCoin,
+            recipientAddress: leg.recipientAddress,
+          });
+        }
+      } else {
+        appendTransfer(activeTx, {
+          withdrawnCoin: zkRes.withdrawnCoin,
+          recipientAddress: leg.recipientAddress,
+        });
+      }
       continue;
     }
 
@@ -1607,14 +1650,15 @@ export async function assembleAtomicPtb(
         });
         if (leg.transferOutputTo && swapFrag.outputCoin) {
           const outMeta = swapFrag.outputMeta || route.toMeta;
-          if (
-            leg.transferOutputTo.exactOutputAmount !== undefined &&
-            leg.transferOutputTo.exactOutputAmount > 0
-          ) {
-            const exactBase = toBaseUnitsBigInt(
-              leg.transferOutputTo.exactOutputAmount,
-              outMeta.decimals
-            );
+          const exactBase =
+            leg.transferOutputTo.exactOutputAmountBase &&
+            /^\d+$/.test(leg.transferOutputTo.exactOutputAmountBase)
+              ? BigInt(leg.transferOutputTo.exactOutputAmountBase)
+              : leg.transferOutputTo.exactOutputAmount !== undefined &&
+                  leg.transferOutputTo.exactOutputAmount > 0
+                ? toBaseUnitsBigInt(leg.transferOutputTo.exactOutputAmount, outMeta.decimals)
+                : 0n;
+          if (exactBase > 0n) {
             const [sendCoin] = activeTx.splitCoins(swapFrag.outputCoin, [activeTx.pure.u64(exactBase)]);
             appendTransfer(activeTx, {
               withdrawnCoin: sendCoin,
@@ -1651,14 +1695,15 @@ export async function assembleAtomicPtb(
       activeTx = swapped.tx;
 
       if (leg.transferOutputTo) {
-        if (
-          leg.transferOutputTo.exactOutputAmount !== undefined &&
-          leg.transferOutputTo.exactOutputAmount > 0
-        ) {
-          const exactBase = toBaseUnitsBigInt(
-            leg.transferOutputTo.exactOutputAmount,
-            quoted.toToken.decimals
-          );
+        const exactBase =
+          leg.transferOutputTo.exactOutputAmountBase &&
+          /^\d+$/.test(leg.transferOutputTo.exactOutputAmountBase)
+            ? BigInt(leg.transferOutputTo.exactOutputAmountBase)
+            : leg.transferOutputTo.exactOutputAmount !== undefined &&
+                leg.transferOutputTo.exactOutputAmount > 0
+              ? toBaseUnitsBigInt(leg.transferOutputTo.exactOutputAmount, quoted.toToken.decimals)
+              : 0n;
+        if (exactBase > 0n) {
           const [sendCoin] = activeTx.splitCoins(swapped.outputCoin, [activeTx.pure.u64(exactBase)]);
           appendTransfer(activeTx, {
             withdrawnCoin: sendCoin,

@@ -481,6 +481,10 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
       (_m, w: string) => `${Number(SPOKEN_DIGIT_WORDS[w.toLowerCase()] ?? w) * 100} `
     )
     .replace(/\b(?:x\s+l\s+m|ex\s+el\s+em|x\s+lm|xl\s+m)\b/gi, 'XLM')
+    .replace(/\bac\s+count\b/gi, 'account')
+    .replace(/\bpro\s+vide\b/gi, 'provide')
+    .replace(/\bju\s+st\b/gi, 'just')
+    .replace(/\b(?:ex\s+cellen\s*t|ex\s*cellent)\s+(?=account\b|wallet\b|vault\b|address\b)/gi, 'XLM ')
     .replace(/\b(?:u\s+s\s+d\s+c|u\s*s\s*d\s+see|usd\s+c|you\s+s\s+d\s+c)\b/gi, 'USDC')
     .replace(/\bu\s+s\s+d\s+t\b/gi, 'USDT')
     .replace(/\bs\s+u\s+i\b/gi, 'SUI')

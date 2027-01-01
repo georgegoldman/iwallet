@@ -38,7 +38,18 @@ import {
   nowIso as nowIsoLifecycle,
 } from '../supabase.js';
 import { saveUserRecordToDb as saveUserRecordForLifecycle } from '../user_data.js';
-import { clearLocalAgentSealedCredentials, isCleanVaultAbi } from '../iwallet_zk.js';
+import {
+  appendReturnCoinToVaultAddress,
+  clearLocalAgentSealedCredentials,
+  isCleanVaultAbi,
+} from '../iwallet_zk.js';
+import { spotProtocolRouterSingleton } from '../router/spot-router.service.js';
+import { toAggregatorCoinType } from '../router/spot-venues.js';
+import {
+  planSuiVaultShortfallTopUp,
+  type SuiAtomicTopUpPlan,
+  type SuiVaultHoldingCandidate,
+} from '../router/sui-ptb-auto-topup.service.js';
 import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 import {
   appendSuiPlatformFeeSplit,
@@ -1844,6 +1855,8 @@ export async function prepareIWalletOwnerDirectSend(params: {
   amount?: number | string;
   amountRaw?: string;
   sendAll?: boolean;
+  /** Optional funding token symbol/coinType (e.g. "LOFI" or "USDC") to swap atomically into `asset` in the SAME Passkey PTB when `asset` balance is short. */
+  autoTopUpFromAsset?: string;
 }) {
   const ctx = await requireVerifiedOwnedAccount();
   const resolved = await resolveDirectSendRecipient(params.recipientAddress, ctx.identityId);
@@ -1858,91 +1871,280 @@ export async function prepareIWalletOwnerDirectSend(params: {
   const matchingHoldings = holdings.filter((h) => canonicalCoinTypeKey(h.coinType) === targetCanon);
   const totalAvailableRaw = matchingHoldings.reduce((acc, h) => acc + BigInt(h.totalRaw || '0'), 0n);
 
-  const requestedRaw = parseDirectSendAmountToRaw({
-    amount: params.amount,
-    amountRaw: params.amountRaw,
-    sendAll: params.sendAll,
-    decimals: coinMeta.decimals,
-    symbol: coinMeta.symbol,
-    totalAvailableRaw,
-  });
-
-  const tx = new Transaction();
-  const withdrawnCoins: any[] = [];
-  let remainingToWithdraw = requestedRaw;
-
-  for (const h of matchingHoldings) {
-    if (remainingToWithdraw <= 0n) break;
-    const slotTotal = BigInt(h.totalRaw || '0');
-    if (slotTotal <= 0n) continue;
-    const sliceAmt = slotTotal >= remainingToWithdraw ? remainingToWithdraw : slotTotal;
-
-    appendStageAssetCalls(tx, {
-      identityId: ctx.identityId,
-      coinType: h.coinType,
-      bagKey: h.bagKey,
-      coinObjects: h.receivingCoins,
-      addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+  // Parse requestedRaw upfront so we can detect shortfall and assemble an atomic single-PTB
+  // swap+pay using LOFI/USDC/other liquid vault holdings when `totalAvailableRaw < requestedRaw`.
+  let requestedRaw: bigint;
+  let atomicTopUpPlan: SuiAtomicTopUpPlan | null = null;
+  try {
+    requestedRaw = parseDirectSendAmountToRaw({
+      amount: params.amount,
+      amountRaw: params.amountRaw,
+      sendAll: params.sendAll,
+      decimals: coinMeta.decimals,
+      symbol: coinMeta.symbol,
+      totalAvailableRaw,
     });
+  } catch (parseErr) {
+    const parseMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
+    if (!/INSUFFICIENT_IWALLET_BALANCE/i.test(parseMsg) || params.sendAll) {
+      throw parseErr;
+    }
+    // Re-parse requested amount without balance ceiling to inspect shortfall against other vault tokens
+    const rawFallback = parseDirectSendAmountToRaw({
+      amount: params.amount,
+      amountRaw: params.amountRaw,
+      sendAll: false,
+      decimals: coinMeta.decimals,
+      symbol: coinMeta.symbol,
+      totalAvailableRaw: U64_MAX,
+    });
+    const vaultCandidates: SuiVaultHoldingCandidate[] = holdings.map((h) => ({
+      symbol: h.symbol,
+      coinType: h.coinType,
+      decimals: h.decimals,
+      balanceRaw: BigInt(h.totalRaw || '0'),
+      balanceHuman: Number(BigInt(h.totalRaw || '0')) / 10 ** h.decimals,
+    }));
+    const planned = await planSuiVaultShortfallTopUp({
+      targetSymbol: coinMeta.symbol,
+      targetCoinType: coinMeta.coinType,
+      targetDecimals: coinMeta.decimals,
+      requiredTargetRaw: rawFallback,
+      existingTargetRaw: totalAvailableRaw,
+      vaultHoldings: vaultCandidates,
+      preferredFundingAsset: params.autoTopUpFromAsset || null,
+      preferShortfallMerge: totalAvailableRaw > 0n,
+    }).catch(() => null);
+    if (!planned) {
+      throw parseErr;
+    }
+    requestedRaw = rawFallback;
+    atomicTopUpPlan = planned;
+  }
 
-    const [withdrawnCoin] = tx.moveCall(
-      isCleanVaultAbi()
-        ? {
-            target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
-            typeArguments: [h.coinType],
-            arguments: [tx.object(ctx.identityId), tx.pure.u64(sliceAmt)],
-          }
-        : {
-            target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
-            typeArguments: [h.coinType],
-            arguments: [
-              tx.object(ctx.identityId),
-              tx.pure.u64(sliceAmt),
-              tx.pure.string(h.bagKey),
-            ],
-          }
+  let tx = new Transaction();
+  let primarySendCoin: any;
+  let directSendFeeReceipt: any;
+  let remainingRaw = totalAvailableRaw >= requestedRaw ? totalAvailableRaw - requestedRaw : 0n;
+
+  if (atomicTopUpPlan) {
+    // ONE ATOMIC SPONSORED PASSKEY PTB:
+    // 1. owner_withdraw_v2<FundingToken> (e.g. LOFI or USDC)
+    // 2. Spot Aggregator swap -> Coin<Target> (e.g. SUI)
+    // 3. Optional owner_withdraw_v2<Target> (existing 0.197 SUI) + mergeCoins
+    // 4. splitCoins(exact requestedRaw) -> transferObjects(recipient) + return surplus dust to vault!
+    const fundingCanon = canonicalCoinTypeKey(atomicTopUpPlan.fundingCoinType);
+    const fundingHoldings = holdings.filter((h) => canonicalCoinTypeKey(h.coinType) === fundingCanon);
+    const fundingRawNeeded = BigInt(atomicTopUpPlan.fundingAmountBaseUnits);
+    const fundingWithdrawn: any[] = [];
+    let remFund = fundingRawNeeded;
+
+    for (const h of fundingHoldings) {
+      if (remFund <= 0n) break;
+      const slotTotal = BigInt(h.totalRaw || '0');
+      if (slotTotal <= 0n) continue;
+      const sliceAmt = slotTotal >= remFund ? remFund : slotTotal;
+      appendStageAssetCalls(tx, {
+        identityId: ctx.identityId,
+        coinType: h.coinType,
+        bagKey: h.bagKey,
+        coinObjects: h.receivingCoins,
+        addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+      });
+      const [c] = tx.moveCall(
+        isCleanVaultAbi()
+          ? {
+              target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+              typeArguments: [h.coinType],
+              arguments: [tx.object(ctx.identityId), tx.pure.u64(sliceAmt)],
+            }
+          : {
+              target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+              typeArguments: [h.coinType],
+              arguments: [
+                tx.object(ctx.identityId),
+                tx.pure.u64(sliceAmt),
+                tx.pure.string(h.bagKey),
+              ],
+            }
+      );
+      fundingWithdrawn.push(c);
+      remFund -= sliceAmt;
+    }
+
+    if (remFund > 0n || fundingWithdrawn.length === 0) {
+      throw new Error(
+        `INSUFFICIENT_IWALLET_BALANCE: Could not assemble ${atomicTopUpPlan.fundingAmountUi} ${atomicTopUpPlan.fundingSymbol} to cover ${coinMeta.symbol} shortfall.`
+      );
+    }
+
+    const fundingCoin = fundingWithdrawn[0]!;
+    if (fundingWithdrawn.length > 1) {
+      tx.mergeCoins(fundingCoin, fundingWithdrawn.slice(1));
+    }
+
+    const liveSpotQuote = await spotProtocolRouterSingleton.getBestSwapQuote({
+      fromAsset: atomicTopUpPlan.fundingCoinType,
+      toAsset: atomicTopUpPlan.targetCoinType,
+      amount: atomicTopUpPlan.fundingAmountUi,
+      slippageBps: atomicTopUpPlan.slippageBps,
+      allowBlendedSplit: true,
+    });
+    const bestRoute = liveSpotQuote.bestRoute?.executableOnActiveNetwork
+      ? liveSpotQuote.bestRoute
+      : liveSpotQuote.bestExecutableRoute;
+    if (!bestRoute) {
+      throw new Error(
+        `Could not find an executable Sui DEX route to convert ${atomicTopUpPlan.fundingSymbol} -> ${coinMeta.symbol}.`
+      );
+    }
+
+    const swapNotionalUsd = await resolveAssetNotionalUsd({
+      symbol: coinMeta.symbol,
+      amount: Number(requestedRaw) / 10 ** coinMeta.decimals,
+    }).catch(() => undefined);
+
+    const swapped = await spotProtocolRouterSingleton.appendSpotSwapToTx({
+      tx,
+      route: bestRoute,
+      withdrawnCoin: fundingCoin,
+      walletAddress: gasStationAddress,
+      slippageBps: atomicTopUpPlan.slippageBps,
+      grossInputBase: fundingRawNeeded,
+      inputSymbol: atomicTopUpPlan.fundingSymbol,
+      inputDecimals: atomicTopUpPlan.fundingDecimals,
+      notionalUsd: swapNotionalUsd,
+    });
+    tx = swapped.tx;
+    directSendFeeReceipt = swapped.platformFee;
+
+    const existingUseRaw = BigInt(atomicTopUpPlan.existingTargetUsedBaseUnits || '0');
+    if (existingUseRaw > 0n) {
+      let remExisting = existingUseRaw;
+      const existingCoins: any[] = [];
+      for (const h of matchingHoldings) {
+        if (remExisting <= 0n) break;
+        const slotTotal = BigInt(h.totalRaw || '0');
+        if (slotTotal <= 0n) continue;
+        const sliceAmt = slotTotal >= remExisting ? remExisting : slotTotal;
+        appendStageAssetCalls(tx, {
+          identityId: ctx.identityId,
+          coinType: h.coinType,
+          bagKey: h.bagKey,
+          coinObjects: h.receivingCoins,
+          addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+        });
+        const [ec] = tx.moveCall(
+          isCleanVaultAbi()
+            ? {
+                target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+                typeArguments: [h.coinType],
+                arguments: [tx.object(ctx.identityId), tx.pure.u64(sliceAmt)],
+              }
+            : {
+                target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+                typeArguments: [h.coinType],
+                arguments: [
+                  tx.object(ctx.identityId),
+                  tx.pure.u64(sliceAmt),
+                  tx.pure.string(h.bagKey),
+                ],
+              }
+        );
+        existingCoins.push(ec);
+        remExisting -= sliceAmt;
+      }
+      if (existingCoins.length > 0) {
+        tx.mergeCoins(swapped.outputCoin as any, existingCoins);
+      }
+      remainingRaw = totalAvailableRaw > existingUseRaw ? totalAvailableRaw - existingUseRaw : 0n;
+    } else {
+      remainingRaw = totalAvailableRaw;
+    }
+
+    const [exactPayCoin] = tx.splitCoins(swapped.outputCoin as any, [tx.pure.u64(requestedRaw)]);
+    primarySendCoin = exactPayCoin;
+    tx.transferObjects([primarySendCoin], tx.pure.address(resolved.targetAddress));
+    appendReturnCoinToVaultAddress(
+      tx,
+      ctx.identityId,
+      toAggregatorCoinType(coinMeta.coinType),
+      swapped.outputCoin as any,
+      IWALLET_PACKAGE_ID
     );
-    withdrawnCoins.push(withdrawnCoin);
+  } else {
+    const withdrawnCoins: any[] = [];
+    let remainingToWithdraw = requestedRaw;
 
-    // Keep any leftover balance safely inside `staged_balances` (automatic staging keeps
-    // everything spendable without ping-pong restaging or false "Vault Deposit Received" alerts).
+    for (const h of matchingHoldings) {
+      if (remainingToWithdraw <= 0n) break;
+      const slotTotal = BigInt(h.totalRaw || '0');
+      if (slotTotal <= 0n) continue;
+      const sliceAmt = slotTotal >= remainingToWithdraw ? remainingToWithdraw : slotTotal;
 
-    remainingToWithdraw -= sliceAmt;
+      appendStageAssetCalls(tx, {
+        identityId: ctx.identityId,
+        coinType: h.coinType,
+        bagKey: h.bagKey,
+        coinObjects: h.receivingCoins,
+        addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+      });
+
+      const [withdrawnCoin] = tx.moveCall(
+        isCleanVaultAbi()
+          ? {
+              target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+              typeArguments: [h.coinType],
+              arguments: [tx.object(ctx.identityId), tx.pure.u64(sliceAmt)],
+            }
+          : {
+              target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+              typeArguments: [h.coinType],
+              arguments: [
+                tx.object(ctx.identityId),
+                tx.pure.u64(sliceAmt),
+                tx.pure.string(h.bagKey),
+              ],
+            }
+      );
+      withdrawnCoins.push(withdrawnCoin);
+      remainingToWithdraw -= sliceAmt;
+    }
+
+    if (remainingToWithdraw > 0n || withdrawnCoins.length === 0) {
+      throw new Error(
+        `INSUFFICIENT_IWALLET_BALANCE: Could not assemble ${formatHumanCoinAmount(
+          requestedRaw,
+          coinMeta.decimals,
+          coinMeta.symbol
+        )} from live vault holdings.`
+      );
+    }
+
+    primarySendCoin = withdrawnCoins[0]!;
+    if (withdrawnCoins.length > 1) {
+      tx.mergeCoins(primarySendCoin, withdrawnCoins.slice(1));
+    }
+    const directSendNotionalUsd = await resolveAssetNotionalUsd({
+      symbol: coinMeta.symbol,
+      amount: Number(requestedRaw) / 10 ** coinMeta.decimals,
+    });
+    const directSendFee = appendSuiPlatformFeeSplit(tx, {
+      coin: primarySendCoin,
+      grossRaw: requestedRaw,
+      notionalUsd: directSendNotionalUsd,
+      fallbackTreasuryAddress: gasStationAddress,
+      skipIfRecipientMatches: resolved.targetAddress,
+      assetSymbol: coinMeta.symbol,
+      decimals: coinMeta.decimals,
+      service: 'transfer',
+      reference: resolved.resolvedDomain || resolved.targetAddress,
+    });
+    directSendFeeReceipt = directSendFee.receipt;
+    tx.transferObjects([primarySendCoin], tx.pure.address(resolved.targetAddress));
   }
-
-  if (remainingToWithdraw > 0n || withdrawnCoins.length === 0) {
-    throw new Error(
-      `INSUFFICIENT_IWALLET_BALANCE: Could not assemble ${formatHumanCoinAmount(
-        requestedRaw,
-        coinMeta.decimals,
-        coinMeta.symbol
-      )} from live vault holdings.`
-    );
-  }
-
-  const primarySendCoin = withdrawnCoins[0]!;
-  if (withdrawnCoins.length > 1) {
-    tx.mergeCoins(primarySendCoin, withdrawnCoins.slice(1));
-  }
-  const directSendNotionalUsd = await resolveAssetNotionalUsd({
-    symbol: coinMeta.symbol,
-    amount: Number(requestedRaw) / 10 ** coinMeta.decimals,
-  });
-  const directSendFee = appendSuiPlatformFeeSplit(tx, {
-    coin: primarySendCoin,
-    grossRaw: requestedRaw,
-    notionalUsd: directSendNotionalUsd,
-    fallbackTreasuryAddress: gasStationAddress,
-    skipIfRecipientMatches: resolved.targetAddress,
-    assetSymbol: coinMeta.symbol,
-    decimals: coinMeta.decimals,
-    service: 'transfer',
-    reference: resolved.resolvedDomain || resolved.targetAddress,
-  });
-  tx.transferObjects([primarySendCoin], tx.pure.address(resolved.targetAddress));
 
   const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, SWEEP_GAS_BUDGET_MIST);
-  const remainingRaw = totalAvailableRaw - requestedRaw;
   const amountFormatted = formatHumanCoinAmount(requestedRaw, coinMeta.decimals, coinMeta.symbol);
   const remainingFormatted = formatHumanCoinAmount(remainingRaw, coinMeta.decimals, coinMeta.symbol);
 
@@ -1964,6 +2166,7 @@ export async function prepareIWalletOwnerDirectSend(params: {
       amountFormatted,
       remainingRaw: remainingRaw.toString(),
       remainingFormatted,
+      ...(atomicTopUpPlan ? { atomicTopUp: atomicTopUpPlan } : {}),
     },
   });
 
@@ -1983,7 +2186,8 @@ export async function prepareIWalletOwnerDirectSend(params: {
     amountFormatted,
     remainingRaw: remainingRaw.toString(),
     remainingFormatted,
-    platformFee: directSendFee.receipt,
+    ...(atomicTopUpPlan ? { atomicTopUp: atomicTopUpPlan } : {}),
+    platformFee: directSendFeeReceipt,
     sendTicket,
     txBytesBase64: Buffer.from(txBytes).toString('base64'),
   };

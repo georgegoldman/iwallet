@@ -13844,9 +13844,13 @@ export default function TransactStudio({
 
       setNearIntentsSwapBusy(true);
       setNearIntentsSwapError(null);
-      const startStage = preSuiSwap
-        ? `Converting ${preSuiSwap.fromAmountUi} ${preSuiSwap.fromSymbol} → ${preSuiSwap.toBridgeSymbol} on Sui DEX (0 Gas)…`
-        : `Funding ${swap.fundingPlan.amountFormatted} ${swap.fundingPlan.symbol} from your ${swap.originChain.toUpperCase()} vault…`;
+      const atomicTopUp =
+        swap.fundingPlan.rail === 'sui_vault' ? swap.fundingPlan.atomicTopUp || null : null;
+      const startStage = atomicTopUp
+        ? `Swapping ~${atomicTopUp.fundingAmountUi} ${atomicTopUp.fundingSymbol} → ${atomicTopUp.targetSymbol} & funding ${swap.fundingPlan.amountFormatted} ${swap.fundingPlan.symbol} in 1 atomic Sui PTB (0 Gas)…`
+        : preSuiSwap
+          ? `Converting ${preSuiSwap.fromAmountUi} ${preSuiSwap.fromSymbol} → ${preSuiSwap.toBridgeSymbol} on Sui DEX (0 Gas)…`
+          : `Funding ${swap.fundingPlan.amountFormatted} ${swap.fundingPlan.symbol} from your ${swap.originChain.toUpperCase()} vault…`;
       setNearIntentsSwapStage(startStage);
       publishProgress(startStage);
 
@@ -13856,7 +13860,9 @@ export default function TransactStudio({
         const isResumedPostBridge = Boolean(swap.resumedOriginTxHash);
         let preSuiSwapDigest: string | undefined;
         let preSuiSwapExplorerUrl: string | undefined;
-        if (preSuiSwap && !isResumedPostBridge) {
+        // Skip separate 2-tx preBridgeSuiSwap whenever `fundingPlan.atomicTopUp` already fuses
+        // the Sui DEX swap + NEAR Intents deposit into ONE single atomic Sui PTB!
+        if (preSuiSwap && !atomicTopUp && !isResumedPostBridge) {
           const preRes = await executeSuiDexSpotSwapOnDevice({
             fromAsset: preSuiSwap.fromAsset,
             toAsset: preSuiSwap.toBridgeCoinType,

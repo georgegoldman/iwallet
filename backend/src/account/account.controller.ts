@@ -44,6 +44,14 @@ import {
   executeTransferCoin,
   resolveContactAliasFromMemoryDb,
 } from '../mcp/tools/transfer-coin.tool.js';
+import { getLiveVaultBalancesFast, resolveIWalletCoinType } from '../iwallet_zk.js';
+import { prepareOrExecuteAtomicPtbBundle } from '../orchestrator/ptb-assembler.js';
+import {
+  buildAtomicTopUpPtbLegs,
+  extractVaultHoldingsFromLiveBalance,
+  planSuiVaultShortfallTopUp,
+  type SuiAtomicTopUpPlan,
+} from '../router/sui-ptb-auto-topup.service.js';
 import { resolveCrossChainRecipient } from '../cross-chain/cross-chain-directory.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
 import {
@@ -1552,6 +1560,7 @@ export class AccountController {
           asset,
           amount,
           amountRaw,
+          ...(body?.fundingAsset ? { fundingAsset: String(body.fundingAsset).trim() } : {}),
           confirmed: true,
           enforcePolicy: true,
         },
@@ -1590,6 +1599,122 @@ export class AccountController {
         status: parsed.status || 'CONFIRMED',
         result: parsed,
         receipt,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Executes a single-PTB atomic Sui vault top-up + payment (e.g. swaps LOFI/USDC -> SUI,
+   * optionally merges existing vault SUI, splits exact target amount to `recipientAddress`,
+   * and returns any slippage surplus straight back to the user's vault — all in 1 atomic PTB!).
+   * Works autonomously with local ZK signer or returns `REQUIRES_CLIENT_ZK_BUNDLE` for device proving.
+   */
+  @Post('account/zk-atomic-topup-send')
+  @HttpCode(200)
+  async submitVaultZkAtomicTopUpSend(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const recipientAddress = String(body?.recipientAddress || '').trim();
+      const targetAsset = String(body?.targetAsset || body?.asset || 'SUI').trim();
+      const targetAmountRawStr = String(body?.targetAmountRaw || body?.amountRaw || '').trim();
+      const fundingAsset = body?.fundingAsset ? String(body.fundingAsset).trim() : undefined;
+      const slippageBps =
+        body?.slippageBps !== undefined
+          ? Math.max(100, Math.min(500, Math.trunc(Number(body.slippageBps))))
+          : 150;
+
+      if (!recipientAddress || !/^0x[0-9a-fA-F]{16,64}$/.test(recipientAddress)) {
+        throw new Error('Valid 0x recipientAddress is required.');
+      }
+      if (!targetAmountRawStr || !/^\d+$/.test(targetAmountRawStr)) {
+        throw new Error('targetAmountRaw (positive integer base units) is required.');
+      }
+      const targetAmountRaw = BigInt(targetAmountRawStr);
+      if (targetAmountRaw <= 0n) {
+        throw new Error('targetAmountRaw must be greater than zero.');
+      }
+
+      const [coinMeta, live] = await Promise.all([
+        resolveIWalletCoinType(targetAsset),
+        getLiveVaultBalancesFast(user),
+      ]);
+      if (!live?.hasIWallet) {
+        throw new Error('INSUFFICIENT_IWALLET_BALANCE: No active Sui iWallet vault found.');
+      }
+
+      const holdings = extractVaultHoldingsFromLiveBalance(live);
+      const targetCanon = coinMeta.coinType.toLowerCase();
+      const existingTarget = holdings.find(
+        (h) =>
+          h.coinType.toLowerCase() === targetCanon ||
+          h.symbol.toUpperCase() === coinMeta.symbol.toUpperCase()
+      );
+      const existingTargetRaw = existingTarget?.balanceRaw ?? 0n;
+
+      let plan: SuiAtomicTopUpPlan | null = null;
+      if (body?.prePlannedTopUp && typeof body.prePlannedTopUp === 'object') {
+        const pre = body.prePlannedTopUp as Partial<SuiAtomicTopUpPlan>;
+        if (
+          pre.fundingCoinType &&
+          pre.targetCoinType &&
+          pre.fundingAmountUi &&
+          pre.fundingAmountUi > 0 &&
+          pre.requiredTargetBaseUnits
+        ) {
+          plan = pre as SuiAtomicTopUpPlan;
+        }
+      }
+
+      if (!plan) {
+        plan = await planSuiVaultShortfallTopUp({
+          targetSymbol: coinMeta.symbol,
+          targetCoinType: coinMeta.coinType,
+          targetDecimals: coinMeta.decimals,
+          requiredTargetRaw: targetAmountRaw,
+          existingTargetRaw,
+          vaultHoldings: holdings,
+          preferredFundingAsset: fundingAsset || null,
+          slippageBps,
+          preferShortfallMerge: Boolean(body?.preferShortfallMerge && existingTargetRaw > 0n),
+        });
+      }
+
+      if (!plan) {
+        throw new Error(
+          `INSUFFICIENT_IWALLET_BALANCE: Could not find enough liquid Sui vault tokens to cover ${Number(targetAmountRaw) / 10 ** coinMeta.decimals} ${coinMeta.symbol} atomically.`
+        );
+      }
+
+      const legs = buildAtomicTopUpPtbLegs({
+        plan,
+        recipientAddress,
+      });
+
+      const bundleRes = await prepareOrExecuteAtomicPtbBundle({
+        legs,
+        allowSingleLeg: true,
+      });
+
+      if (bundleRes.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') {
+        return {
+          ok: true,
+          status: 'REQUIRES_CLIENT_ZK_BUNDLE',
+          pendingZkBundle: bundleRes.pendingZkBundle,
+          pendingZkIntent: bundleRes.pendingZkIntentCompat,
+          atomicTopUp: plan,
+          message: `Swapping ${plan.fundingAmountUi} ${plan.fundingSymbol} → ${plan.targetSymbol} & funding deposit in 1 atomic PTB…`,
+        };
+      }
+
+      return {
+        ok: true,
+        status: 'CONFIRMED',
+        digest: bundleRes.digest,
+        suiscanUrl: bundleRes.suiscanUrl,
+        atomicTopUp: plan,
+        result: bundleRes,
       };
     } catch (err) {
       this.toBadRequest(err);
@@ -1679,6 +1804,9 @@ export class AccountController {
         amount: body?.amount,
         amountRaw: body?.amountRaw ? String(body.amountRaw).trim() : undefined,
         sendAll: Boolean(body?.sendAll),
+        ...(body?.autoTopUpFromAsset
+          ? { autoTopUpFromAsset: String(body.autoTopUpFromAsset).trim() }
+          : {}),
       });
       return { ok: true, ...res };
     } catch (err) {

@@ -3,12 +3,13 @@
 import { backendFetch } from './backendFetch';
 import {
   executeOwnerDirectSend,
+  executePendingZkBundle,
   executePendingZkIntent,
   getBackendBaseUrl,
   prepareOwnerDirectSend,
   signSponsoredPasskeyTransaction,
 } from './googleAuth';
-import { provePendingZkIntentOnDevice } from './zkClient';
+import { provePendingZkBundleOnDevice, provePendingZkIntentOnDevice } from './zkClient';
 import {
   findDeviceStellarOwnerByAddress,
   getOrCreateLocalStellarZkIdentity,
@@ -167,6 +168,28 @@ export interface NearIntentsTokenClient {
   viaDexFallback?: boolean;
 }
 
+export interface NearIntentsSuiAtomicTopUpClient {
+  mode: 'full_swap' | 'shortfall_merge';
+  fundingSymbol: string;
+  fundingCoinType: string;
+  fundingDecimals: number;
+  fundingAmountUi: number;
+  fundingAmountBaseUnits: string;
+  targetSymbol: string;
+  targetCoinType: string;
+  targetDecimals: number;
+  requiredTargetUi: number;
+  requiredTargetBaseUnits: string;
+  existingTargetUsedUi: number;
+  existingTargetUsedBaseUnits: string;
+  swapTargetNeededUi: number;
+  estimatedSwapOutputUi: number;
+  minSwapOutputUi: number;
+  dexProtocol: string;
+  slippageBps: number;
+  summary: string;
+}
+
 export type NearIntentsFundingPlanClient =
   | {
       rail: 'sui_vault';
@@ -177,6 +200,7 @@ export type NearIntentsFundingPlanClient =
       depositAddress: string;
       amountBaseUnits: string;
       amountFormatted: string;
+      atomicTopUp?: NearIntentsSuiAtomicTopUpClient | null;
     }
   | {
       rail: 'stellar_memo_payment';
@@ -843,7 +867,117 @@ export async function executeNearIntentsFundingPlan(params: {
   }
 
   if (fundingPlan.rail === 'sui_vault') {
+    const atomicTopUp = fundingPlan.atomicTopUp || null;
     if (!forcePasskey) {
+      if (atomicTopUp) {
+        onStage?.(
+          `Swapping ~${atomicTopUp.fundingAmountUi} ${atomicTopUp.fundingSymbol} → ${fundingPlan.symbol} & funding ${fundingPlan.amountFormatted} ${fundingPlan.symbol} in 1 atomic Sui PTB…`
+        );
+        const topUpRes = await backendFetch(`${getBackendBaseUrl()}/api/account/zk-atomic-topup-send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientAddress: fundingPlan.depositAddress,
+            targetAsset: fundingPlan.coinType,
+            targetAmountRaw: fundingPlan.amountBaseUnits,
+            fundingAsset: atomicTopUp.fundingCoinType,
+            slippageBps: atomicTopUp.slippageBps,
+            prePlannedTopUp: atomicTopUp,
+          }),
+        });
+        const topUpJson = await topUpRes.json().catch(() => ({}));
+        const rawTopUpErr = String(topUpJson?.message || topUpJson?.error || '');
+
+        if (!topUpRes.ok) {
+          if (
+            /EXCEEDS_POLICY_BUDGET|budget\s+cap|spending\s+(?:budget|cap|limit)|policy\s+expired|not\s+allowlisted/i.test(
+              rawTopUpErr
+            )
+          ) {
+            return {
+              requiresPasskeyApproval: true,
+              passkeyReason: rawTopUpErr,
+            };
+          }
+          throw new Error(rawTopUpErr || 'Failed to prepare atomic Sui PTB swap & deposit.');
+        }
+
+        let digest = '';
+        let suiscanUrl = '';
+        if (topUpJson?.status === 'REQUIRES_CLIENT_ZK_BUNDLE' && topUpJson?.pendingZkBundle) {
+          let provedBundle;
+          try {
+            provedBundle = await provePendingZkBundleOnDevice({
+              bundle: topUpJson.pendingZkBundle,
+              passkeyAddress: passkeyAddress || null,
+            });
+          } catch (proveErr) {
+            const proveMsg = proveErr instanceof Error ? proveErr.message : String(proveErr);
+            if (/NO_LOCAL_ZK_KEY/i.test(proveMsg)) {
+              return {
+                requiresPasskeyApproval: true,
+                passkeyReason:
+                  'No local Sui ZK key is loaded on this device. Approve with Passkey below to execute the atomic PTB swap & deposit.',
+              };
+            }
+            throw proveErr;
+          }
+          onStage?.(
+            `Broadcasting atomic Sui PTB (${atomicTopUp.fundingSymbol} → ${fundingPlan.symbol} + deposit, 0 Gas)…`
+          );
+          try {
+            const execRes = await executePendingZkBundle(provedBundle);
+            digest = String(
+              execRes?.result?.digest ||
+                execRes?.receipt?.transactions?.[0]?.digest ||
+                ''
+            ).trim();
+            suiscanUrl = String(
+              execRes?.result?.suiscanUrl ||
+                execRes?.receipt?.transactions?.[0]?.suiscanUrl ||
+                (digest ? `https://suiscan.xyz/mainnet/tx/${digest}` : '')
+            ).trim();
+          } catch (execErr) {
+            const execMsg = execErr instanceof Error ? execErr.message : String(execErr);
+            if (
+              /EXCEEDS_POLICY_BUDGET|budget\s+cap|spending\s+(?:budget|cap|limit)/i.test(execMsg)
+            ) {
+              return {
+                requiresPasskeyApproval: true,
+                passkeyReason: execMsg,
+              };
+            }
+            throw execErr;
+          }
+        } else {
+          digest = String(
+            topUpJson?.digest || topUpJson?.result?.digest || ''
+          ).trim();
+          suiscanUrl = String(
+            topUpJson?.suiscanUrl ||
+              topUpJson?.result?.suiscanUrl ||
+              (digest ? `https://suiscan.xyz/mainnet/tx/${digest}` : '')
+          ).trim();
+        }
+
+        if (!digest) {
+          throw new Error('Could not confirm atomic Sui PTB deposit transaction digest.');
+        }
+
+        onStage?.('Notifying NEAR Intents solvers…');
+        const swapStatus = await submitNearIntentsDepositHash({
+          depositAddress: fundingPlan.depositAddress,
+          txHash: digest,
+        }).catch(() => undefined);
+
+        return {
+          originTxHash: digest,
+          originExplorerUrl: suiscanUrl,
+          swapStatus,
+          fundedVia: 'zk_proof',
+        };
+      }
+
       onStage?.(
         `Authorizing ${fundingPlan.amountFormatted} ${fundingPlan.symbol} from your Sui vault via ZK proof…`
       );
@@ -958,11 +1092,16 @@ export async function executeNearIntentsFundingPlan(params: {
         'Passkey authentication is required to sign your 0-gas Sui Mainnet swap deposit.'
       );
     }
-    onStage?.('Preparing 0-gas Sui Mainnet deposit…');
+    onStage?.(
+      atomicTopUp
+        ? `Preparing 1-PTB sponsored swap (${atomicTopUp.fundingSymbol} → ${fundingPlan.symbol}) & deposit…`
+        : 'Preparing 0-gas Sui Mainnet deposit…'
+    );
     const prepared = await prepareOwnerDirectSend({
       recipientAddress: fundingPlan.depositAddress,
       asset: fundingPlan.coinType,
       amountRaw: fundingPlan.amountBaseUnits,
+      ...(atomicTopUp ? { autoTopUpFromAsset: atomicTopUp.fundingCoinType } : {}),
     });
     onStage?.('Confirm with your Passkey on device…');
     const passkeySignature = await signSponsoredPasskeyTransaction(

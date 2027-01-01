@@ -520,7 +520,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   near_intents_quote_swap:
     'Fetch a live dry cross-chain swap quote via NEAR Intents 1Click (supports EXACT_INPUT and EXACT_OUTPUT across Sui, Stellar, Solana, ETH, Base, BTC, NEAR) with USD amounts, ETA, and Stellar trustline checks.',
   near_intents_prepare_swap:
-    'Lock & prepare a live NEAR Intents 1Click cross-chain swap or transfer (or same-chain Stellar SDEX swap) across Sui, Stellar, Solana, and 39+ chains. Only call once the user has stated a specific amount (never invent a placeholder amount) and, for self-funding, their preferred destination vault (Sui or Stellar).',
+    'Lock & prepare a live NEAR Intents 1Click cross-chain swap or transfer (or same-chain Stellar SDEX swap) across Sui, Stellar, Solana, and 39+ chains. Automatically covers Sui SUI/USDC shortfalls in ONE atomic Sui PTB from held vault tokens (LOFI, USDC, DEEP, etc. — pass fundingAsset when user specifies a token like LOFI). Only call once the user has stated a specific amount and destination vault.',
   near_intents_swap_status:
     'Check real-time NEAR Intents cross-chain swap settlement status and origin/destination block explorer links.',
   naira_onramp_quote:

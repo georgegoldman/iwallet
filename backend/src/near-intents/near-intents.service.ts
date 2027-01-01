@@ -43,6 +43,13 @@ import {
 } from '../cross-chain/cross-chain-directory.js';
 import { isValidEvmAddress, toChecksumEvmAddress } from '../evm/evm-chains.js';
 import {
+  extractVaultHoldingsFromLiveBalance,
+  planSuiVaultShortfallTopUp,
+  SUI_NATIVE_COIN_TYPE,
+  type SuiAtomicTopUpPlan,
+  type SuiVaultHoldingCandidate,
+} from '../router/sui-ptb-auto-topup.service.js';
+import {
   deriveStellarVaultContractId,
   resolveBoundStellarDeviceOwnerForUser,
   resolveBoundStellarOwnerForUser,
@@ -114,6 +121,10 @@ export type NearIntentsFundingPlan =
       depositAddress: string;
       amountBaseUnits: string;
       amountFormatted: string;
+      /** Populated when the user's Sui vault is short on `symbol` (e.g. holds 0.197 SUI, needs 1.177 SUI)
+       *  or funding from a non-bridged Sui DEX token (e.g. LOFI -> USDC/SUI -> NEAR Intents deposit)
+       *  so ONE single atomic Sui PTB swaps + merges + funds the deposit address. */
+      atomicTopUp?: SuiAtomicTopUpPlan | null;
     }
   | {
       rail: 'stellar_memo_payment';
@@ -332,6 +343,10 @@ export interface StellarAutoBridgePlanInput {
   suiVaultId: string;
   suiUsdcBalance: number;
   suiNativeBalance: number;
+  /** Optional additional non-zero Sui vault tokens (e.g. LOFI, DEEP, WAL, CETUS) usable via 1-PTB atomic swap -> USDC/SUI -> NEAR Intents. */
+  suiOtherTokens?: ReadonlyArray<SuiVaultHoldingCandidate>;
+  /** Optional explicit user-requested Sui funding token (e.g. "LOFI" or "USDC") for atomic PTB top-up. */
+  preferredFundingAsset?: string | null;
   vaultOwnerAddress?: string | null;
   bridgeLandingAddressG?: string | null;
   vaultContractId?: string | null;
@@ -974,6 +989,9 @@ export class NearIntentsService {
   private readonly hasCustomFetchOverride: boolean;
   private readonly suiSpotQuoteFn: SuiSpotQuoteFn;
   private readonly checkOriginBalanceOnChainFn?: OriginBalanceLookupFn;
+  private readonly lookupSuiVaultHoldingsFn?: (
+    user: AuthUser
+  ) => Promise<SuiVaultHoldingCandidate[]>;
   private cachedTokens: { expiresAt: number; items: NearIntentsToken[] } | null = null;
   private cachedCoinGeckoMeta: {
     expiresAt: number;
@@ -989,6 +1007,7 @@ export class NearIntentsService {
     deps?: {
       suiSpotQuoteFn?: SuiSpotQuoteFn;
       checkOriginBalanceOnChainFn?: OriginBalanceLookupFn;
+      lookupSuiVaultHoldingsFn?: (user: AuthUser) => Promise<SuiVaultHoldingCandidate[]>;
     }
   ) {
     this.hasCustomFetchOverride = Boolean(fetchOverride);
@@ -997,6 +1016,23 @@ export class NearIntentsService {
       deps?.suiSpotQuoteFn ??
       ((params) => spotProtocolRouterSingleton.getBestSwapQuote(params));
     this.checkOriginBalanceOnChainFn = deps?.checkOriginBalanceOnChainFn;
+    this.lookupSuiVaultHoldingsFn = deps?.lookupSuiVaultHoldingsFn;
+  }
+
+  private async loadLiveSuiVaultHoldings(
+    user?: AuthUser | null
+  ): Promise<SuiVaultHoldingCandidate[]> {
+    if (!user) return [];
+    if (this.lookupSuiVaultHoldingsFn) {
+      return this.lookupSuiVaultHoldingsFn(user);
+    }
+    if (this.hasCustomFetchOverride) {
+      return [];
+    }
+    const { getLiveVaultBalancesFast } = await import('../iwallet_zk.js');
+    const live = await getLiveVaultBalancesFast(user).catch(() => null);
+    if (!live?.hasIWallet) return [];
+    return extractVaultHoldingsFromLiveBalance(live);
   }
 
   /**
@@ -1584,6 +1620,12 @@ export class NearIntentsService {
     user?: AuthUser | null;
     suiVaultId?: string | null;
     stellarOwnerAddress?: string | null;
+    /** Optional preferred Sui vault token (e.g. "LOFI" or "USDC") for atomic 1-PTB shortfall top-up. */
+    preferredFundingAsset?: string | null;
+    /** Optional pre-built atomic Sui top-up plan (e.g. composed LOFI -> USDC -> NEAR Intents in 1 PTB). */
+    prePlannedSuiAtomicTopUp?: SuiAtomicTopUpPlan | null;
+    /** Internal: skip origin balance check when an upstream composed DEX swap supplies the origin asset. */
+    skipSuiOriginBalanceCheck?: boolean;
   }): Promise<NearIntentsQuoteResult> {
     const dry = params.dry !== false;
     const swapType: NearIntentsSwapType =
@@ -1857,15 +1899,53 @@ export class NearIntentsService {
         const coinType =
           originToken.symbol.toUpperCase() === 'USDC'
             ? originToken.contractAddress || SUI_USDC_MAINNET_TYPE
-            : '0x2::sui::SUI';
-        await this.assertSufficientOriginBalanceOnChain({
-          chain: 'sui',
-          symbol: originToken.symbol.toUpperCase(),
-          coinType,
-          requiredAmount: Number(amountInFormatted),
-          user: params.user,
-          suiVaultId: params.suiVaultId || params.user?.agentId || null,
-        });
+            : SUI_NATIVE_COIN_TYPE;
+        let atomicTopUp: SuiAtomicTopUpPlan | null = params.prePlannedSuiAtomicTopUp ?? null;
+
+        if (!params.skipSuiOriginBalanceCheck && !atomicTopUp) {
+          try {
+            await this.assertSufficientOriginBalanceOnChain({
+              chain: 'sui',
+              symbol: originToken.symbol.toUpperCase(),
+              coinType,
+              requiredAmount: Number(amountInFormatted),
+              user: params.user,
+              suiVaultId: params.suiVaultId || params.user?.agentId || null,
+            });
+          } catch (balErr) {
+            const balMsg = balErr instanceof Error ? balErr.message : String(balErr);
+            if (!/INSUFFICIENT_SUI_BALANCE/i.test(balMsg) || !params.user) {
+              throw balErr;
+            }
+            // Auto-cover Sui SUI/USDC shortfall in 1 atomic Sui PTB using held vault tokens (LOFI, USDC, DEEP, etc.)!
+            const holdings = await this.loadLiveSuiVaultHoldings(params.user);
+            const targetSymUpper = originToken.symbol.toUpperCase();
+            const existingTarget = holdings.find(
+              (h) =>
+                h.coinType.toLowerCase() === coinType.toLowerCase() ||
+                h.symbol.toUpperCase() === targetSymUpper
+            );
+            const plannedTopUp = await planSuiVaultShortfallTopUp({
+              targetSymbol: targetSymUpper,
+              targetCoinType: coinType,
+              targetDecimals: originToken.decimals,
+              requiredTargetRaw: BigInt(resolvedAmountIn),
+              existingTargetRaw: existingTarget?.balanceRaw ?? 0n,
+              vaultHoldings: holdings,
+              preferredFundingAsset: params.preferredFundingAsset || null,
+              slippageBps: Math.max(slippageBps, 150),
+              spotQuoteFn: this.suiSpotQuoteFn,
+            }).catch(() => null);
+            if (!plannedTopUp) {
+              throw balErr;
+            }
+            atomicTopUp = plannedTopUp;
+            warnings.push(
+              `Atomic PTB top-up: ${plannedTopUp.summary} (excess ${targetSymUpper} returns to your vault).`
+            );
+          }
+        }
+
         fundingPlan = {
           rail: 'sui_vault',
           network: 'mainnet',
@@ -1875,6 +1955,7 @@ export class NearIntentsService {
           depositAddress,
           amountBaseUnits: resolvedAmountIn,
           amountFormatted: amountInFormatted,
+          ...(atomicTopUp ? { atomicTopUp } : {}),
         };
       } else if (
         originToken.blockchain === 'stellar' &&
@@ -2897,8 +2978,38 @@ export class NearIntentsService {
         };
       }
 
-      let directChosen: { symbol: 'USDC' | 'SUI'; dryQuote: NearIntentsQuoteResult } | null = null;
+      let directChosen: {
+        symbol: 'USDC' | 'SUI';
+        dryQuote: NearIntentsQuoteResult;
+        atomicTopUp?: SuiAtomicTopUpPlan | null;
+      } | null = null;
       const directShortfalls: string[] = [];
+      const allSuiVaultHoldings: SuiVaultHoldingCandidate[] = [
+        ...(input.suiUsdcBalance > 0
+          ? [
+              {
+                symbol: 'USDC',
+                coinType: SUI_USDC_MAINNET_TYPE,
+                decimals: 6,
+                balanceRaw: BigInt(decimalToBaseUnits(input.suiUsdcBalance, 6)),
+                balanceHuman: input.suiUsdcBalance,
+              },
+            ]
+          : []),
+        ...(input.suiNativeBalance > 0
+          ? [
+              {
+                symbol: 'SUI',
+                coinType: SUI_NATIVE_COIN_TYPE,
+                decimals: 9,
+                balanceRaw: BigInt(decimalToBaseUnits(input.suiNativeBalance, 9)),
+                balanceHuman: input.suiNativeBalance,
+              },
+            ]
+          : []),
+        ...(input.suiOtherTokens || []),
+      ];
+
       for (const cand of fundedCandidates) {
         try {
           const dryQuote = await this.requestQuote({
@@ -2931,6 +3042,60 @@ export class NearIntentsService {
         }
       }
 
+      // Single-PTB atomic Sui liquidity fallback: if neither USDC nor SUI alone covered the
+      // direct Stellar bridge, check whether LOFI / USDC / SUI / other held Sui vault tokens
+      // can top up SUI or USDC inside ONE atomic Sui PTB and fund NEAR Intents directly!
+      if (!directChosen && allSuiVaultHoldings.length > 0) {
+        const bridgeOriginsToTry: Array<{ symbol: 'USDC' | 'SUI'; coinType: string; decimals: number; existing: number }> =
+          input.preferredOriginAsset === 'SUI'
+            ? [
+                { symbol: 'SUI', coinType: SUI_NATIVE_COIN_TYPE, decimals: 9, existing: input.suiNativeBalance },
+                { symbol: 'USDC', coinType: SUI_USDC_MAINNET_TYPE, decimals: 6, existing: input.suiUsdcBalance },
+              ]
+            : [
+                { symbol: 'USDC', coinType: SUI_USDC_MAINNET_TYPE, decimals: 6, existing: input.suiUsdcBalance },
+                { symbol: 'SUI', coinType: SUI_NATIVE_COIN_TYPE, decimals: 9, existing: input.suiNativeBalance },
+              ];
+        for (const orig of bridgeOriginsToTry) {
+          try {
+            const dryQuote = await this.requestQuote({
+              originAsset: orig.symbol,
+              originChain: 'sui',
+              destinationAsset: input.symbol,
+              destinationChain: 'stellar',
+              amount: input.transferAmountUi,
+              swapType: 'EXACT_OUTPUT',
+              slippageBps: input.slippageBps ?? 100,
+              dry: true,
+              recipient: directRecipientG,
+              refundTo: input.suiVaultId,
+              principalKey: input.principalKey,
+              user: input.user || null,
+              suiVaultId: input.suiVaultId,
+            });
+            const reqRaw = BigInt(dryQuote.amountIn || decimalToBaseUnits(dryQuote.amountInFormatted, orig.decimals));
+            const existingRaw = BigInt(decimalToBaseUnits(Math.max(0, orig.existing), orig.decimals));
+            const topUpPlan = await planSuiVaultShortfallTopUp({
+              targetSymbol: orig.symbol,
+              targetCoinType: orig.coinType,
+              targetDecimals: orig.decimals,
+              requiredTargetRaw: reqRaw,
+              existingTargetRaw: existingRaw,
+              vaultHoldings: allSuiVaultHoldings,
+              preferredFundingAsset: input.preferredFundingAsset || null,
+              slippageBps: Math.max(input.slippageBps ?? 150, 150),
+              spotQuoteFn: this.suiSpotQuoteFn,
+            });
+            if (topUpPlan) {
+              directChosen = { symbol: orig.symbol, dryQuote, atomicTopUp: topUpPlan };
+              break;
+            }
+          } catch {
+            // Try next bridge origin candidate
+          }
+        }
+      }
+
       if (directChosen) {
         const liveQuote = await this.requestQuote({
           originAsset: directChosen.symbol,
@@ -2946,6 +3111,10 @@ export class NearIntentsService {
           principalKey: input.principalKey,
           user: input.user || null,
           suiVaultId: input.suiVaultId,
+          preferredFundingAsset: input.preferredFundingAsset || null,
+          ...(directChosen.atomicTopUp
+            ? { prePlannedSuiAtomicTopUp: directChosen.atomicTopUp }
+            : {}),
         });
 
         const directRecipientDisplay = input.finalRecipientHandle
@@ -2988,9 +3157,12 @@ export class NearIntentsService {
           explorerIntentsUrl: liveQuote.explorerIntentsUrl,
         };
 
+        const topUpNote = directChosen.atomicTopUp
+          ? ` (swapping ~${directChosen.atomicTopUp.fundingAmountUi} ${directChosen.atomicTopUp.fundingSymbol} → ${directChosen.symbol} in 1 atomic Sui PTB)`
+          : '';
         const guidedReply = isOnPlatformRecipient
-          ? `Sending ${input.transferAmountUi} ${input.symbol} directly to ${shortTarget} from your Sui ${directChosen.symbol} via NEAR Intents…`
-          : `External Stellar transfer of ${input.transferAmountUi} ${input.symbol} directly to ${directRecipientDisplay} requires Passkey approval — tap Authorize on screen.`;
+          ? `Sending ${input.transferAmountUi} ${input.symbol} directly to ${shortTarget} from your Sui ${directChosen.symbol}${topUpNote} via NEAR Intents…`
+          : `External Stellar transfer of ${input.transferAmountUi} ${input.symbol} directly to ${directRecipientDisplay}${topUpNote} requires Passkey approval — tap Authorize on screen.`;
 
         return {
           kind: 'near_intents_auto_bridge',
@@ -3089,14 +3261,18 @@ export class NearIntentsService {
       }
     }
 
-    if (fundedCandidates.length === 0) {
+    if (fundedCandidates.length === 0 && (!input.suiOtherTokens || input.suiOtherTokens.length === 0)) {
       return {
         kind: 'unavailable',
         reason: `Your Stellar ZK Vault needs ${bridgeAmountOutUi} ${bridgeDestSymbol} and your Sui Mainnet vault currently has 0 USDC and 0 SUI available to auto-bridge via NEAR Intents.`,
       };
     }
 
-    let chosenOrigin: { symbol: 'USDC' | 'SUI'; dryQuote: NearIntentsQuoteResult } | null = null;
+    let chosenOrigin: {
+      symbol: 'USDC' | 'SUI';
+      dryQuote: NearIntentsQuoteResult;
+      atomicTopUp?: SuiAtomicTopUpPlan | null;
+    } | null = null;
     const shortfallNotes: string[] = [];
 
     for (const cand of fundedCandidates) {
@@ -3180,6 +3356,80 @@ export class NearIntentsService {
     }
 
     if (!chosenOrigin) {
+      // Single-PTB atomic Sui liquidity fallback for landing-G bridge (e.g. LOFI or combined USDC+SUI -> USDC/SUI -> Stellar)
+      const vaultHoldingsFallback: SuiVaultHoldingCandidate[] = [
+        ...(input.suiUsdcBalance > 0
+          ? [
+              {
+                symbol: 'USDC',
+                coinType: SUI_USDC_MAINNET_TYPE,
+                decimals: 6,
+                balanceRaw: BigInt(decimalToBaseUnits(input.suiUsdcBalance, 6)),
+                balanceHuman: input.suiUsdcBalance,
+              },
+            ]
+          : []),
+        ...(input.suiNativeBalance > 0
+          ? [
+              {
+                symbol: 'SUI',
+                coinType: SUI_NATIVE_COIN_TYPE,
+                decimals: 9,
+                balanceRaw: BigInt(decimalToBaseUnits(input.suiNativeBalance, 9)),
+                balanceHuman: input.suiNativeBalance,
+              },
+            ]
+          : []),
+        ...(input.suiOtherTokens || []),
+      ];
+      if (vaultHoldingsFallback.length > 0) {
+        const origins: Array<{ symbol: 'USDC' | 'SUI'; coinType: string; decimals: number; existing: number }> = [
+          { symbol: 'USDC', coinType: SUI_USDC_MAINNET_TYPE, decimals: 6, existing: input.suiUsdcBalance },
+          { symbol: 'SUI', coinType: SUI_NATIVE_COIN_TYPE, decimals: 9, existing: input.suiNativeBalance },
+        ];
+        for (const orig of origins) {
+          try {
+            const dryQuote = await this.requestQuote({
+              originAsset: orig.symbol,
+              originChain: 'sui',
+              destinationAsset: bridgeDestSymbol,
+              destinationChain: 'stellar',
+              amount: bridgeAmountOutUi,
+              swapType: 'EXACT_OUTPUT',
+              slippageBps: input.slippageBps ?? 100,
+              dry: true,
+              recipient: senderLandingG,
+              refundTo: input.suiVaultId,
+              principalKey: input.principalKey,
+              user: input.user || null,
+              suiVaultId: input.suiVaultId,
+              stellarOwnerAddress: senderLandingG,
+            });
+            const reqRaw = BigInt(dryQuote.amountIn || decimalToBaseUnits(dryQuote.amountInFormatted, orig.decimals));
+            const existingRaw = BigInt(decimalToBaseUnits(Math.max(0, orig.existing), orig.decimals));
+            const topUpPlan = await planSuiVaultShortfallTopUp({
+              targetSymbol: orig.symbol,
+              targetCoinType: orig.coinType,
+              targetDecimals: orig.decimals,
+              requiredTargetRaw: reqRaw,
+              existingTargetRaw: existingRaw,
+              vaultHoldings: vaultHoldingsFallback,
+              preferredFundingAsset: input.preferredFundingAsset || null,
+              slippageBps: Math.max(input.slippageBps ?? 150, 150),
+              spotQuoteFn: this.suiSpotQuoteFn,
+            });
+            if (topUpPlan) {
+              chosenOrigin = { symbol: orig.symbol, dryQuote, atomicTopUp: topUpPlan };
+              break;
+            }
+          } catch {
+            // Try next origin
+          }
+        }
+      }
+    }
+
+    if (!chosenOrigin) {
       return {
         kind: 'unavailable',
         reason: `Could not auto-bridge ${bridgeAmountOutUi} ${bridgeDestSymbol} from your Sui Mainnet vault via NEAR Intents (${shortfallNotes.join('; ')}).`,
@@ -3202,6 +3452,10 @@ export class NearIntentsService {
       user: input.user || null,
       suiVaultId: input.suiVaultId,
       stellarOwnerAddress: senderLandingG,
+      preferredFundingAsset: input.preferredFundingAsset || null,
+      ...(chosenOrigin.atomicTopUp
+        ? { prePlannedSuiAtomicTopUp: chosenOrigin.atomicTopUp }
+        : {}),
     });
 
     const transferAmountBaseUnits = decimalToBaseUnits(input.transferAmountUi, input.decimals);
@@ -3933,6 +4187,7 @@ export class NearIntentsService {
     user?: AuthUser | null;
     suiVaultId?: string | null;
     stellarOwnerAddress?: string | null;
+    preferredFundingAsset?: string | null;
   }): Promise<UnifiedSwapQuoteResult> {
     const dry = params.dry !== false;
     const swapType: NearIntentsSwapType =
@@ -4127,6 +4382,7 @@ export class NearIntentsService {
           user: params.user,
           suiVaultId: params.suiVaultId,
           stellarOwnerAddress: params.stellarOwnerAddress,
+          preferredFundingAsset: params.preferredFundingAsset || null,
         });
         return {
           ok: true,
@@ -4242,9 +4498,10 @@ export class NearIntentsService {
     let effectiveOriginChain = originNative ? originNative.blockchain : 'sui';
     let effectiveAmount = amountNum;
     let preBridgeSuiSwap: NearIntentsPreBridgeSuiSwap | null = null;
+    let preBridgeFromDecimals = 9;
     let displayOriginSymbol = originNative ? originNative.symbol : originMeta.symbolGuess;
 
-    // 3A. Origin is a Sui DEX token not listed on NEAR Intents (e.g. DEEP, WAL, CETUS)
+    // 3A. Origin is a Sui DEX token not listed on NEAR Intents (e.g. DEEP, WAL, CETUS, LOFI)
     if (needsOriginSuiDex) {
       const preQuote = await this.suiSpotQuoteFn({
         fromAsset: originMeta.cleanRef,
@@ -4270,6 +4527,9 @@ export class NearIntentsService {
         );
       }
       displayOriginSymbol = preQuote.fromToken.symbol || originMeta.symbolGuess;
+      preBridgeFromDecimals = Number.isFinite(Number(preQuote.fromToken.decimals))
+        ? Number(preQuote.fromToken.decimals)
+        : 9;
       effectiveOriginAsset = 'USDC';
       effectiveOriginChain = 'sui';
       effectiveAmount = safeBridgeUsdcIn;
@@ -4302,6 +4562,36 @@ export class NearIntentsService {
       );
     }
 
+    // When origin is a Sui DEX token (e.g. LOFI -> USDC -> XLM), fuse the pre-bridge Sui DEX swap
+    // + NEAR Intents USDC deposit into ONE single atomic Sui PTB (`prePlannedSuiAtomicTopUp`) so
+    // the user doesn't wait for 2 sequential transactions OR hit a false 0 USDC balance check!
+    const preBridgeAtomicTopUp: SuiAtomicTopUpPlan | null = preBridgeSuiSwap
+      ? {
+          mode: 'full_swap',
+          fundingSymbol: preBridgeSuiSwap.fromSymbol,
+          fundingCoinType: preBridgeSuiSwap.fromAsset,
+          fundingDecimals: preBridgeFromDecimals,
+          fundingAmountUi: preBridgeSuiSwap.fromAmountUi,
+          fundingAmountBaseUnits: decimalToBaseUnits(
+            preBridgeSuiSwap.fromAmountUi,
+            preBridgeFromDecimals
+          ),
+          targetSymbol: 'USDC',
+          targetCoinType: SUI_USDC_MAINNET_TYPE,
+          targetDecimals: 6,
+          requiredTargetUi: preBridgeSuiSwap.minBridgeInUi,
+          requiredTargetBaseUnits: decimalToBaseUnits(preBridgeSuiSwap.minBridgeInUi, 6),
+          existingTargetUsedUi: 0,
+          existingTargetUsedBaseUnits: '0',
+          swapTargetNeededUi: preBridgeSuiSwap.minBridgeInUi,
+          estimatedSwapOutputUi: preBridgeSuiSwap.estimatedBridgeInUi,
+          minSwapOutputUi: preBridgeSuiSwap.minBridgeInUi,
+          dexProtocol: preBridgeSuiSwap.dexProtocol as any,
+          slippageBps: Math.max(slippageBps, 120),
+          summary: `Swap ${preBridgeSuiSwap.fromAmountUi} ${preBridgeSuiSwap.fromSymbol} → ~${preBridgeSuiSwap.estimatedBridgeInUi} USDC & fund NEAR Intents deposit in 1 atomic PTB`,
+        }
+      : null;
+
     const niQuote = await this.requestQuote({
       originAsset: effectiveOriginAsset,
       originChain: effectiveOriginChain,
@@ -4317,6 +4607,13 @@ export class NearIntentsService {
       user: params.user,
       suiVaultId,
       stellarOwnerAddress: params.stellarOwnerAddress,
+      preferredFundingAsset: params.preferredFundingAsset || null,
+      ...(preBridgeAtomicTopUp
+        ? {
+            prePlannedSuiAtomicTopUp: preBridgeAtomicTopUp,
+            skipSuiOriginBalanceCheck: true,
+          }
+        : {}),
     });
 
     let postBridgeSuiSend: NearIntentsPostBridgeSuiSend | null = null;

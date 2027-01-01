@@ -23,7 +23,19 @@ import {
   prepareIWalletPolicyBudgetUpdate,
   prepareIWalletTrustedRecipientUpdate,
 } from '../../account/account-lifecycle.js';
-import { getIWalletVaultPortfolio, listTrustedRecipientsOnChain } from '../../iwallet_zk.js';
+import {
+  getIWalletVaultPortfolio,
+  getLiveVaultBalancesFast,
+  listTrustedRecipientsOnChain,
+  resolveIWalletCoinType,
+} from '../../iwallet_zk.js';
+import { prepareOrExecuteAtomicPtbBundle } from '../../orchestrator/ptb-assembler.js';
+import {
+  buildAtomicTopUpPtbLegs,
+  decimalToBaseUnitsBigInt,
+  extractVaultHoldingsFromLiveBalance,
+  planSuiVaultShortfallTopUp,
+} from '../../router/sui-ptb-auto-topup.service.js';
 import { getLatestPolicyFromDb } from '../../db.js';
 import { resolveAgentMemoryScope } from '../../memory/memory.scope.js';
 import { listAgentFactsFromDb } from '../../memory/memory.store.js';
@@ -99,6 +111,12 @@ export const transferCoinSchema = {
     .default(true)
     .describe(
       'Whether to enforce the iWallet IIdentityV2 active_policy allowlist & max_per_tx_mist (default true)'
+    ),
+  fundingAsset: z
+    .string()
+    .optional()
+    .describe(
+      'Optional held Sui vault token (e.g. "LOFI" or "USDC") to swap atomically into `asset` inside ONE Sui PTB if the vault is short on `asset`.'
     ),
 };
 
@@ -535,6 +553,7 @@ export async function executeTransferCoin(
     amount,
     amountRaw,
     enforcePolicy,
+    fundingAsset,
   }: z.infer<z.ZodObject<typeof transferCoinSchema>>,
   user: AuthUser,
   deps?: TransferToolDeps
@@ -706,6 +725,85 @@ export async function executeTransferCoin(
           : typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount.trim())
             ? Number(amount.trim())
             : NaN;
+
+      // Same-Chain Atomic PTB Liquidity Auto-TopUp (0 extra user trips!):
+      // When the user's Sui vault is short on the target asset (e.g. holds 0.197 SUI, needs 1.177 SUI)
+      // while holding other liquid Sui tokens (e.g. LOFI or USDC), swap just enough funding token -> target
+      // (+ merge existing vault target balance) and pay the recipient inside ONE single atomic Sui PTB!
+      const isInsufficientSuiVaultErr =
+        /INSUFFICIENT_IWALLET_BALANCE|insufficient\s+.*balance|does\s+not\s+hold\s+enough|no\s+.*balance/i.test(
+          sendErrMsg
+        );
+      if (
+        !deps?.sendAssetFn &&
+        getSuiNetwork() === 'mainnet' &&
+        isInsufficientSuiVaultErr &&
+        (Number.isFinite(numericAmount) && numericAmount > 0 || (amountRaw && /^\d+$/.test(amountRaw)))
+      ) {
+        try {
+          const [targetMeta, liveSui] = await Promise.all([
+            resolveIWalletCoinType(asset || 'SUI'),
+            getLiveVaultBalancesFast(user),
+          ]);
+          if (liveSui?.hasIWallet) {
+            const holdings = extractVaultHoldingsFromLiveBalance(liveSui);
+            const targetReqRaw =
+              amountRaw && /^\d+$/.test(amountRaw)
+                ? BigInt(amountRaw)
+                : decimalToBaseUnitsBigInt(numericAmount, targetMeta.decimals);
+            const existingTarget = holdings.find(
+              (h) =>
+                h.coinType.toLowerCase() === targetMeta.coinType.toLowerCase() ||
+                h.symbol.toUpperCase() === targetMeta.symbol.toUpperCase()
+            );
+            const topUpPlan = await planSuiVaultShortfallTopUp({
+              targetSymbol: targetMeta.symbol,
+              targetCoinType: targetMeta.coinType,
+              targetDecimals: targetMeta.decimals,
+              requiredTargetRaw: targetReqRaw,
+              existingTargetRaw: existingTarget?.balanceRaw ?? 0n,
+              vaultHoldings: holdings,
+              preferredFundingAsset: fundingAsset || null,
+            });
+            if (topUpPlan) {
+              const ptbLegs = buildAtomicTopUpPtbLegs({
+                plan: topUpPlan,
+                recipientAddress: resolution.targetAddress,
+                recipientSuinsName:
+                  resolution.status === 'platform_exact' || resolution.status === 'external_suins'
+                    ? resolution.domain
+                    : undefined,
+              });
+              const bundleRes = await prepareOrExecuteAtomicPtbBundle({
+                legs: ptbLegs,
+                allowSingleLeg: true,
+              });
+              if (bundleRes.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') {
+                return asText({
+                  status: 'REQUIRES_CLIENT_ZK_PROOF',
+                  executed: false,
+                  atomicTopUp: topUpPlan,
+                  pendingZkIntent: bundleRes.pendingZkIntentCompat,
+                  pendingZkBundle: bundleRes.pendingZkBundle,
+                  guidedReply: `Using ~${topUpPlan.fundingAmountUi} ${topUpPlan.fundingSymbol} to get ${topUpPlan.targetSymbol} and pay ${resolution.displayLabel} in 1 atomic Sui PTB…`,
+                });
+              }
+              return asText({
+                status: 'CONFIRMED',
+                digest: bundleRes.digest,
+                suiscanUrl: bundleRes.suiscanUrl,
+                atomicTopUp: topUpPlan,
+                summary: `${topUpPlan.summary} → delivered to ${resolution.displayLabel}`,
+                recipient: resolution.targetAddress,
+                recipientDisplay: resolution.displayLabel,
+              });
+            }
+          }
+        } catch {
+          // If same-chain atomic top-up is not feasible or hits policy, fall through cleanly to Stellar auto-bridge / Passkey error
+        }
+      }
+
       const canTryStellarAutoBridge =
         !deps?.sendAssetFn &&
         !deps?.disableCrossChainAutoBridge &&
@@ -714,9 +812,7 @@ export async function executeTransferCoin(
         Boolean(selfVaultId && /^0x[0-9a-fA-F]{16,64}$/.test(selfVaultId)) &&
         Number.isFinite(numericAmount) &&
         numericAmount > 0 &&
-        /INSUFFICIENT_IWALLET_BALANCE|insufficient\s+.*balance|does\s+not\s+hold\s+enough|no\s+.*balance/i.test(
-          sendErrMsg
-        );
+        isInsufficientSuiVaultErr;
 
       if (canTryStellarAutoBridge && selfVaultId) {
         const shortfall = sendErrMsg.match(/currently holds ([\d.]+) ([\w$]+), which is not enough to pull ([\d.]+) /i);

@@ -136,6 +136,12 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
         .string()
         .optional()
         .describe('Optional origin-chain refund address; omit to use your own origin vault'),
+      fundingAsset: z
+        .string()
+        .optional()
+        .describe(
+          'Optional held Sui vault token (e.g. "LOFI" or "USDC") to swap atomically into SUI/USDC inside ONE Sui PTB if the primary origin balance is short.'
+        ),
     },
     handler: async (args, user) => {
       try {
@@ -234,6 +240,12 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
         .string()
         .optional()
         .describe('Optional origin-chain refund address; omit to use your own origin vault'),
+      fundingAsset: z
+        .string()
+        .optional()
+        .describe(
+          'Optional held Sui vault token (e.g. "LOFI" or "USDC") to swap atomically into SUI/USDC inside ONE Sui PTB if the primary origin balance is short.'
+        ),
     },
     handler: async (args, user) => {
       try {
@@ -466,12 +478,32 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
                   });
                 }
 
+                const suiOtherTokens = (suiPortfolio?.tokens || [])
+                  .filter((t) => Number(t.balanceHuman || 0) > 0 && Boolean(t.coinType))
+                  .map((t) => ({
+                    symbol: String(t.symbol || '').trim().toUpperCase(),
+                    coinType: String(t.coinType || '').trim(),
+                    decimals: Number.isFinite(Number(t.decimals)) ? Number(t.decimals) : 9,
+                    balanceRaw: BigInt(t.balanceRaw || '0'),
+                    balanceHuman: Number(t.balanceHuman || 0),
+                  }))
+                  .filter((t) => t.symbol && t.symbol !== 'SUI' && t.symbol !== 'USDC' && t.balanceRaw > 0n);
+
                 const plan = await nearIntentsServiceSingleton.planStellarAutoBridgeFromSui({
                   user,
                   principalKey: principal,
                   suiVaultId,
                   suiUsdcBalance: Number(suiPortfolio?.usdc?.balanceHuman ?? 0),
                   suiNativeBalance: Number(suiPortfolio?.sui?.totalAvailableSui ?? 0),
+                  suiOtherTokens,
+                  preferredFundingAsset:
+                    args.fundingAsset ||
+                    (originSymUpper &&
+                    originSymUpper !== 'XLM' &&
+                    originSymUpper !== 'SUI' &&
+                    originSymUpper !== 'USDC'
+                      ? originSymUpper
+                      : null),
                   vaultOwnerAddress: vaultOwner,
                   bridgeLandingAddressG: deviceG,
                   vaultContractId: snap?.vaultContractId || null,
@@ -809,6 +841,7 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
           user,
           suiVaultId: ctx?.vaultId || user.agentId || null,
           stellarOwnerAddress: fallbackStellarOwner || null,
+          preferredFundingAsset: args.fundingAsset || null,
         });
 
         // Same-chain Sui -> Sui: execute directly on Sui DEX Aggregator (ZERO NEAR Intents!)
