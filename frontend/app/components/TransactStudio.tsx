@@ -13366,11 +13366,11 @@ export default function TransactStudio({
         Boolean(pendingPolicyBudget.isVaultWideUsdc) ||
         updatedSym.toUpperCase() === 'USDC';
       const confirmText = isVaultWideDone
-        ? `Updated your Vault-Wide USDC spending cap to ${capFormatted} USDC on-chain (applies to every token held in this vault by live USD value per transaction).${
-            resumeReq ? ' You can retry your previous transaction now.' : ''
+        ? `Activated your ${capFormatted} USDC Vault-Wide Spending Cap on-chain (every token held in this vault is now checked by live USD value per transaction).${
+            resumeReq ? ' Resuming your swap now…' : ''
           }`
         : `Updated your ${updatedSym} spending budget cap to ${capFormatted} ${updatedSym} on-chain.${
-            resumeReq ? ' You can retry your previous transaction now.' : ''
+            resumeReq ? ' Resuming your previous request now…' : ''
           }`;
       updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
@@ -13387,12 +13387,19 @@ export default function TransactStudio({
           },
         ];
       });
-      setChatPolicyBudgetRetryPrompt(resumeReq);
       syncTextTurnToLiveRef.current?.(
         `Authorized ${updatedSym} spending budget cap update to ${capFormatted} ${updatedSym} with Passkey`,
         confirmText
       );
       void refreshProfileVaultData();
+      if (resumeReq) {
+        setChatPolicyBudgetRetryPrompt(null);
+        setTimeout(() => {
+          void sendPromptRef.current(resumeReq);
+        }, 350);
+      } else {
+        setChatPolicyBudgetRetryPrompt(null);
+      }
     } catch (err) {
       setChatPolicyBudgetError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -15192,7 +15199,7 @@ export default function TransactStudio({
           if (isVaultWideUsdc) {
             const usdcDefaults = reqAmt > 500
               ? [roundPreset(reqAmt), roundPreset(reqAmt * 2), roundPreset(reqAmt * 5), roundPreset(reqAmt * 10)]
-              : [100, 500, 1000, 5000];
+              : [50, 100, 500, 1000];
             for (const val of usdcDefaults) {
               if (val > 0) rawPresets.push({ value: val, label: `$${formatBudgetCoinNum(val)} USDC` });
             }

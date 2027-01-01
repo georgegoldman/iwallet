@@ -443,7 +443,7 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bple\s+ase\b/gi, 'please')
     .replace(/\bto\s+ge\s+ther\b/gi, 'together')
     .replace(/\bevery\s+thing\b/gi, 'everything')
-    .replace(/\b(?:lo\s+fi|low\s+fi|lo\s+fee|low\s+fight|lo\s+fight|low\s+fy|lo\s+fy|lit\s*tle\s+fi\s*ve|low\s+five)\b/gi, 'LOFI')
+    .replace(/\b(?:lo\s+fi|low\s+fi|lo\s+fee|low\s+fight|lo\s+fight|low\s+fy|lo\s+fy|lo\s+af(?:\s+fl\s*es)?|lit\s*tle\s+fi\s*ve|low\s+five)\b/gi, 'LOFI')
     .replace(/\bLOFI\s+loo\s*king\b/gi, 'LOFI token')
     .replace(/\bad\s+dress\b/gi, 'address')
     .replace(/\b(?:bit\s+coin|bi\s+t\s*coin)\b/gi, 'BTC')

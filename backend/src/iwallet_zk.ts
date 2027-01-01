@@ -2463,8 +2463,9 @@ export function formatExceedsPolicyBudgetMessage(params: {
   budgetCapRaw: bigint;
   amountSpentRaw: bigint;
   hasDedicatedPolicy: boolean;
+  txUsdValue?: number | null;
 }): string {
-  const { symbol, decimals, amountBase, budgetCapRaw, amountSpentRaw, hasDedicatedPolicy } = params;
+  const { symbol, decimals, amountBase, budgetCapRaw, amountSpentRaw, hasDedicatedPolicy, txUsdValue } = params;
   const remainingRaw = budgetCapRaw > amountSpentRaw ? budgetCapRaw - amountSpentRaw : 0n;
   const reqHuman = formatPolicyAmountHuman(amountBase, decimals);
 
@@ -2480,8 +2481,20 @@ export function formatExceedsPolicyBudgetMessage(params: {
     );
   }
 
-  const remHuman = formatPolicyAmountHuman(remainingRaw, 9);
   const capHuman = formatPolicyAmountHuman(budgetCapRaw, 9);
+  if (typeof txUsdValue === 'number' && Number.isFinite(txUsdValue) && txUsdValue > 0) {
+    const usdFmt = txUsdValue.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    return (
+      `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} (~$${usdFmt} USD) needs a one-time on-chain Vault USDC Spending Cap activation ` +
+      `(your vault is still on the initial ${capHuman} SUI raw-unit onboarding limit, so Sui Move blocks ${symbol} until a Vault USDC Cap is signed once). ` +
+      `Tap Authorize with Passkey to activate your 50 USDC all-token cap on-chain — any token transaction under that USDC value will then go through automatically.`
+    );
+  }
+
+  const remHuman = formatPolicyAmountHuman(remainingRaw, 9);
   return (
     `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} (${amountBase.toString()} raw units) ` +
     `exceeds the default fallback budget cap (${remHuman} of ${capHuman} MIST units). ` +
@@ -4818,6 +4831,23 @@ async function resolveZkWithdrawalContext(params: {
           const capMist = BigInt(policy.budgetCapMist || '0');
           const spentMist = BigInt(policy.amountSpentMist || '0');
           if (spentMist + amountBase > capMist) {
+            let fallbackUsdVal = txUsdValue;
+            if (fallbackUsdVal === null && !isSuiAsset) {
+              if (
+                params.notionalUsdHint !== undefined &&
+                params.notionalUsdHint !== null &&
+                Number.isFinite(params.notionalUsdHint) &&
+                params.notionalUsdHint > 0
+              ) {
+                fallbackUsdVal = params.notionalUsdHint;
+              } else {
+                fallbackUsdVal = await resolveAssetNotionalUsd({
+                  symbol: resolvedAsset.symbol,
+                  coinType: resolvedAsset.coinType,
+                  amount: Number(amountBase) / divisor,
+                }).catch(() => null);
+              }
+            }
             throw new Error(
               formatExceedsPolicyBudgetMessage({
                 symbol: resolvedAsset.symbol,
@@ -4826,6 +4856,7 @@ async function resolveZkWithdrawalContext(params: {
                 budgetCapRaw: capMist,
                 amountSpentRaw: spentMist,
                 hasDedicatedPolicy: false,
+                txUsdValue: fallbackUsdVal,
               })
             );
           }

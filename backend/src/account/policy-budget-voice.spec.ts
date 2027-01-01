@@ -289,7 +289,7 @@ describe('Voice & Chat Token Spending Budget Cap Adjustment', () => {
     assert.equal(out.pendingPolicyBudget.isVaultWideUsdc, true);
     assert.equal(out.pendingPolicyBudget.blockedAssetSymbol, 'LOFI');
     assert.equal(out.pendingPolicyBudget.blockedAssetAmount, 200);
-    assert.ok(out.pendingPolicyBudget.budgetCapHuman >= 100);
+    assert.ok(out.pendingPolicyBudget.budgetCapHuman >= 50);
     assert.equal(out.pendingPolicyBudget.resumeRequest, 'Swap 200 LOFI to USDC');
   });
 

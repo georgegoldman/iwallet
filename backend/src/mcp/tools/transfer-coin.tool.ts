@@ -345,7 +345,7 @@ export async function buildPendingPolicyBudgetOffer(
       ? params.existingUsdcCap
       : null;
   const effectiveRequestedForTarget = useVaultUsdc
-    ? preserveCap ?? (targetUsd !== null ? Math.max(100, Math.ceil(targetUsd / 50) * 50) : 100)
+    ? preserveCap ?? (targetUsd !== null ? Math.max(50, Math.ceil(targetUsd / 50) * 50) : 50)
     : reqAmt;
 
   const targetSym = useVaultUsdc ? 'USDC' : blockedSym;
