@@ -473,7 +473,8 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\b(?:on\s+ramp|un\s*ramp|arm\s+ramp|on\s+r\s*amp)\b/gi, 'onramp')
     .replace(/\b(?:on\s+ramping|un\s*ramping)\b/gi, 'onramping')
     .replace(/\b(?:off\s+ramp|of\s+ramp)\b/gi, 'offramp')
-    .replace(/\b(?:nai\s+ra|ny\s*ra|nira)\b/gi, 'naira')
+    .replace(/\b(?:nai\s+ra|ny\s*ra|nira|nair\s+a)\b/gi, 'naira')
+    .replace(/\bnair(?=\s+(?:bank\s+)?(?:account|transfer|deposit|onramp|cash)\b)/gi, 'naira')
     .replace(/\bn\s+g\s+n\b/gi, 'NGN')
     .replace(/\b(?:nu\s+ban|new\s+ban)\b/gi, 'NUBAN')
     .replace(/\b(\d+(?:\.\d+)?)\s*k\s+(?=naira\b|ngn\b)/gi, (_m, n: string) => `${Math.round(Number(n) * 1000)} `)
@@ -489,6 +490,10 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bac\s+count\b/gi, 'account')
     .replace(/\bpro\s+vide\b/gi, 'provide')
     .replace(/\bju\s+st\b/gi, 'just')
+    .replace(
+      /(?<=\b(?:my|the|stellar|xlm|sui|ex\s+cellen\s*t|ex\s*cellent)\s+)(?:vo\s+tes?|vo\s+lt|va\s+ult)\b/gi,
+      'vault'
+    )
     .replace(/\b(?:ex\s+cellen\s*t|ex\s*cellent)\s+(?=account\b|wallet\b|vault\b|address\b)/gi, 'XLM ')
     .replace(/\b(?:u\s+s\s+d\s+c|u\s*s\s*d\s+see|usd\s+c|you\s+s\s+d\s+c)\b/gi, 'USDC')
     .replace(/\bu\s+s\s+d\s+t\b/gi, 'USDT')
@@ -517,9 +522,9 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
       (_m, whole: string, frac: string) =>
         `${SPOKEN_DIGIT_WORDS[whole.toLowerCase()] ?? whole}.${SPOKEN_DIGIT_WORDS[frac.toLowerCase()] ?? frac} `
     )
-    // Spoken integer words before crypto symbols ("one XLM" -> "1 XLM")
+    // Spoken integer words before crypto/fiat symbols ("one XLM" -> "1 XLM", "one USDC" -> "1 USDC", "five dollars" -> "5 dollars")
     .replace(
-      /\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?=sou\s*ls?\b|sols?\b|sui\b|xlm\b|lumens?\b|usdc\b|usdt\b|jup\b|btc\b|eth\b|deep\b|wal\b)/gi,
+      /\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?=sou\s*ls?\b|sols?\b|sui\b|xlm\b|lumens?\b|usdc\b|usdt\b|usd\b|dollars?\b|jup\b|btc\b|eth\b|deep\b|wal\b)/gi,
       (_m, word: string) => `${SPOKEN_DIGIT_WORDS[word.toLowerCase()] ?? word} `
     )
     .replace(/\bsou\s+ls?\b/gi, 'SOL')
@@ -1245,7 +1250,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'execute_iwallet_action',
       ...asyncBehavior,
       description:
-        'ALWAYS call immediately using the user exact words for ANY live Sui, Stellar/XLM, Solana/CoinGecko, spending budget / token cap adjustment (SUI, LOFI, USDC, DEEP, WAL, or any token — prepares a 1-tap Passkey approval card on screen), scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp, OR cross-chain NEAR Intents action or display: scheduled one-time & recurring payments (daily/weekly/monthly with optional expiry, incoming-funds debts/promises & to-get reserves), Stellar Soroban ZK Vault sends (XLM/USDC to @handle or G.../C..., including automatic Sui USDC/SUI -> Stellar NEAR Intents auto-bridging & activation), Stellar balances/history/SDEX swaps, cross-chain NEAR Intents 1Click swaps & bridges (Sui <-> Stellar <-> Solana <-> ETH/Base/BTC), Solana CoinGecko due-diligence memos, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, Megafilter pool scouting, Solana ZK Vault transfers/balances/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, Passkey Spending Budget updates, confirmations, history, bonding curves, voice persona, and memory.',
+        'ALWAYS call immediately using the user exact words for ANY live Sui, Stellar/XLM, Solana/CoinGecko, spending budget / token cap adjustment (SUI, LOFI, USDC, DEEP, WAL, or any token — prepares a 1-tap Passkey approval card on screen), scheduled payments/bills/promises/allowances, ₦ Naira onramp/offramp (accepts ANY unit — 1 USDC, $5, 10 XLM, or ₦ Naira — and automatically calculates the exact ₦ cost + one-time NUBAN bank account immediately; NEVER ask "how much Naira" when the user gave a USDC/XLM/USD amount!), OR cross-chain NEAR Intents action or display: scheduled one-time & recurring payments (daily/weekly/monthly with optional expiry, incoming-funds debts/promises & to-get reserves), Stellar Soroban ZK Vault sends (XLM/USDC to @handle or G.../C..., including automatic Sui USDC/SUI -> Stellar NEAR Intents auto-bridging & activation), Stellar balances/history/SDEX swaps, cross-chain NEAR Intents 1Click swaps & bridges (Sui <-> Stellar <-> Solana <-> ETH/Base/BTC), Solana CoinGecko due-diligence memos, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, Megafilter pool scouting, Solana ZK Vault transfers/balances/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, Passkey Spending Budget updates, confirmations, history, bonding curves, voice persona, and memory.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -3971,27 +3976,43 @@ export class LiveVoiceSessionBridge {
             ));
         const droppedNairaCue =
           Boolean(spokenPrefix) &&
-          /\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|naira|ngn|nuban|linq|bank\s+transfer|nigerian\s+bank|opay|palmpay|kuda|moniepoint|gtbank|gtb|uba)\b|₦/i.test(
+          /\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|naira|nair\s+(?:bank\s+)?account|ngn|nuban|linq|bank\s+transfer|nigerian\s+bank|opay|palmpay|kuda|moniepoint|gtbank|gtb|uba)\b|₦/i.test(
             spokenPrefix
           ) &&
-          !/\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|naira|ngn|nuban|linq|bank\s+transfer|nigerian\s+bank|opay|palmpay|kuda|moniepoint|gtbank|gtb|uba)\b|₦/i.test(
+          !/\b(?:on[- ]?ramp(?:ing)?|off[- ]?ramp(?:ing)?|cash\s*out|naira|nair\s+(?:bank\s+)?account|ngn|nuban|linq|bank\s+transfer|nigerian\s+bank|opay|palmpay|kuda|moniepoint|gtbank|gtb|uba)\b|₦/i.test(
             rawArgsRequest
           );
         const fabricatedCrossChainParams =
           Boolean(spokenPrefix) &&
           detectCrossChainFundingClarification(spokenPrefix, this.conversationHistory) !== null &&
           detectCrossChainFundingClarification(rawArgsRequest, this.conversationHistory) === null;
+        const argsHasUniqueAudioCues = (() => {
+          if (!spokenPrefix || !rawArgsRequest) return false;
+          const sCues = extractFinancialCues(spokenPrefix);
+          const aCues = extractFinancialCues(rawArgsRequest);
+          const addedTok = [...aCues.tokens].some((t) => !sCues.tokens.has(t));
+          const addedNum = [...aCues.numbers].some((n) => !sCues.numbers.has(n));
+          const addedNaira =
+            /\b(?:on[- ]?ramp|off[- ]?ramp|naira|ngn|nuban|linq|bank\s+transfer)\b|₦/i.test(
+              rawArgsRequest
+            ) &&
+            !/\b(?:on[- ]?ramp|off[- ]?ramp|naira|ngn|nuban|linq|bank\s+transfer)\b|₦/i.test(
+              spokenPrefix
+            );
+          return addedTok || addedNum || addedNaira;
+        })();
         const preserveExactUtterance =
           Boolean(typedPrefix) ||
-          droppedStellarCue ||
-          droppedNairaCue ||
+          ((droppedStellarCue || droppedNairaCue) && !argsHasUniqueAudioCues) ||
           fabricatedCrossChainParams ||
           (Boolean(spokenPrefix) &&
             matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
             !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork));
         const requestText = preserveExactUtterance
           ? spokenPrefix
-          : resolveBestLiveActionRequest(spokenPrefix, rawArgsRequest);
+          : (droppedStellarCue || droppedNairaCue) && argsHasUniqueAudioCues
+            ? `${rawArgsRequest} (${spokenPrefix})`
+            : resolveBestLiveActionRequest(spokenPrefix, rawArgsRequest);
 
         if (!requestText) {
           functionResponses.push({

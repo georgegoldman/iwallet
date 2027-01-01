@@ -22,6 +22,10 @@ import {
   parseExceededPolicyBudgetDetails,
   runWithServerConfirmedTransfer,
 } from '../../mcp/tools/transfer-coin.tool.js';
+import {
+  executeNairaOnrampCreate,
+  parseDirectNairaOnrampRequest,
+} from '../../mcp/tools/naira.tool.js';
 import { resolveLiveVaultExactBalanceForAsset } from '../../iwallet_zk.js';
 import { REGISTERED_AGENT_IDS, type AgentId } from '../../mcp/tools/types.js';
 import { WalletRoutePlanner } from '../../agents/wallet/route-planner.js';
@@ -1128,6 +1132,86 @@ export class SpecialistRegistry {
             }
           }
 
+          return runViaAgentService(ctx);
+        },
+      };
+    }
+
+    if (agentId === 'onramp') {
+      return {
+        id: 'onramp',
+        run: async (ctx: SpecialistRunContext): Promise<TaskResult> => {
+          if (ctx.signal.aborted) {
+            return {
+              taskId: ctx.task.id,
+              specialist: 'onramp',
+              capability: ctx.task.capability,
+              status: 'cancelled',
+              reply: 'Task cancelled.',
+            };
+          }
+          // Zero-LLM deterministic fast path for unambiguous Naira onramp requests in ANY unit
+          // (USDC, XLM, USD, or NGN): calculates exact ₦ cost via Linq and returns the live
+          // one-time NUBAN virtual bank account details immediately without ever asking "how much Naira?".
+          if (ctx.task.capability === 'naira_onramp_create') {
+            const parsedOnramp = parseDirectNairaOnrampRequest(ctx.task.goal);
+            if (parsedOnramp) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              const emit = createAgentProgressReporter(
+                ctx.onProgress,
+                'wallet-execution-agent',
+                'iWallet',
+                ctx.slice.sharedMemory?.versionTag
+              );
+              emit(
+                'naira_onramp_create',
+                'running',
+                'Calculating live ₦ Naira cost & generating your one-time NUBAN bank account'
+              );
+              const toolRes = await runWithExecutionContext(execCtx, () =>
+                executeNairaOnrampCreate(parsedOnramp, ctx.user)
+              );
+              const rawText = toolRes?.content?.[0]?.text || '{}';
+              let parsedOut: Record<string, any> = {};
+              try {
+                parsedOut = JSON.parse(rawText) as Record<string, any>;
+              } catch {
+                parsedOut = { ok: false, error: rawText };
+              }
+              const step = {
+                tool: 'naira_onramp_create',
+                args: parsedOnramp as Record<string, unknown>,
+                result: rawText,
+              };
+              const receipt = buildReceiptFromStep(step);
+              emit(
+                'naira_onramp_create',
+                parsedOut.ok ? 'done' : 'error',
+                parsedOut.ok
+                  ? `Generated ${parsedOut.bankName || 'Linq'} virtual account (${parsedOut.accountNumber || ''})`
+                  : 'Naira onramp requires additional info'
+              );
+              const reply = String(
+                parsedOut.guidedReply ||
+                  parsedOut.instructions ||
+                  parsedOut.message ||
+                  parsedOut.error ||
+                  'Could not generate a Naira virtual bank account right now.'
+              ).trim();
+              return {
+                taskId: ctx.task.id,
+                specialist: 'onramp',
+                capability: 'naira_onramp_create',
+                status: parsedOut.needsOnrampDetails || parsedOut.kycRequired ? 'awaiting_user' : 'done',
+                reply,
+                steps: [step],
+                receipts: receipt ? [receipt] : [],
+              };
+            }
+          }
           return runViaAgentService(ctx);
         },
       };

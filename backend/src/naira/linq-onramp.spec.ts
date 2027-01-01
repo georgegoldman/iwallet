@@ -620,3 +620,225 @@ test('Voice AI onramp channel: worker env propagation, spoken routing, multi-tur
   assert.ok(!envLeakUnwrapped.reply?.includes('LINQ_API_KEY'));
   assert.ok(envLeakUnwrapped.reply?.includes('Naira bank transfer'));
 });
+
+test('Auto-calculates Naira cost and generates NUBAN directly for crypto/USD Stellar & Sui vault funding (including voice ASR & "nair" typo)', async () => {
+  const { classifyTurnDomains } = await import('../agent/context-engine.js');
+  const { detectReadOnlyFastLane } = await import('../orchestrator/scheduler.js');
+  const { normalizeVoiceAsrTranscript } = await import('../live-voice/live-voice.service.js');
+  const { parseDirectNairaOnrampRequest } = await import('../mcp/tools/naira.tool.js');
+  const { SpecialistRegistry } = await import('../orchestrator/specialists/registry.js');
+  const { linqOnrampServiceSingleton } = await import('./linq-onramp.service.js');
+
+  // 1. Voice ASR repairs "ex cellen t vo tes" -> "XLM vault" and "nair account" -> "naira account"
+  assert.equal(
+    normalizeVoiceAsrTranscript('I want to fund my ex cellen t vo tes with one usdc from my nair account.'),
+    'I want to fund my XLM vault with 1 usdc from my naira account.'
+  );
+  assert.equal(
+    normalizeVoiceAsrTranscript('I want to fund my ex cellen t vo tes with one from my accounts.'),
+    'I want to fund my XLM vault with one from my accounts.'
+  );
+
+  // 2. Domain classification & fast-lane routing for crypto-denominated Naira vault funding
+  for (const phrase of [
+    'i want to fund my stellar vault with 1 usdc from my nair account',
+    'I want to fund my Stellar vault with 1 USDC from my Naira account',
+    'Fund my Stellar vault with 10 XLM from my Naira account',
+    'Fund my Sui vault with $5 from my bank account',
+    'I want to fund my XLM vault with 1 USDC from my naira account',
+  ]) {
+    const domains = classifyTurnDomains(phrase);
+    assert.deepEqual([...domains], ['naira_onramp'], `Expected naira_onramp for: ${phrase}`);
+    const fast = detectReadOnlyFastLane(phrase, []);
+    assert.equal(fast?.specialist, 'onramp', `Expected onramp specialist for: ${phrase}`);
+    assert.equal(fast?.capability, 'naira_onramp_create', `Expected naira_onramp_create for: ${phrase}`);
+  }
+
+  // 3. Deterministic zero-LLM parser extracts destinationChain, asset, and amount in ANY unit
+  assert.deepEqual(
+    parseDirectNairaOnrampRequest('i want to fund my stellar vault with 1 usdc from my nair account'),
+    {
+      destinationChain: 'stellar',
+      asset: 'USDC',
+      recipient: 'self',
+      amountCrypto: 1,
+    }
+  );
+  assert.deepEqual(
+    parseDirectNairaOnrampRequest('I want to fund my ex cellen t vo tes with one usdc from my nair account'),
+    {
+      destinationChain: 'stellar',
+      asset: 'USDC',
+      recipient: 'self',
+      amountCrypto: 1,
+    }
+  );
+  assert.deepEqual(
+    parseDirectNairaOnrampRequest('Fund my Stellar vault with 10 XLM from my Naira account'),
+    {
+      destinationChain: 'stellar',
+      asset: 'XLM',
+      recipient: 'self',
+      amountCrypto: 10,
+    }
+  );
+  assert.deepEqual(
+    parseDirectNairaOnrampRequest('Fund my Sui vault with $5 from my bank account'),
+    {
+      destinationChain: 'sui',
+      recipient: 'self',
+      amountUsd: 5,
+    }
+  );
+  assert.deepEqual(
+    parseDirectNairaOnrampRequest('Deposit 10k naira into my Stellar vault'),
+    {
+      destinationChain: 'stellar',
+      recipient: 'self',
+      amountNgn: 10000,
+    }
+  );
+  assert.deepEqual(
+    parseDirectNairaOnrampRequest('Pay @david 5 USDC from my naira account'),
+    {
+      asset: 'USDC',
+      recipient: '@david',
+      amountCrypto: 5,
+    }
+  );
+  // Missing amount, rate-only queries, and status checks MUST return null (no guessing!)
+  assert.equal(parseDirectNairaOnrampRequest('Fund my Stellar vault from my Naira account'), null);
+  assert.equal(parseDirectNairaOnrampRequest('What is the Naira rate for USDC?'), null);
+  assert.equal(parseDirectNairaOnrampRequest('Check my Naira deposit status'), null);
+
+  // 4. End-to-end zero-LLM SpecialistRegistry execution for "fund my stellar vault with 1 usdc from my nair account":
+  //    MUST calculate the Naira cost and return the live NUBAN virtual bank account WITHOUT calling the LLM!
+  let llmFallbackCalled = false;
+  const fakeAgentService = {
+    runAgentTurn: async () => {
+      llmFallbackCalled = true;
+      throw new Error('LLM should not be called for unambiguous Naira onramp request');
+    },
+  };
+  const origGetRate = linqOnrampServiceSingleton.getOnrampRate.bind(linqOnrampServiceSingleton);
+  const origCreateOrder = linqOnrampServiceSingleton.createB2BOnrampOrder.bind(linqOnrampServiceSingleton);
+  const { bindStellarDeviceOwnerForUser, bindStellarOwnerForUser } = await import(
+    '../stellar/stellar-vault.service.js'
+  );
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const tmpBindingsDir = mkdtempSync(join(tmpdir(), 'iwallet-onramp-test-'));
+  const prevBindingsPath = process.env.STELLAR_OWNER_BINDINGS_PATH;
+  process.env.STELLAR_OWNER_BINDINGS_PATH = join(tmpBindingsDir, 'bindings.json');
+
+  const stellarG = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7';
+  const passkeyOwnerC = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+  const testEmail = `stellar-onramp-${Date.now()}@example.com`;
+  // Bind a CAP-0051 Passkey Smart Account (C...) as vault owner AND Classic G... as device owner
+  // to verify Passkey-owned Stellar vaults still resolve their Classic G... address for Linq!
+  bindStellarDeviceOwnerForUser([testEmail], stellarG);
+  bindStellarOwnerForUser([testEmail], passkeyOwnerC);
+
+  const capturedOrderCalls: any[] = [];
+  (linqOnrampServiceSingleton as any).getOnrampRate = async (asset: string) => ({
+    asset,
+    currency: 'NGN',
+    ngnPerUsd: 1500,
+    rateNgnPerAsset: 1500,
+    maxAssetAmount: 1000,
+    receiveSymbol: asset === 'xlm' ? 'XLM' : 'USDC',
+    receiveChain: asset === 'sui' ? 'sui' : 'stellar',
+    fetchedAt: new Date().toISOString(),
+  });
+  (linqOnrampServiceSingleton as any).createB2BOnrampOrder = async (params: any) => {
+    capturedOrderCalls.push(params);
+    return {
+      orderId: 'ord_stellar_1usdc_001',
+      customerRef: params.customerRef,
+      asset: params.asset,
+      walletAddress: params.walletAddress,
+      accountNumber: '8012345678',
+      bankName: 'Flutterwave MFB',
+      accountName: 'Linq Onramp Payment',
+      amountNgn: 1592.5,
+      amountStableCoin: params.amountStableCoin,
+      rate: 1500,
+      fee: 91,
+      platformFee: {
+        enabled: true,
+        tierId: 'retail',
+        ratePct: 0.1,
+        rateBps: 10,
+        notionalUsd: 1,
+        feeAsset: 0.001,
+        feeUsd: 0.001,
+        feeNgn: 1.5,
+        baseRateNgn: 1500,
+        customerRateNgn: 1501.5,
+        appliedToRate: true,
+        treasuryAddress: null,
+      },
+      expiresAt: '2027-01-01T16:00:00Z',
+      status: 'awaiting payment',
+      terminal: false,
+      completed: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  try {
+    const registry = new SpecialistRegistry(fakeAgentService as any);
+    const onrampAgent = registry.get('onramp');
+    assert.ok(onrampAgent, 'Expected onramp specialist to be registered');
+    const res = await onrampAgent.run({
+      user: {
+        gmail: testEmail,
+        sub: 'sub-stellar-onramp',
+        address: '0x' + '7'.repeat(64),
+        agentId: '0x' + '7'.repeat(64),
+      },
+      sessionId: 'sess-onramp-direct',
+      task: {
+        id: 't_onramp_1',
+        specialist: 'onramp',
+        capability: 'naira_onramp_create',
+        goal: 'i want to fund my stellar vault with 1 usdc from my nair account',
+        inputs: {},
+        dependsOn: [],
+        kind: 'read',
+      },
+      slice: {
+        entities: [],
+        dependencyOutputs: {},
+        sharedMemory: undefined as any,
+      },
+      history: [],
+      signal: new AbortController().signal,
+    } as any);
+
+    assert.equal(llmFallbackCalled, false, 'Zero-LLM fast-path must run without calling LLM');
+    assert.equal(res.status, 'done');
+    assert.equal(capturedOrderCalls.length, 1);
+    assert.equal(capturedOrderCalls[0].asset, 'stellar');
+    assert.equal(capturedOrderCalls[0].amountStableCoin, 1);
+    assert.equal(capturedOrderCalls[0].walletAddress, stellarG);
+    assert.ok(res.reply.includes('₦1,592.50'), `Expected calculated NGN cost in reply: ${res.reply}`);
+    assert.ok(res.reply.includes('8012345678'), `Expected NUBAN account number in reply: ${res.reply}`);
+    assert.ok(res.reply.includes('Flutterwave MFB'), `Expected bank name in reply: ${res.reply}`);
+    assert.ok(!/how much naira/i.test(res.reply), `Must NEVER ask "how much Naira": ${res.reply}`);
+    assert.equal(res.receipts?.length, 1);
+    assert.ok(
+      res.receipts?.[0]?.metrics?.some(
+        (m) => m.label === 'Virtual Account (NUBAN)' && m.value === '8012345678'
+      )
+    );
+  } finally {
+    (linqOnrampServiceSingleton as any).getOnrampRate = origGetRate;
+    (linqOnrampServiceSingleton as any).createB2BOnrampOrder = origCreateOrder;
+    if (prevBindingsPath === undefined) delete process.env.STELLAR_OWNER_BINDINGS_PATH;
+    else process.env.STELLAR_OWNER_BINDINGS_PATH = prevBindingsPath;
+    rmSync(tmpBindingsDir, { recursive: true, force: true });
+  }
+});
