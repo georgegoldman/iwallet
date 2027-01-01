@@ -190,6 +190,41 @@ export interface NearIntentsSuiAtomicTopUpClient {
   summary: string;
 }
 
+export interface PolymarketBetTicketClient {
+  betId: string;
+  venue: 'polymarket';
+  marketId: string;
+  slug: string;
+  question: string;
+  category: string;
+  marketUrl: string;
+  outcome: string;
+  clobTokenId: string | null;
+  priceCents: number;
+  impliedProbabilityPct: number;
+  payoutMultiplier: number;
+  grossStakeUsd: number;
+  platformFeeBps: number;
+  platformFeePct: number;
+  platformFeeUsd: number;
+  netStakeUsd: number;
+  estimatedShares: number;
+  maxPayoutUsd: number;
+  estimatedProfitUsd: number;
+  feeCollectionMode: string;
+  settlementChain: 'polygon';
+  settlementAsset: 'USDC';
+  polygonRecipientAddress: string;
+  fundingChain: 'sui' | 'stellar';
+  fundingAsset: string;
+  grading?: {
+    grade: string;
+    overallScore: number;
+    riskLevel: string;
+    suggestedHalfKellyPct: number;
+  };
+}
+
 export type NearIntentsFundingPlanClient =
   | {
       rail: 'sui_vault';
@@ -200,6 +235,10 @@ export type NearIntentsFundingPlanClient =
       depositAddress: string;
       amountBaseUnits: string;
       amountFormatted: string;
+      netDepositBaseUnits?: string;
+      platformFeeService?: string;
+      platformFeePct?: number;
+      platformFeeBaseUnits?: string;
       atomicTopUp?: NearIntentsSuiAtomicTopUpClient | null;
     }
   | {
@@ -993,6 +1032,9 @@ export async function executeNearIntentsFundingPlan(params: {
           recipientAddress: fundingPlan.depositAddress,
           asset: fundingPlan.coinType,
           amountRaw: fundingPlan.amountBaseUnits,
+          ...(fundingPlan.platformFeeService
+            ? { platformFeeService: fundingPlan.platformFeeService }
+            : {}),
         }),
       });
       const zkJson = await zkRes.json().catch(() => ({}));
@@ -1107,6 +1149,9 @@ export async function executeNearIntentsFundingPlan(params: {
       asset: fundingPlan.coinType,
       amountRaw: fundingPlan.amountBaseUnits,
       ...(atomicTopUp ? { autoTopUpFromAsset: atomicTopUp.fundingCoinType } : {}),
+      ...(fundingPlan.platformFeeService
+        ? { platformFeeService: fundingPlan.platformFeeService }
+        : {}),
     });
     onStage?.('Confirm with your Passkey on device…');
     const passkeySignature = await signSponsoredPasskeyTransaction(

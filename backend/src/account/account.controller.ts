@@ -21,6 +21,7 @@ import { sb } from '../supabase.js';
 import {
   SUI_EXPLORER_BASE_URL,
   SUI_NETWORK,
+  getPolymarketPlatformFeePct,
   getSuiEnvironmentConfig,
   getSuiExplorerBaseUrl,
   getSuiRpcUrl,
@@ -1554,6 +1555,7 @@ export class AccountController {
         throw new Error('Missing recipientAddress.');
       }
 
+      const isPredictionFee = String(body?.platformFeeService || '').trim().toLowerCase() === 'prediction';
       const toolOut = await executeTransferCoin(
         {
           recipientAddress,
@@ -1565,7 +1567,16 @@ export class AccountController {
           enforcePolicy: true,
         },
         user,
-        { serverAuthorizedExternal: true, disableCrossChainAutoBridge: true }
+        {
+          serverAuthorizedExternal: true,
+          disableCrossChainAutoBridge: true,
+          ...(isPredictionFee
+            ? {
+                platformFeeService: 'prediction',
+                platformFeePctOverride: getPolymarketPlatformFeePct(),
+              }
+            : {}),
+        }
       );
       const rawText = toolOut.content?.[0]?.text || '';
       if (toolOut.isError) {
@@ -1798,6 +1809,7 @@ export class AccountController {
         if (aliasTarget) recipientAddress = aliasTarget;
       }
 
+      const isPredictionFee = String(body?.platformFeeService || '').trim().toLowerCase() === 'prediction';
       const res = await prepareIWalletOwnerDirectSend({
         recipientAddress,
         asset: body?.asset ? String(body.asset).trim() : 'SUI',
@@ -1806,6 +1818,12 @@ export class AccountController {
         sendAll: Boolean(body?.sendAll),
         ...(body?.autoTopUpFromAsset
           ? { autoTopUpFromAsset: String(body.autoTopUpFromAsset).trim() }
+          : {}),
+        ...(isPredictionFee
+          ? {
+              platformFeeService: 'prediction',
+              platformFeePctOverride: getPolymarketPlatformFeePct(),
+            }
           : {}),
       });
       return { ok: true, ...res };

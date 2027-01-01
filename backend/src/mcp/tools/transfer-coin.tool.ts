@@ -491,6 +491,8 @@ export interface TransferToolDeps {
   serverAuthorizedExternal?: boolean;
   /** Disable cross-chain Stellar -> Sui NEAR Intents fallback (used by direct low-level zk-send calls). */
   disableCrossChainAutoBridge?: boolean;
+  platformFeeService?: import('../../fees/platform-fee.js').PlatformFeeServiceKind;
+  platformFeePctOverride?: number;
   prepareOwnerDirectSendFn?: typeof prepareIWalletOwnerDirectSend;
 }
 
@@ -742,6 +744,10 @@ export async function executeTransferCoin(
         agentName: resolvedAgentName,
         policyObjectId: resolvedPolicyId,
         enforcePolicy,
+        ...(deps?.platformFeeService ? { platformFeeService: deps.platformFeeService } : {}),
+        ...(deps?.platformFeePctOverride !== undefined
+          ? { platformFeePctOverride: deps.platformFeePctOverride }
+          : {}),
       });
     } catch (sendErr) {
       const sendErrMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);

@@ -1149,6 +1149,33 @@ export function getNearIntentsAppFees(): Array<{ recipient: string; fee: number 
 }
 
 // ============================================================================
+// Polymarket Betting Router & Platform Cut Configuration
+// ============================================================================
+
+/**
+ * Platform fee cut (in basis points) taken by iWallet on Polymarket bet routing
+ * paid from a user's iWallet vault. Defaults to 100 bps (1.00%), clamped to [0, 500] bps.
+ */
+export function getPolymarketPlatformFeeBps(): number {
+  const raw = readEnvNumber('POLYMARKET_PLATFORM_FEE_BPS', 100);
+  if (!Number.isFinite(raw)) return 100;
+  return Math.max(0, Math.min(500, Math.trunc(raw)));
+}
+
+export function getPolymarketPlatformFeePct(): number {
+  return Number((getPolymarketPlatformFeeBps() / 100).toFixed(4));
+}
+
+/**
+ * Optional Polygon (0x...) execution/escrow wallet for automated Polymarket CLOB order routing.
+ * When unset, Polygon USDC settles directly into the user's bound Polygon/EVM address.
+ */
+export function getPolymarketExecutionAddress(): string | null {
+  const addr = readEnv('POLYMARKET_EXECUTION_ADDRESS');
+  return /^0x[0-9a-fA-F]{40}$/.test(addr) ? addr : null;
+}
+
+// ============================================================================
 // Linq B2B Onramp API (Nigeria NGN -> XLM / Stellar USDC / Sui USDC)
 // ============================================================================
 

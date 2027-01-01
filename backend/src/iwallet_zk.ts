@@ -31,6 +31,7 @@ import {
   recordPlatformFeeEvent,
   resolveAssetNotionalUsd,
   type PlatformFeeReceipt,
+  type PlatformFeeServiceKind,
 } from './fees/platform-fee.js';
 import {
   BN254_R,
@@ -5886,6 +5887,8 @@ export async function withdrawWithIWalletZkProof(params: {
   amountInBaseUnits?: number | string | bigint; // exact base units (MIST or micro-USDC)
   agentName?: string;
   autoAllowlist?: boolean;
+  platformFeeService?: PlatformFeeServiceKind;
+  platformFeePctOverride?: number;
   clientProof?: {
     nonceHex: string;
     proofBytesHex: string;
@@ -5956,6 +5959,10 @@ export async function withdrawWithIWalletZkProof(params: {
         actionPayload: {
           recipientAddress: recipient,
           recipientSuinsName: resolvedSuinsRecipient,
+          ...(params.platformFeeService ? { platformFeeService: params.platformFeeService } : {}),
+          ...(params.platformFeePctOverride !== undefined
+            ? { platformFeePctOverride: params.platformFeePctOverride }
+            : {}),
         },
       });
     }
@@ -6017,7 +6024,10 @@ export async function withdrawWithIWalletZkProof(params: {
         skipIfRecipientMatches: recipient,
         assetSymbol: resolvedAsset.symbol,
         decimals: resolvedAsset.decimals,
-        service: 'transfer',
+        service: params.platformFeeService ?? 'transfer',
+        ...(params.platformFeePctOverride !== undefined
+          ? { feePctOverride: params.platformFeePctOverride }
+          : {}),
         reference: resolvedSuinsRecipient || recipient,
       });
       platformFeeReceipt = feeSplit.receipt;

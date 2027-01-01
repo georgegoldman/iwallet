@@ -65,15 +65,15 @@ export type A2UICatalogComponent = (
 
 const baseInputStyle: React.CSSProperties = {
   width: '100%',
-  background: '#111111',
+  background: 'var(--hig-surface-secondary)',
   border: '1px solid var(--hig-separator)',
-  borderRadius: 6,
+  borderRadius: 10,
   color: 'var(--hig-label)',
-  fontSize: 12.5,
-  padding: '8px 10px',
+  fontSize: 13.5,
+  padding: '9px 12px',
   outline: 'none',
-  fontFamily: 'inherit',
-  transition: 'border-color 0.15s ease',
+  fontFamily: 'var(--iw-font-sans)',
+  transition: 'border-color 150ms var(--hig-ease), box-shadow 150ms var(--hig-ease)',
 };
 
 const labelStyle: React.CSSProperties = {
@@ -81,10 +81,10 @@ const labelStyle: React.CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: 8,
-  fontSize: 11.5,
-  fontWeight: 500,
-  color: '#737373',
-  marginBottom: 5,
+  fontSize: 12,
+  fontWeight: 550,
+  color: 'var(--hig-label-secondary)',
+  marginBottom: 6,
 };
 
 function sanitizeExternalHref(raw?: unknown): string | null {
@@ -101,7 +101,7 @@ function sanitizeExternalHref(raw?: unknown): string | null {
 
 /**
  * Trusted, allowlisted `iwallet.v1` A2UI v1.0 Component Catalog.
- * Strictly inherits the minimalist matte obsidian + Vermilion (`P50–P700`) design tokens.
+ * Strictly implements Apple Human Interface Guidelines (HIG) semantic light & dark tokens.
  * No raw HTML or executable strings are ever accepted.
  */
 export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
@@ -111,14 +111,17 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
       data-interactive-chart="true"
       style={{
         width: '100%',
-        borderRadius: props.variant === 'nested' ? 8 : 12,
-        background: props.variant === 'nested' ? 'rgba(255, 255, 255, 0.025)' : '#0d0d0d',
+        borderRadius: props.variant === 'nested' ? 12 : 18,
+        background:
+          props.variant === 'nested' ? 'var(--hig-surface-secondary)' : 'var(--hig-surface)',
         border: '1px solid var(--hig-separator)',
-        padding: ctx.isMobile ? 12 : 16,
+        boxShadow: props.variant === 'nested' ? 'none' : 'var(--hig-shadow-sm)',
+        padding: ctx.isMobile ? 14 : 18,
         display: 'flex',
         flexDirection: 'column',
-        gap: 12,
+        gap: 14,
         color: 'var(--hig-label)',
+        fontFamily: 'var(--iw-font-sans)',
       }}
     >
       {children}
@@ -184,7 +187,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
 
   Heading: (props) => {
     const level = Math.max(1, Math.min(4, Number(props.level) || 3));
-    const size = level === 1 ? 18 : level === 2 ? 16 : level === 3 ? 14.5 : 13;
+    const size = level === 1 ? 19 : level === 2 ? 17 : level === 3 ? 15 : 13.5;
     return (
       <div
         role="heading"
@@ -192,8 +195,8 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         style={{
           margin: 0,
           fontSize: size,
-          fontWeight: 600,
-          letterSpacing: '-0.015em',
+          fontWeight: 650,
+          letterSpacing: '-0.02em',
           color: 'var(--hig-label)',
           lineHeight: 1.3,
         }}
@@ -207,16 +210,16 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
     const tone = String(props.tone || 'default');
     const color =
       tone === 'muted'
-        ? '#a3a3a3'
+        ? 'var(--hig-label-secondary)'
         : tone === 'subtle'
-          ? '#737373'
+          ? 'var(--hig-label-tertiary)'
           : tone === 'brand'
-            ? 'var(--iw-p100, #ffa88c)'
-            : '#e5e5e5';
+            ? 'var(--hig-tint)'
+            : 'var(--hig-label)';
     return (
       <div
         style={{
-          fontSize: tone === 'subtle' ? 11 : 12.5,
+          fontSize: tone === 'subtle' ? 12 : 13.5,
           lineHeight: 1.5,
           color,
         }}
@@ -235,28 +238,26 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          padding: '2px 8px',
-          borderRadius: 3,
-          fontSize: 10,
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-          letterSpacing: '0.07em',
-          textTransform: 'uppercase',
+          padding: '3px 9px',
+          borderRadius: 999,
+          fontSize: 11,
           fontWeight: 600,
+          letterSpacing: '-0.005em',
           background: isBrand
-            ? 'var(--iw-p700, #1c0600)'
+            ? 'var(--hig-tint-soft)'
             : isSuccess
               ? 'var(--hig-green-soft)'
-              : 'rgba(255, 255, 255, 0.05)',
+              : 'var(--hig-fill-tertiary)',
           border: isBrand
             ? '1px solid var(--hig-tint-border)'
             : isSuccess
               ? '1px solid var(--hig-green-border)'
               : '1px solid var(--hig-separator)',
           color: isBrand
-            ? 'var(--iw-p100, #ffa88c)'
+            ? 'var(--hig-tint)'
             : isSuccess
-              ? '#6ee7b7'
-              : '#d4d4d4',
+              ? 'var(--hig-green)'
+              : 'var(--hig-label-secondary)',
           whiteSpace: 'nowrap',
         }}
       >
@@ -270,7 +271,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
       style={{
         width: '100%',
         height: 1,
-        background: 'var(--hig-fill-tertiary)',
+        background: 'var(--hig-separator)',
       }}
     />
   ),
@@ -279,20 +280,31 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
     const tone = String(props.tone || 'info');
     const borderColor =
       tone === 'error'
-        ? 'rgba(239, 68, 68, 0.5)'
+        ? 'var(--hig-red)'
         : tone === 'success'
-          ? 'rgba(16, 185, 129, 0.45)'
-          : 'var(--hig-tint-border)';
+          ? 'var(--hig-green)'
+          : 'var(--hig-separator-opaque)';
+    const bgColor =
+      tone === 'error'
+        ? 'rgba(215, 0, 21, 0.08)'
+        : tone === 'success'
+          ? 'var(--hig-green-soft)'
+          : 'var(--hig-surface-secondary)';
     const textColor =
-      tone === 'error' ? '#fca5a5' : tone === 'success' ? '#6ee7b7' : 'var(--hig-tint-soft)';
+      tone === 'error'
+        ? 'var(--hig-red)'
+        : tone === 'success'
+          ? 'var(--hig-green)'
+          : 'var(--hig-label-secondary)';
     return (
       <div
         role="status"
         style={{
-          borderLeft: `2px solid ${borderColor}`,
-          background: 'rgba(255, 255, 255, 0.025)',
-          padding: '8px 12px',
-          fontSize: 12,
+          borderRadius: 12,
+          border: `1px solid ${borderColor}`,
+          background: bgColor,
+          padding: '10px 13px',
+          fontSize: 12.5,
           color: textColor,
           lineHeight: 1.5,
         }}
@@ -307,21 +319,33 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
       ? (props.items as Array<{ label?: string; value?: unknown }>)
       : [];
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          borderRadius: 12,
+          background: 'var(--hig-surface-secondary)',
+          border: '1px solid var(--hig-separator)',
+          overflow: 'hidden',
+        }}
+      >
         {items.map((item, idx) => (
           <div
             key={idx}
             style={{
               display: 'flex',
               justifyContent: 'space-between',
+              alignItems: 'center',
               gap: 12,
-              fontSize: 12,
-              paddingBottom: 6,
-              borderBottom: '1px solid var(--hig-separator)',
+              fontSize: 12.5,
+              padding: '9px 12px',
+              borderBottom:
+                idx < items.length - 1 ? '1px solid var(--hig-separator)' : 'none',
+              fontVariantNumeric: 'tabular-nums',
             }}
           >
-            <span style={{ color: '#8a8a8a' }}>{String(item.label || '')}</span>
-            <span style={{ color: 'var(--hig-label)', fontWeight: 500, textAlign: 'right' }}>
+            <span style={{ color: 'var(--hig-label-secondary)' }}>{String(item.label || '')}</span>
+            <span style={{ color: 'var(--hig-label)', fontWeight: 600, textAlign: 'right' }}>
               {String(item.value ?? '')}
             </span>
           </div>
@@ -339,9 +363,10 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         target="_blank"
         rel="noopener noreferrer"
         style={{
-          color: 'var(--iw-p200, #ff6d42)',
-          fontSize: 12,
-          textDecoration: 'underline',
+          color: '#0071e3',
+          fontSize: 12.5,
+          fontWeight: 550,
+          textDecoration: 'none',
           display: 'inline-flex',
           alignItems: 'center',
           gap: 4,
@@ -366,10 +391,10 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           <label style={labelStyle}>
             <span>
               {String(props.label)}
-              {props.required ? <span style={{ color: 'var(--hig-tint, #18181b)' }}> *</span> : null}
+              {props.required ? <span style={{ color: 'var(--hig-red)' }}> *</span> : null}
             </span>
             {isUrlField && normalizedUrl ? (
-              <span style={{ color: 'var(--iw-p100, #ffa88c)', textTransform: 'none', letterSpacing: 0 }}>
+              <span style={{ color: 'var(--hig-green)', fontWeight: 600 }}>
                 ✓ {formatProjectUrlHost(normalizedUrl)}
               </span>
             ) : null}
@@ -386,18 +411,18 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           style={{
             ...baseInputStyle,
             borderColor: invalidUrlDraft
-              ? 'var(--hig-tint-border)'
+              ? 'var(--hig-red)'
               : isUrlField && normalizedUrl
-                ? 'var(--hig-tint-border)'
-                : 'rgba(255, 255, 255, 0.14)',
+                ? 'var(--hig-green-border)'
+                : 'var(--hig-separator)',
           }}
         />
         {invalidUrlDraft ? (
-          <span style={{ fontSize: 10.5, color: 'var(--iw-p100, #ffa88c)', marginTop: 4 }}>
+          <span style={{ fontSize: 11.5, color: 'var(--hig-red)', marginTop: 4 }}>
             Enter a public domain or HTTPS URL (e.g. https://acme.xyz or mydao.org).
           </span>
         ) : props.helperText ? (
-          <span style={{ fontSize: 10.5, color: '#737373', marginTop: 4 }}>
+          <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)', marginTop: 4 }}>
             {String(props.helperText)}
           </span>
         ) : null}
@@ -432,7 +457,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
             const parsed = Number(v);
             ctx.onUpdatePath(bindPath, Number.isFinite(parsed) ? parsed : v);
           }}
-          style={baseInputStyle}
+          style={{ ...baseInputStyle, fontVariantNumeric: 'tabular-nums' }}
         />
       </div>
     );
@@ -473,9 +498,9 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          gap: 8,
-          fontSize: 12,
-          color: '#d4d4d4',
+          gap: 9,
+          fontSize: 13,
+          color: 'var(--hig-label)',
           cursor: ctx.busyAction ? 'not-allowed' : 'pointer',
           userSelect: 'none',
         }}
@@ -487,7 +512,7 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           onChange={(e) => {
             if (bindPath) ctx.onUpdatePath(bindPath, e.target.checked);
           }}
-          style={{ accentColor: 'var(--hig-tint)', width: 15, height: 15, cursor: 'pointer' }}
+          style={{ accentColor: 'var(--hig-tint)', width: 16, height: 16, cursor: 'pointer' }}
         />
         <span>{String(props.label || '')}</span>
       </label>
@@ -518,23 +543,22 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
           alignItems: 'center',
           justifyContent: 'center',
           gap: 8,
-          minHeight: 36,
-          padding: '8px 16px',
-          borderRadius: 4,
-          fontSize: 12.5,
-          fontWeight: 500,
+          minHeight: 40,
+          padding: '9px 18px',
+          borderRadius: 12,
+          fontSize: 13.5,
+          fontWeight: 600,
           letterSpacing: '-0.01em',
           cursor: disabled ? 'not-allowed' : 'pointer',
-          opacity: disabled && !isBusy ? 0.55 : 1,
-          background: isPrimary ? 'var(--hig-tint, #18181b)' : 'rgba(255, 255, 255, 0.05)',
-          border: isPrimary
-            ? '1px solid var(--hig-tint, #18181b)'
-            : '1px solid var(--hig-separator)',
-          color: isPrimary ? '#ffffff' : '#e5e5e5',
-          transition: 'background 0.15s ease, border-color 0.15s ease',
+          opacity: disabled && !isBusy ? 0.52 : 1,
+          background: isPrimary ? 'var(--hig-tint)' : 'var(--hig-surface-secondary)',
+          border: isPrimary ? 'none' : '1px solid var(--hig-separator)',
+          color: isPrimary ? 'var(--hig-tint-fg)' : 'var(--hig-label)',
+          boxShadow: isPrimary ? 'var(--hig-tint-shadow)' : 'none',
+          transition: 'all 150ms var(--hig-ease)',
         }}
       >
-        {isBusy ? 'Submitting on Sui…' : String(props.label || 'Submit')}
+        {isBusy ? 'Processing…' : String(props.label || 'Continue')}
       </button>
     );
   },

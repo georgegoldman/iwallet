@@ -256,8 +256,31 @@ export function recommendChartType(input: RenderDataVisualizationInput): {
     return { chartType: 'scatter', variant: input.variant || (hasBubbleDim ? 'bubble' : 'scatter') };
   }
 
-  // 2. Conversational intent matching for `items` or `categories + series`
+  // 2. Context-driven analytical matching for `items` or `categories + series`
+  // Every chart type MUST represent the actual analytical structure — never random decoration.
+  const isTimeSeriesCategories = (cats?: string[]): boolean => {
+    if (!Array.isArray(cats) || cats.length < 2) return false;
+    let timeMatches = 0;
+    for (const raw of cats) {
+      const s = String(raw || '').trim();
+      if (
+        /^(?:\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|\d{1,2}:\d{2}(?:\s*[ap]m)?|q[1-4](?:\s*\d{2,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|(?:mon|tue|wed|thu|fri|sat|sun)\b|\d+\s*(?:m|min|h|hr|d|w|wk|mo|y|yr)(?:\s*ago)?|now|today|yesterday|start|end|t[-+]?\d+|day\s*\d+|week\s*\d+|month\s*\d+|ep\s*\d+)$/i.test(
+          s
+        )
+      ) {
+        timeMatches += 1;
+      }
+    }
+    return timeMatches >= Math.ceil(cats.length * 0.6);
+  };
+
   if (input.items?.length) {
+    const maxLabelLen = Math.max(0, ...input.items.map((it) => String(it.name || '').length));
+    const allPositive = input.items.every((it) => it.value >= 0);
+    const hasNeg = input.items.some((it) => it.value < 0);
+    const sumValues = input.items.reduce((acc, it) => acc + (Number.isFinite(it.value) ? it.value : 0), 0);
+    const allNormalizedScoreRange = input.items.every((it) => it.value >= 0 && it.value <= 100);
+
     if (/\bfunnel|conversion|pipeline|depth|stage|drop-?off|orderbook\b/.test(hint)) {
       return { chartType: 'funnel', variant: input.variant || 'descending' };
     }
@@ -267,8 +290,21 @@ export function recommendChartType(input: RenderDataVisualizationInput): {
     if (/\bsunburst\b/.test(hint)) {
       return { chartType: 'sunburst', variant: input.variant || 'default' };
     }
-    if (/\bgauge|meter|score|risk\s*level|utilization|progress|health\b/.test(hint) && input.items.length <= 3) {
+    if (/\bgauge|meter|risk\s*level|utilization|progress|health|confidence\b/.test(hint) && input.items.length <= 3) {
       return { chartType: 'gauge', variant: input.variant || 'speedometer' };
+    }
+    if (/\bscore\b/.test(hint) && input.items.length <= 2) {
+      return { chartType: 'gauge', variant: input.variant || 'speedometer' };
+    }
+    if (
+      allNormalizedScoreRange &&
+      input.items.length >= 4 &&
+      input.items.length <= 8 &&
+      /\bradar|scorecard|multi-?factor|6-?factor|factor\s+profile|risk\s+profile|grade\s+breakdown|grading\s+factors|dimensions\b/.test(
+        hint
+      )
+    ) {
+      return { chartType: 'radar', variant: input.variant || 'default' };
     }
     if (/\bpictorial|dotted\s*bar|sculpted\b/.test(hint)) {
       return { chartType: 'pictorial_bar', variant: input.variant || 'dotted' };
@@ -279,26 +315,42 @@ export function recommendChartType(input: RenderDataVisualizationInput): {
     if (/\bpolar\s*bar|radial\s*bar\b/.test(hint)) {
       return { chartType: 'bar', variant: input.variant || 'polar' };
     }
-    if (/\brose|nightingale\b/.test(hint)) {
+    if (/\brose|nightingale\b/.test(hint) && !hasNeg) {
       return { chartType: 'pie', variant: input.variant || 'rose' };
     }
-    if (/\bpie|donut|doughnut|allocation|breakdown|share|portfolio|holdings|composition|split\b/.test(hint)) {
-      const hasNeg = input.items.some((it) => it.value < 0);
-      if (!hasNeg) {
-        return { chartType: 'pie', variant: input.variant || 'donut' };
-      }
-    }
-    if (/\brank|top\b|compare|movers|gainers|losers|volume|tvl|apy|payroll|payout\b/.test(hint)) {
-      return {
-        chartType: 'bar',
-        variant: input.variant || (input.items.length > 6 ? 'horizontal' : 'vertical'),
-      };
-    }
-    const allPositive = input.items.every((it) => it.value >= 0);
-    if (allPositive && input.items.length >= 2 && input.items.length <= 8) {
+    // Odds, probabilities, bet outcomes, rankings, prices, volumes, APYs, fees, or scores
+    // are ALWAYS compared on a shared linear axis (bar), never distorted into pie angles.
+    const isComparisonOrOddsContext =
+      /\b(?:odds|probabilit(?:y|ies)|chances?|outcomes?|bets?|betting|wagers?|polymarket|prediction|payout|multiplier|kelly|edge|grade|score|factor|rank|ranking|top\b|compare|comparison|movers|gainers|losers|price|prices|volume|liquidity|tvl|apy|apr|yield|fee|fees|payroll|latency|return|change)\b/.test(
+        hint
+      );
+    const isExplicitCompositionContext =
+      !hasNeg &&
+      (/\b(?:pie|donut|doughnut|allocation|share|shares|portfolio|holdings|composition|split|weight|weights|dominance|market\s*share|budget\s*mix)\b/.test(
+        hint
+      ) ||
+        (/\bbreakdown\b/.test(hint) && !isComparisonOrOddsContext));
+    const isImplicitPercentComposition =
+      !hasNeg &&
+      !isComparisonOrOddsContext &&
+      String(input.unit || '').trim() === '%' &&
+      input.items.length >= 2 &&
+      input.items.length <= 7 &&
+      sumValues >= 96 &&
+      sumValues <= 104;
+
+    if (allPositive && input.items.length >= 2 && input.items.length <= 8 && (isExplicitCompositionContext || isImplicitPercentComposition)) {
       return { chartType: 'pie', variant: input.variant || 'donut' };
     }
-    return { chartType: 'bar', variant: input.variant || 'vertical' };
+
+    const preferHorizontal =
+      input.items.length > 5 ||
+      maxLabelLen > 12 ||
+      /\b(?:rank|ranking|top\b|odds|probabilit|outcomes?|movers|gainers|losers)\b/.test(hint);
+    return {
+      chartType: 'bar',
+      variant: input.variant || (preferHorizontal ? 'horizontal' : 'vertical'),
+    };
   }
 
   if (input.series?.length) {
@@ -310,18 +362,46 @@ export function recommendChartType(input: RenderDataVisualizationInput): {
     if (/\bwaterfall\b/.test(hint)) {
       return { chartType: 'bar', variant: input.variant || 'waterfall' };
     }
-    if (/\bbar|column|histogram|rank|compare|volume|payout|monthly|quarterly\b/.test(hint)) {
-      const isStacked = /\bstack/i.test(hint) || input.series.some((s) => Boolean(s.stack));
-      return { chartType: 'bar', variant: input.variant || (isStacked ? 'stacked' : 'vertical') };
-    }
-    if (/\barea|cumulative|stacked\s*area\b/.test(hint)) {
-      const isStacked = /\bstack/i.test(hint) || input.series.some((s) => Boolean(s.stack));
-      return { chartType: 'area', variant: input.variant || (isStacked ? 'stacked' : 'gradient') };
+    if (
+      (input.categories?.length ?? 0) >= 4 &&
+      (input.categories?.length ?? 0) <= 8 &&
+      /\bradar|scorecard|multi-?factor|6-?factor|risk\s+profile|grading\s+factors\b/.test(hint)
+    ) {
+      return { chartType: 'radar', variant: input.variant || 'default' };
     }
     if (/\bstep\b/.test(hint)) {
       return { chartType: 'line', variant: input.variant || 'step' };
     }
-    return { chartType: 'line', variant: input.variant || 'smoothed' };
+    if (/\barea|cumulative|stacked\s*area|equity\s*curve\b/.test(hint)) {
+      const isStacked = /\bstack/i.test(hint) || input.series.some((s) => Boolean(s.stack));
+      return { chartType: 'area', variant: input.variant || (isStacked ? 'stacked' : 'gradient') };
+    }
+    const isStackedBar = /\bstack/i.test(hint) || input.series.some((s) => Boolean(s.stack));
+    const isExplicitBar = /\bbar|column|histogram|rank|compare|comparison|volume|payout|odds\s+split|outcomes?\b/.test(
+      hint
+    );
+    const isExplicitTimeLine = /\bline|trend|history|historical|trajectory|over\s+time|timeline|movement|curve|intraday|hourly|daily|weekly|monthly\s+trend\b/.test(
+      hint
+    );
+    const looksTimeSeries = isTimeSeriesCategories(input.categories);
+    if (isStackedBar || (isExplicitBar && !isExplicitTimeLine)) {
+      const maxCatLen = Math.max(0, ...(input.categories || []).map((c) => String(c || '').length));
+      return {
+        chartType: 'bar',
+        variant:
+          input.variant ||
+          (isStackedBar ? 'stacked' : maxCatLen > 14 ? 'horizontal' : 'vertical'),
+      };
+    }
+    if (looksTimeSeries || isExplicitTimeLine) {
+      return { chartType: 'line', variant: input.variant || 'smoothed' };
+    }
+    // Non-time categorical comparisons default to grouped bars rather than connecting unrelated categories with a line.
+    const maxCatLen = Math.max(0, ...(input.categories || []).map((c) => String(c || '').length));
+    return {
+      chartType: 'bar',
+      variant: input.variant || (maxCatLen > 14 || (input.categories?.length ?? 0) > 6 ? 'horizontal' : 'vertical'),
+    };
   }
 
   return { chartType: 'bar', variant: input.variant || 'vertical' };

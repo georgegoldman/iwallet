@@ -1,18 +1,11 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useStudioTheme } from '../providers';
-import { getBackendBaseUrl } from '../lib/googleAuth';
-import {
-  blockNonDecimalKeyDown,
-  DECIMAL_AMOUNT_INPUT_PROPS,
-  sanitizeDecimalAmountInput,
-} from '../lib/numericInput';
-import { estimateTieredPlatformFee } from '../utils/constants';
 import type { A2UIActionDescriptor } from '../lib/a2ui';
 import PredictionOddsChart, { type OddsHistoryPayloadClient } from './PredictionOddsChart';
 
-export interface GradedOutcomeClient {
+export interface PredictionOutcomeRow {
   label: string;
   probabilityPct: number;
   priceCents: number;
@@ -29,12 +22,12 @@ export interface GradedOutcomeClient {
 export interface GradedPredictionMarketClient {
   id: string;
   slug: string;
-  venue: 'polymarket' | 'sui';
+  venue: 'polymarket' | 'sui' | 'stellar' | 'solana';
   chainLabel: string;
   question: string;
   category: string;
   tags: string[];
-  imageUrl?: string | null;
+  imageUrl: string | null;
   url: string;
   yesProbabilityPct: number;
   noProbabilityPct: number;
@@ -47,11 +40,11 @@ export interface GradedPredictionMarketClient {
   spreadBps: number | null;
   endDate: string | null;
   timeLeftLabel: string;
-  resolutionSource?: string | null;
-  isMultiOutcome?: boolean;
+  resolutionSource: string | null;
+  isMultiOutcome: boolean;
+  outcomes: PredictionOutcomeRow[];
   clobTokenId?: string | null;
   noClobTokenId?: string | null;
-  outcomes: GradedOutcomeClient[];
   grading: {
     grade: 'S' | 'A' | 'B' | 'C' | 'D';
     overallScore: number;
@@ -72,287 +65,238 @@ export interface GradedPredictionMarketClient {
       breakevenNoPct: number;
       suggestedHalfKellyPct: number;
       recommendedMaxStakePct: number;
+      favoredSide: 'YES' | 'NO' | 'BALANCED';
     };
     aiAnalysis: {
       headlineVerdict: string;
-      chancesSummary: string;
-      bullCase: string;
-      bearCase: string;
-      executionChains: Array<'sui' | 'stellar' | 'polygon'>;
+      thesis: string;
+      riskSummary: string;
+      executionChains: string[];
     };
   };
 }
 
 export interface PredictionMarketBoardData {
-  kind?: string;
-  title?: string;
+  kind: 'prediction_market_board';
+  title: string;
   subtitle?: string;
-  search?: string;
   category?: string;
-  sortBy?: string;
   topCategories?: string[];
   markets: GradedPredictionMarketClient[];
   featuredMarketId?: string;
   initialOddsHistory?: OddsHistoryPayloadClient | null;
   relatedNewsHeadlines?: Array<{ title: string; source: string; url: string; impact: string }>;
+  polymarketFeeBps?: number;
+  polymarketFeePct?: number;
   asOf?: string;
 }
 
-function formatCompactUsd(v: number): string {
-  if (!Number.isFinite(v) || v <= 0) return '$0';
-  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1_000) return `$${Math.round(v / 1_000)}K`;
-  return `$${Math.round(v)}`;
+export interface PredictionMarketBoardCardProps {
+  board: PredictionMarketBoardData;
+  isMobile?: boolean;
+  busyAction?: string | null;
+  onDispatchAction: (action: A2UIActionDescriptor) => void;
 }
 
-function gradePalette(grade: string, isDark: boolean) {
-  if (grade === 'S') {
-    return {
-      bg: isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)',
-      border: isDark ? 'var(--hig-tint-border)' : 'var(--hig-tint-soft)',
-      color: isDark ? 'var(--hig-tint)' : 'var(--hig-tint)',
-    };
-  }
-  if (grade === 'A') {
-    return {
-      bg: isDark ? 'rgba(255, 255, 255, 0.08)' : '#f3f1eb',
-      border: isDark ? 'rgba(255, 255, 255, 0.18)' : '#d9d5ca',
-      color: isDark ? '#f4f4f5' : '#111827',
-    };
-  }
-  if (grade === 'B') {
-    return {
-      bg: isDark ? 'rgba(129, 140, 248, 0.14)' : '#eef2ff',
-      border: isDark ? 'rgba(129, 140, 248, 0.32)' : '#c7d2fe',
-      color: isDark ? '#a5b4fc' : '#4338ca',
-    };
-  }
-  if (grade === 'C') {
-    return {
-      bg: isDark ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
-      border: isDark ? 'rgba(245, 158, 11, 0.32)' : '#fde68a',
-      color: isDark ? '#fbbf24' : '#b45309',
-    };
-  }
-  return {
-    bg: isDark ? 'rgba(244, 63, 94, 0.14)' : '#fff1f2',
-    border: isDark ? 'rgba(244, 63, 94, 0.32)' : '#fecdd3',
-    color: isDark ? '#fb7185' : '#be123c',
-  };
+const STAKE_PRESETS_USD = [5, 10, 25, 50] as const;
+
+function formatUsdCompact(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '$0';
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `$${Math.round(n / 1_000)}K`;
+  return `$${Math.round(n)}`;
 }
 
-const CATEGORIES = ['All', 'Crypto', 'Finance', 'Politics', 'Sports', 'Tech', 'Culture'] as const;
-const SORT_OPTIONS: Array<{ id: string; label: string }> = [
-  { id: 'grade', label: 'Top Graded' },
-  { id: 'volume24h', label: '24h Vol' },
-  { id: 'momentum', label: 'Momentum' },
-  { id: 'ending_soon', label: 'Ending Soon' },
-];
-
+/**
+ * Apple HIG Polymarket Betting Intelligence Board (A2UI Widget):
+ * - Clean Light & Dark native Apple aesthetic (`--hig-*` tokens, SF Pro typography, tabular-nums)
+ * - Live Polymarket implied odds, 6-factor risk grading, Half-Kelly sizing & related news
+ * - Direct Polymarket bet checkout paid straight from the user's iWallet vault with transparent fee cut
+ */
 export default function PredictionMarketBoardCard({
   board,
   isMobile = false,
+  busyAction = null,
   onDispatchAction,
-}: {
-  board: PredictionMarketBoardData;
-  isMobile?: boolean;
-  onDispatchAction: (action: A2UIActionDescriptor) => void;
-}) {
+}: PredictionMarketBoardCardProps) {
   const { theme } = useStudioTheme();
   const isDark = theme.isDark;
-
-  const [markets, setMarkets] = useState<GradedPredictionMarketClient[]>(() =>
-    Array.isArray(board.markets) ? board.markets : []
+  const markets = useMemo(
+    () => (Array.isArray(board.markets) ? board.markets : []),
+    [board.markets]
   );
-  const [searchText, setSearchText] = useState<string>(board.search || '');
-  const [activeCategory, setActiveCategory] = useState<string>(
-    board.category && board.category !== 'all' ? board.category : 'All'
-  );
-  const [sortBy, setSortBy] = useState<string>(board.sortBy || 'grade');
-  const [loading, setLoading] = useState(false);
 
+  const feePct =
+    typeof board.polymarketFeePct === 'number' && Number.isFinite(board.polymarketFeePct)
+      ? board.polymarketFeePct
+      : typeof board.polymarketFeeBps === 'number' && Number.isFinite(board.polymarketFeeBps)
+        ? Number((board.polymarketFeeBps / 100).toFixed(2))
+        : 1.0;
+
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [expandedId, setExpandedId] = useState<string | null>(
-    () => board.featuredMarketId || (board.markets?.length === 1 ? board.markets[0]!.id : null)
+    board.featuredMarketId || (markets.length === 1 ? markets[0]!.id : null)
   );
-  const [selectedSide, setSelectedSide] = useState<'YES' | 'NO'>('YES');
-  const [selectedChain, setSelectedChain] = useState<'sui' | 'polygon'>('sui');
-  const [stakeUsd, setStakeUsd] = useState<string>('25');
-
-  const queryLiveMarkets = useCallback(
-    async (opts: { q?: string; cat?: string; sort?: string }) => {
-      setLoading(true);
-      try {
-        const params = new URLSearchParams();
-        if (opts.q?.trim()) params.set('q', opts.q.trim());
-        if (opts.cat && opts.cat !== 'All') params.set('category', opts.cat);
-        if (opts.sort) params.set('sortBy', opts.sort);
-        params.set('limit', '8');
-        const res = await fetch(`${getBackendBaseUrl()}/api/markets/predictions?${params.toString()}`, {
-          cache: 'no-store',
-        });
-        if (!res.ok) return;
-        const json = await res.json();
-        if (json?.ok && Array.isArray(json.markets)) {
-          setMarkets(json.markets);
-        }
-      } catch {
-        // retain current rows cleanly
-      } finally {
-        setLoading(false);
-      }
-    },
-    []
+  const [selectedOutcomeByMarket, setSelectedOutcomeByMarket] = useState<Record<string, string>>(
+    {}
   );
+  const [stakeByMarket, setStakeByMarket] = useState<Record<string, string>>({});
 
-  const border = isDark ? 'rgba(255, 255, 255, 0.09)' : '#e5e7eb';
-  const surfaceBg = isDark ? '#111114' : '#ffffff';
-  const subSurface = isDark ? '#17171c' : '#f8f9fb';
-  const mutedText = isDark ? '#94a3b8' : '#64748b';
-  const primaryText = isDark ? '#f4f4f5' : '#0f172a';
+  const categories = useMemo(() => {
+    const set = new Set<string>(['All']);
+    for (const m of markets) {
+      if (m.category) set.add(m.category);
+    }
+    return Array.from(set).slice(0, 7);
+  }, [markets]);
 
-  const stakeNum = useMemo(() => {
-    const n = Number(stakeUsd);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  }, [stakeUsd]);
+  const visibleMarkets = useMemo(() => {
+    if (selectedCategory === 'All') return markets;
+    return markets.filter((m) => m.category === selectedCategory);
+  }, [markets, selectedCategory]);
+
+  const gradeBadgeStyle = (grade: string, risk: string) => {
+    if (grade === 'S' || grade === 'A' || risk === 'LOW') {
+      return {
+        bg: 'var(--hig-green-soft)',
+        color: 'var(--hig-green)',
+        border: 'var(--hig-green-border)',
+      };
+    }
+    if (risk === 'HIGH' || grade === 'D') {
+      return {
+        bg: isDark ? 'rgba(248, 113, 113, 0.14)' : 'rgba(215, 0, 21, 0.09)',
+        color: 'var(--hig-red)',
+        border: isDark ? 'rgba(248, 113, 113, 0.30)' : 'rgba(215, 0, 21, 0.24)',
+      };
+    }
+    return {
+      bg: 'var(--hig-fill-tertiary)',
+      color: 'var(--hig-label-secondary)',
+      border: 'var(--hig-separator)',
+    };
+  };
+
+  if (markets.length === 0) {
+    return (
+      <div
+        style={{
+          padding: 18,
+          borderRadius: 16,
+          background: 'var(--hig-surface)',
+          border: '1px solid var(--hig-separator)',
+          color: 'var(--hig-label-secondary)',
+          fontSize: 13,
+          fontFamily: 'var(--iw-font-sans)',
+        }}
+      >
+        No live Polymarket bets matched your filter right now.
+      </div>
+    );
+  }
 
   return (
     <div
+      data-a2ui-widget="PredictionMarketBoard"
       style={{
-        background: surfaceBg,
-        border: `1px solid ${border}`,
-        borderRadius: 16,
+        width: '100%',
+        maxWidth: 680,
+        boxSizing: 'border-box',
+        borderRadius: 18,
+        background: 'var(--hig-surface)',
+        border: '1px solid var(--hig-separator)',
+        boxShadow: 'var(--hig-shadow-sm)',
         padding: isMobile ? 14 : 18,
         display: 'flex',
         flexDirection: 'column',
-        gap: 12,
-        width: '100%',
+        gap: 14,
+        fontFamily: 'var(--iw-font-sans)',
+        color: 'var(--hig-label)',
       }}
     >
       {/* Header */}
       <div
         style={{
           display: 'flex',
-          justifyContent: 'space-between',
           alignItems: 'flex-start',
-          gap: 10,
+          justifyContent: 'space-between',
+          gap: 12,
           flexWrap: 'wrap',
         }}
       >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+        <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h3
+              style={{
+                margin: 0,
+                fontSize: isMobile ? 15.5 : 16.5,
+                fontWeight: 650,
+                letterSpacing: '-0.02em',
+                color: 'var(--hig-label)',
+              }}
+            >
+              {board.title || 'Polymarket Betting Markets'}
+            </h3>
             <span
               style={{
-                width: 7,
-                height: 7,
-                borderRadius: '50%',
-                background: 'var(--hig-tint)',
-                boxShadow: '0 0 8px rgba(16, 185, 129, 0.65)',
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '2.5px 9px',
+                borderRadius: 999,
+                background: isDark ? 'rgba(10, 132, 255, 0.16)' : 'rgba(0, 113, 227, 0.10)',
+                color: isDark ? '#64d2ff' : '#0071e3',
               }}
-            />
-            <span style={{ fontSize: 14.5, fontWeight: 650, color: primaryText, letterSpacing: '-0.01em' }}>
-              {board.title || 'Intelligent On-Chain Prediction Markets'}
+            >
+              Polymarket · {feePct}% fee
             </span>
           </div>
-          <div style={{ fontSize: 11.5, color: mutedText, marginTop: 2 }}>
-            {board.subtitle || 'Live markets graded by liquidity, momentum, payout asymmetry, urgency & risk'}
-          </div>
+          {board.subtitle && (
+            <p
+              style={{
+                margin: '4px 0 0',
+                fontSize: 12.5,
+                color: 'var(--hig-label-secondary)',
+                lineHeight: 1.45,
+              }}
+            >
+              {board.subtitle}
+            </p>
+          )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {SORT_OPTIONS.map((opt) => {
-            const active = sortBy === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setSortBy(opt.id);
-                  void queryLiveMarkets({ q: searchText, cat: activeCategory, sort: opt.id });
-                }}
-                style={{
-                  padding: '4px 8px',
-                  borderRadius: 7,
-                  border: `1px solid ${active ? (isDark ? '#3f3f46' : '#cbd5e1') : 'transparent'}`,
-                  background: active ? subSurface : 'transparent',
-                  color: active ? primaryText : mutedText,
-                  fontSize: 11,
-                  fontWeight: active ? 600 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
+
+        <span
+          style={{
+            fontSize: 11.5,
+            fontWeight: 550,
+            color: 'var(--hig-label-tertiary)',
+            fontVariantNumeric: 'tabular-nums',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {visibleMarkets.length} {visibleMarkets.length === 1 ? 'market' : 'markets'}
+        </span>
       </div>
 
-      {/* Live Search + Minimal Category Strip */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void queryLiveMarkets({ q: searchText, cat: activeCategory, sort: sortBy });
-          }}
-          style={{ display: 'flex', gap: 6 }}
-        >
-          <input
-            type="text"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="Search millions of on-chain bets (e.g. Bitcoin, Fed, Elon, NBA, SUI, AI)…"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              padding: '7px 11px',
-              borderRadius: 9,
-              border: `1px solid ${border}`,
-              background: subSurface,
-              color: primaryText,
-              fontSize: 12,
-              outline: 'none',
-            }}
-          />
-          <button
-            type="submit"
-            disabled={loading}
-            style={{
-              padding: '7px 12px',
-              borderRadius: 9,
-              border: `1px solid ${border}`,
-              background: isDark ? '#27272f' : '#111827',
-              color: '#ffffff',
-              fontSize: 11.5,
-              fontWeight: 600,
-              cursor: loading ? 'wait' : 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {loading ? 'Scanning…' : 'Scan'}
-          </button>
-        </form>
-
-        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-          {CATEGORIES.map((cat) => {
-            const active = activeCategory.toLowerCase() === cat.toLowerCase();
+      {/* Category Filter Pills (only when multiple categories exist) */}
+      {categories.length > 2 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {categories.map((cat) => {
+            const active = selectedCategory === cat;
             return (
               <button
                 key={cat}
                 type="button"
-                onClick={() => {
-                  setActiveCategory(cat);
-                  void queryLiveMarkets({ q: searchText, cat, sort: sortBy });
-                }}
+                onClick={() => setSelectedCategory(cat)}
                 style={{
-                  padding: '3px 9px',
+                  padding: '5px 11px',
                   borderRadius: 999,
-                  border: `1px solid ${active ? (isDark ? 'rgba(255,255,255,0.28)' : '#0f172a') : border}`,
-                  background: active ? (isDark ? '#24242c' : '#0f172a') : 'transparent',
-                  color: active ? '#ffffff' : mutedText,
-                  fontSize: 11,
-                  fontWeight: active ? 600 : 500,
+                  border: `1px solid ${active ? 'var(--hig-tint)' : 'var(--hig-separator)'}`,
+                  background: active ? 'var(--hig-tint)' : 'var(--hig-surface-secondary)',
+                  color: active ? 'var(--hig-tint-fg)' : 'var(--hig-label-secondary)',
+                  fontSize: 12,
+                  fontWeight: 600,
                   cursor: 'pointer',
+                  transition: 'all 140ms var(--hig-ease)',
                 }}
               >
                 {cat}
@@ -360,537 +304,609 @@ export default function PredictionMarketBoardCard({
             );
           })}
         </div>
-      </div>
+      )}
 
-      {/* Market Rows */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {loading && markets.length === 0 ? (
-          [0, 1, 2].map((i) => (
+      {/* Market Cards */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {visibleMarkets.map((m) => {
+          const isExpanded = expandedId === m.id || visibleMarkets.length === 1;
+          const isMulti = m.isMultiOutcome && Array.isArray(m.outcomes) && m.outcomes.length >= 2;
+          const defaultOutcome = isMulti ? m.outcomes[0]!.label : 'YES';
+          const selectedOutcome = selectedOutcomeByMarket[m.id] || defaultOutcome;
+          const stakeStr = stakeByMarket[m.id] ?? '10';
+          const parsedStake = Math.max(1, Number(stakeStr) || 10);
+
+          // Resolve live price in cents for chosen outcome
+          const matchedOutcomeRow = isMulti
+            ? m.outcomes.find((o) => o.label === selectedOutcome) || m.outcomes[0]
+            : null;
+          const chosenPriceCents = matchedOutcomeRow
+            ? Math.max(1, Math.min(99, Math.round(matchedOutcomeRow.priceCents || matchedOutcomeRow.probabilityPct)))
+            : selectedOutcome === 'NO'
+              ? Math.max(1, Math.min(99, Math.round(m.noPriceCents || m.noProbabilityPct)))
+              : Math.max(1, Math.min(99, Math.round(m.yesPriceCents || m.yesProbabilityPct)));
+
+          const chosenMult = Number((100 / chosenPriceCents).toFixed(2));
+          const feeUsd = Number(((parsedStake * feePct) / 100).toFixed(2));
+          const netUsd = Number(Math.max(0.5, parsedStake - feeUsd).toFixed(2));
+          const estShares = Number((netUsd / (chosenPriceCents / 100)).toFixed(2));
+          const maxPayout = Number(estShares.toFixed(2));
+          const gStyle = gradeBadgeStyle(m.grading.grade, m.grading.riskLevel);
+          const isBetBusy = busyAction === 'prediction.place_bet';
+
+          const factorRows = [
+            { label: 'Liquidity', val: m.grading.factors.liquidityDepth },
+            { label: 'Momentum', val: m.grading.factors.momentumVelocity },
+            { label: 'Asymmetry', val: m.grading.factors.asymmetricPayoff },
+            { label: 'Timing', val: m.grading.factors.timeUrgency },
+            { label: 'Spread', val: m.grading.factors.spreadEfficiency },
+            { label: 'Clarity', val: m.grading.factors.clarityAndRisk },
+          ];
+
+          return (
             <div
-              key={i}
-              className="iw-shimmer"
-              style={{ height: 64, borderRadius: 12, border: `1px solid ${border}` }}
-            />
-          ))
-        ) : markets.length === 0 ? (
-          <div style={{ fontSize: 12, color: mutedText, padding: '14px 4px', textAlign: 'center' }}>
-            No active on-chain markets matched that filter. Try another keyword or switch to All.
-          </div>
-        ) : (
-          markets.map((m) => {
-            const isExpanded = expandedId === m.id;
-            const gp = gradePalette(m.grading.grade, isDark);
-            const activePriceCents = selectedSide === 'YES' ? m.yesPriceCents : m.noPriceCents;
-            const activeMult =
-              selectedSide === 'YES'
-                ? m.grading.kelly.yesPayoutMultiplier
-                : m.grading.kelly.noPayoutMultiplier;
-            const estPayoutUsd = stakeNum * activeMult;
-            const estProfitUsd = Math.max(0, estPayoutUsd - stakeNum);
-
-            const factorBars = [
-              { label: 'Liquidity', score: m.grading.factors.liquidityDepth },
-              { label: 'Momentum', score: m.grading.factors.momentumVelocity },
-              { label: 'Asymmetry', score: m.grading.factors.asymmetricPayoff },
-              { label: 'Urgency', score: m.grading.factors.timeUrgency },
-              { label: 'Spread', score: m.grading.factors.spreadEfficiency },
-              { label: 'Risk Clarity', score: m.grading.factors.clarityAndRisk },
-            ];
-
-            return (
-              <div
-                key={m.id}
-                style={{
-                  borderRadius: 12,
-                  border: `1px solid ${isExpanded ? (isDark ? 'rgba(56,189,248,0.4)' : '#94a3b8') : border}`,
-                  background: subSurface,
-                  overflow: 'hidden',
-                  transition: 'border-color 0.14s ease',
-                }}
-              >
-                {/* Compact Row */}
+              key={m.id}
+              style={{
+                borderRadius: 16,
+                background: 'var(--hig-surface-secondary)',
+                border: '1px solid var(--hig-separator)',
+                padding: isMobile ? 13 : 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              {/* Top Meta & Question */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div
                   style={{
-                    padding: '11px 12px',
                     display: 'flex',
-                    flexDirection: isMobile ? 'column' : 'row',
+                    alignItems: 'center',
                     justifyContent: 'space-between',
-                    alignItems: isMobile ? 'stretch' : 'center',
-                    gap: 10,
+                    gap: 8,
+                    flexWrap: 'wrap',
                   }}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setExpandedId(isExpanded ? null : m.id)}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 650,
+                        padding: '2.5px 8px',
+                        borderRadius: 999,
+                        background: gStyle.bg,
+                        color: gStyle.color,
+                        border: `1px solid ${gStyle.border}`,
+                      }}
+                    >
+                      Grade {m.grading.grade} · {m.grading.overallScore}/100
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 550,
+                        padding: '2.5px 8px',
+                        borderRadius: 999,
+                        background: 'var(--hig-surface)',
+                        color: 'var(--hig-label-secondary)',
+                        border: '1px solid var(--hig-separator)',
+                      }}
+                    >
+                      {m.category}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--hig-label-tertiary)',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {m.timeLeftLabel}
+                    </span>
+                  </div>
+
+                  <div
                     style={{
-                      flex: 1,
-                      minWidth: 0,
-                      textAlign: 'left',
-                      background: 'transparent',
-                      border: 'none',
-                      padding: 0,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      fontSize: 11.5,
+                      color: 'var(--hig-label-secondary)',
+                      fontVariantNumeric: 'tabular-nums',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>Vol {formatUsdCompact(m.volume24hUsd)}</span>
+                    <span>Liq {formatUsdCompact(m.liquidityUsd)}</span>
+                    {m.change24hPct !== null && (
                       <span
                         style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                          padding: '1px 6px',
-                          borderRadius: 5,
-                          background: gp.bg,
-                          border: `1px solid ${gp.border}`,
-                          color: gp.color,
+                          fontWeight: 650,
+                          color: m.change24hPct >= 0 ? 'var(--hig-green)' : 'var(--hig-red)',
                         }}
                       >
-                        Grade {m.grading.grade} · {m.grading.overallScore}
+                        {m.change24hPct >= 0 ? '+' : ''}
+                        {m.change24hPct.toFixed(1)}%
                       </span>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 600,
-                          padding: '1px 6px',
-                          borderRadius: 999,
-                          background:
-                            m.grading.riskLevel === 'LOW'
-                              ? isDark
-                                ? 'var(--hig-green-soft)'
-                                : '#ecfdf5'
-                              : m.grading.riskLevel === 'MEDIUM'
-                                ? isDark
-                                  ? 'rgba(245,158,11,0.12)'
-                                  : '#fffbeb'
-                                : isDark
-                                  ? 'rgba(244,63,94,0.12)'
-                                  : '#fff1f2',
-                          color:
-                            m.grading.riskLevel === 'LOW'
-                              ? isDark
-                                ? '#34d399'
-                                : '#047857'
-                              : m.grading.riskLevel === 'MEDIUM'
-                                ? isDark
-                                  ? '#fbbf24'
-                                  : '#b45309'
-                                : isDark
-                                  ? '#fb7185'
-                                  : '#be123c',
-                        }}
-                      >
-                        {m.grading.riskLevel} RISK
-                      </span>
-                      <span style={{ fontSize: 10.5, color: mutedText }}>
-                        {m.category} · {m.venue === 'sui' ? 'Sui Native' : 'Polymarket'} · {m.timeLeftLabel}
-                      </span>
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 600,
-                        color: primaryText,
-                        lineHeight: 1.35,
-                      }}
-                    >
-                      {m.question}
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: mutedText }}>
-                      <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: primaryText, fontWeight: 600 }}>
-                        {m.yesProbabilityPct.toFixed(0)}% chance
-                      </span>
-                      {m.change24hPct !== null && Math.abs(m.change24hPct) >= 0.5 && (
-                        <span
-                          style={{
-                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                            color: m.change24hPct >= 0 ? '#10b981' : '#f43f5e',
-                            fontWeight: 600,
-                          }}
-                        >
-                          {m.change24hPct >= 0 ? '▲' : '▼'} {Math.abs(m.change24hPct).toFixed(1)}%
-                        </span>
-                      )}
-                      <span>24h {formatCompactUsd(m.volume24hUsd)}</span>
-                      <span>Liq {formatCompactUsd(m.liquidityUsd)}</span>
-                      <span>Half-Kelly ≤{m.grading.kelly.suggestedHalfKellyPct}%</span>
-                    </div>
-                  </button>
-
-                  {/* Polymarket-clean Buy Yes / Buy No quick pills */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSide('YES');
-                        setExpandedId(m.id);
-                      }}
-                      style={{
-                        padding: '6px 10px',
-                        borderRadius: 8,
-                        border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.35)' : '#a7f3d0'}`,
-                        background: isDark ? 'var(--hig-green-soft)' : '#ecfdf5',
-                        color: isDark ? '#34d399' : '#047857',
-                        fontSize: 11.5,
-                        fontWeight: 650,
-                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      Yes {m.yesPriceCents}¢
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSide('NO');
-                        setExpandedId(m.id);
-                      }}
-                      style={{
-                        padding: '6px 10px',
-                        borderRadius: 8,
-                        border: `1px solid ${isDark ? 'rgba(244, 63, 94, 0.35)' : '#fecdd3'}`,
-                        background: isDark ? 'rgba(244, 63, 94, 0.12)' : '#fff1f2',
-                        color: isDark ? '#fb7185' : '#be123c',
-                        fontSize: 11.5,
-                        fontWeight: 650,
-                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      No {m.noPriceCents}¢
-                    </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Expanded Intelligence + Live Odds Chart + Multi-Chain Bet Drawer */}
-                {isExpanded && (
+                <div
+                  style={{
+                    fontSize: isMobile ? 14.5 : 15,
+                    fontWeight: 650,
+                    lineHeight: 1.38,
+                    letterSpacing: '-0.015em',
+                    color: 'var(--hig-label)',
+                  }}
+                >
+                  {m.question}
+                </div>
+              </div>
+
+              {/* Clean Implied Probability Bar (Binary) or Multi-Outcome Selector */}
+              {isMulti ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {m.outcomes.slice(0, 4).map((o) => {
+                    const active = selectedOutcome === o.label;
+                    return (
+                      <button
+                        key={o.label}
+                        type="button"
+                        onClick={() =>
+                          setSelectedOutcomeByMarket((prev) => ({ ...prev, [m.id]: o.label }))
+                        }
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '9px 12px',
+                          borderRadius: 12,
+                          border: `1px solid ${active ? 'var(--hig-tint)' : 'var(--hig-separator)'}`,
+                          background: active ? 'var(--hig-surface)' : 'transparent',
+                          boxShadow: active ? 'var(--hig-shadow-sm)' : 'none',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--hig-label)' }}>
+                          {o.label}
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--hig-green)' }}>
+                            {o.probabilityPct}%
+                          </span>
+                          <span style={{ fontSize: 11.5, color: 'var(--hig-label-tertiary)' }}>
+                            {o.priceCents}¢ · {o.payoutMultiplier}x
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {/* Probability Meter */}
                   <div
                     style={{
-                      padding: '12px 13px',
-                      borderTop: `1px solid ${border}`,
-                      background: isDark ? '#0e0e11' : '#ffffff',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 11,
+                      width: '100%',
+                      height: 6,
+                      borderRadius: 999,
+                      background: isDark ? 'rgba(248, 113, 113, 0.25)' : 'rgba(215, 0, 21, 0.14)',
+                      overflow: 'hidden',
                     }}
                   >
-                    {/* Live Polymarket-Style Probability Trajectory Chart */}
-                    <PredictionOddsChart
-                      tokenIds={
-                        m.isMultiOutcome && m.outcomes.length > 1
-                          ? m.outcomes
-                              .slice(0, 3)
-                              .map((o) => o.clobTokenId || '')
-                              .filter(Boolean)
-                          : [m.clobTokenId || ''].filter(Boolean)
-                      }
-                      labels={
-                        m.isMultiOutcome && m.outcomes.length > 1
-                          ? m.outcomes.slice(0, 3).map((o) => o.label)
-                          : ['YES', 'NO']
-                      }
-                      fallbackYesPct={m.yesProbabilityPct}
-                      fallbackChange24hPct={m.change24hPct}
-                      includeNoComplement={!(m.isMultiOutcome && m.outcomes.length > 1)}
-                      initialData={
-                        board.featuredMarketId === m.id ? (board.initialOddsHistory ?? null) : null
-                      }
+                    <div
+                      style={{
+                        width: `${Math.max(3, Math.min(97, m.yesProbabilityPct))}%`,
+                        height: '100%',
+                        borderRadius: 999,
+                        background: 'var(--hig-green)',
+                        transition: 'width 240ms var(--hig-ease)',
+                      }}
                     />
+                  </div>
 
-                    {/* AI Chances & Risk Breakdown */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: primaryText }}>
-                        {m.grading.aiAnalysis.chancesSummary}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: mutedText, lineHeight: 1.45 }}>
-                        <strong style={{ color: isDark ? 'var(--hig-tint)' : 'var(--hig-tint)' }}>Edge:</strong> {m.grading.aiAnalysis.bullCase}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: mutedText, lineHeight: 1.45 }}>
-                        <strong style={{ color: '#f59e0b' }}>Risk:</strong> {m.grading.aiAnalysis.bearCase}
-                      </div>
-                    </div>
+                  {/* YES / NO Apple Segmented Choice */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: 6,
+                      padding: 3,
+                      borderRadius: 12,
+                      background: 'var(--hig-fill-tertiary)',
+                    }}
+                  >
+                    {(['YES', 'NO'] as const).map((side) => {
+                      const active = selectedOutcome === side;
+                      const cents = side === 'YES' ? m.yesPriceCents : m.noPriceCents;
+                      const mult =
+                        side === 'YES'
+                          ? m.grading.kelly.yesPayoutMultiplier
+                          : m.grading.kelly.noPayoutMultiplier;
+                      return (
+                        <button
+                          key={side}
+                          type="button"
+                          onClick={() =>
+                            setSelectedOutcomeByMarket((prev) => ({ ...prev, [m.id]: side }))
+                          }
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 9,
+                            border: 'none',
+                            background: active ? 'var(--hig-surface)' : 'transparent',
+                            boxShadow: active ? 'var(--hig-shadow-sm)' : 'none',
+                            color: active
+                              ? side === 'YES'
+                                ? 'var(--hig-green)'
+                                : 'var(--hig-red)'
+                              : 'var(--hig-label-secondary)',
+                            fontSize: 12.5,
+                            fontWeight: 650,
+                            fontVariantNumeric: 'tabular-nums',
+                            cursor: 'pointer',
+                            transition: 'all 140ms var(--hig-ease)',
+                          }}
+                        >
+                          {side} · {cents}¢ ({mult}x)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
-                    {/* 6-Factor Trader Grade Grid */}
-                    <div
+              {/* Direct Polymarket Stake & Platform Fee Checkout Box */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  padding: 12,
+                  borderRadius: 14,
+                  background: 'var(--hig-surface)',
+                  border: '1px solid var(--hig-separator)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {STAKE_PRESETS_USD.map((amt) => {
+                    const active = Number(stakeStr) === amt;
+                    return (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() =>
+                          setStakeByMarket((prev) => ({ ...prev, [m.id]: String(amt) }))
+                        }
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 999,
+                          border: `1px solid ${active ? 'var(--hig-tint)' : 'var(--hig-separator)'}`,
+                          background: active ? 'var(--hig-tint)' : 'var(--hig-surface-secondary)',
+                          color: active ? 'var(--hig-tint-fg)' : 'var(--hig-label)',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          fontVariantNumeric: 'tabular-nums',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ${amt}
+                      </button>
+                    );
+                  })}
+                  <div
+                    style={{
+                      flex: '1 1 82px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '4px 10px',
+                      borderRadius: 10,
+                      background: 'var(--hig-surface-secondary)',
+                      border: '1px solid var(--hig-separator)',
+                    }}
+                  >
+                    <span style={{ fontSize: 12, color: 'var(--hig-label-tertiary)' }}>$</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100000}
+                      step="1"
+                      value={stakeStr}
+                      onChange={(e) =>
+                        setStakeByMarket((prev) => ({ ...prev, [m.id]: e.target.value }))
+                      }
+                      aria-label={`Stake USD for ${m.question}`}
                       style={{
-                        display: 'grid',
-                        gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)',
-                        gap: 8,
+                        width: '100%',
+                        border: 'none',
+                        outline: 'none',
+                        background: 'transparent',
+                        color: 'var(--hig-label)',
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        fontVariantNumeric: 'tabular-nums',
                       }}
-                    >
-                      {factorBars.map((f) => (
-                        <div key={f.label} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: mutedText }}>
-                            <span>{f.label}</span>
-                            <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: primaryText, fontWeight: 600 }}>
-                              {f.score}
-                            </span>
-                          </div>
-                          <div style={{ height: 4, borderRadius: 999, background: isDark ? '#23232b' : '#e5e7eb', overflow: 'hidden' }}>
-                            <div
-                              style={{
-                                height: '100%',
-                                width: `${Math.max(6, Math.min(100, f.score))}%`,
-                                background: f.score >= 75 ? 'var(--hig-tint)' : f.score >= 55 ? (isDark ? '#e4e4e7' : '#111827') : '#94a3b8',
-                                borderRadius: 999,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    />
+                  </div>
+                </div>
 
-                    {/* Multi-Outcome Strip (when event has multiple brackets like tweet ranges / rate cuts) */}
-                    {m.isMultiOutcome && m.outcomes.length > 1 && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                        <div style={{ fontSize: 10.5, fontWeight: 600, color: mutedText, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                          Top Outcomes
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          {m.outcomes.slice(0, 4).map((o) => (
-                            <span
-                              key={o.marketId + o.label}
-                              style={{
-                                fontSize: 11,
-                                padding: '3px 8px',
-                                borderRadius: 7,
-                                border: `1px solid ${border}`,
-                                background: subSurface,
-                                color: primaryText,
-                              }}
-                            >
-                              {o.label}{' '}
-                              <strong style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: '#10b981' }}>
-                                {o.probabilityPct.toFixed(0)}%
-                              </strong>
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                {/* Transparent Breakdown: Gross Stake, iWallet Cut, Net to Polymarket, Max Payout */}
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                    fontSize: 11.5,
+                    color: 'var(--hig-label-secondary)',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  <span>
+                    Net to Polymarket: <strong style={{ color: 'var(--hig-label)' }}>${netUsd.toFixed(2)}</strong>
+                    {' · '}iWallet Fee ({feePct}%): <strong style={{ color: 'var(--hig-label)' }}>${feeUsd.toFixed(2)}</strong>
+                  </span>
+                  <span>
+                    Est. Payout:{' '}
+                    <strong style={{ color: 'var(--hig-green)' }}>
+                      ${maxPayout.toFixed(2)} ({chosenMult}x)
+                    </strong>
+                  </span>
+                </div>
 
-                    {/* Multi-Chain Bet Ticket */}
-                    <div
+                {/* Action Row */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={() =>
+                      onDispatchAction({
+                        name: 'prediction.place_bet',
+                        payload: {
+                          marketRef: m.slug || m.id || m.question,
+                          marketId: m.id,
+                          slug: m.slug,
+                          question: m.question,
+                          outcome: selectedOutcome,
+                          amountUsd: parsedStake,
+                          fundingChain: 'auto',
+                        },
+                      })
+                    }
+                    style={{
+                      flex: '1 1 190px',
+                      padding: '10px 16px',
+                      borderRadius: 12,
+                      border: 'none',
+                      background: 'var(--hig-tint)',
+                      color: 'var(--hig-tint-fg)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: busyAction ? 'not-allowed' : 'pointer',
+                      opacity: busyAction && !isBetBusy ? 0.55 : 1,
+                      boxShadow: 'var(--hig-tint-shadow)',
+                    }}
+                  >
+                    {isBetBusy
+                      ? 'Preparing Polymarket Route…'
+                      : `Place $${parsedStake} ${selectedOutcome} on Polymarket`}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={() =>
+                      onDispatchAction({
+                        name: 'market.ask_ai',
+                        payload: {
+                          prompt: `Run a deep AI analysis with context-matched charts, 6-factor risk grading, related news, and Kelly sizing for Polymarket bet "${m.question}".`,
+                        },
+                      })
+                    }
+                    style={{
+                      padding: '10px 13px',
+                      borderRadius: 12,
+                      border: '1px solid var(--hig-separator)',
+                      background: 'var(--hig-surface-secondary)',
+                      color: 'var(--hig-label)',
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Analyze with AI
+                  </button>
+
+                  {visibleMarkets.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId((prev) => (prev === m.id ? null : m.id))}
                       style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
                         padding: '10px 11px',
-                        borderRadius: 10,
-                        background: subSurface,
-                        border: `1px solid ${border}`,
+                        borderRadius: 12,
+                        border: '1px solid var(--hig-separator)',
+                        background: 'transparent',
+                        color: 'var(--hig-label-secondary)',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <span style={{ fontSize: 11, color: mutedText }}>Chain:</span>
-                          {(['sui', 'polygon'] as const).map((ch) => {
-                            const active = selectedChain === ch;
-                            return (
-                              <button
-                                key={ch}
-                                type="button"
-                                onClick={() => setSelectedChain(ch)}
-                                style={{
-                                  padding: '3px 8px',
-                                  borderRadius: 6,
-                                  border: `1px solid ${active ? (isDark ? '#52525b' : '#0f172a') : border}`,
-                                  background: active ? (isDark ? '#272731' : '#0f172a') : 'transparent',
-                                  color: active ? '#ffffff' : mutedText,
-                                  fontSize: 10.5,
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  textTransform: 'capitalize',
-                                }}
-                              >
-                                {ch === 'polygon' ? 'Polymarket' : ch}
-                              </button>
-                            );
-                          })}
-                        </div>
+                      {isExpanded ? 'Less' : 'Details'}
+                    </button>
+                  )}
+                </div>
+              </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          {['5', '25', '50', '100'].map((amt) => (
-                            <button
-                              key={amt}
-                              type="button"
-                              onClick={() => setStakeUsd(amt)}
-                              style={{
-                                padding: '3px 7px',
-                                borderRadius: 6,
-                                border: `1px solid ${stakeUsd === amt ? 'var(--hig-tint)' : border}`,
-                                background: stakeUsd === amt ? (isDark ? 'var(--hig-tint-soft)' : 'var(--hig-tint-soft)') : 'transparent',
-                                color: stakeUsd === amt ? (isDark ? 'var(--hig-tint)' : 'var(--hig-tint)') : mutedText,
-                                fontSize: 10.5,
-                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                                cursor: 'pointer',
-                              }}
-                            >
-                              ${amt}
-                            </button>
-                          ))}
-                          <input
-                            {...DECIMAL_AMOUNT_INPUT_PROPS}
-                            value={stakeUsd}
-                            onKeyDown={blockNonDecimalKeyDown}
-                            onChange={(e) => setStakeUsd(sanitizeDecimalAmountInput(e.target.value))}
-                            aria-label="Stake USD"
+              {/* Expanded Quantitative Analysis + Odds History + Related News */}
+              {isExpanded && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12,
+                    paddingTop: 10,
+                    borderTop: '1px solid var(--hig-separator)',
+                  }}
+                >
+                  <PredictionOddsChart
+                    tokenIds={
+                      isMulti
+                        ? m.outcomes
+                            .slice(0, 3)
+                            .map((o) => o.clobTokenId || '')
+                            .filter(Boolean)
+                        : [m.clobTokenId || ''].filter(Boolean)
+                    }
+                    labels={isMulti ? m.outcomes.slice(0, 3).map((o) => o.label) : ['YES', 'NO']}
+                    fallbackYesPct={m.yesProbabilityPct}
+                    fallbackChange24hPct={m.change24hPct}
+                    includeNoComplement={!isMulti}
+                    initialData={
+                      board.featuredMarketId === m.id ? board.initialOddsHistory || null : null
+                    }
+                    compact={true}
+                  />
+
+                  {/* 6-Factor Quantitative Breakdown */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))',
+                      gap: 8,
+                    }}
+                  >
+                    {factorRows.map((f) => (
+                      <div
+                        key={f.label}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          background: 'var(--hig-surface)',
+                          border: '1px solid var(--hig-separator)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                          <span style={{ color: 'var(--hig-label-secondary)' }}>{f.label}</span>
+                          <span style={{ fontWeight: 650, color: 'var(--hig-label)' }}>{f.val}</span>
+                        </div>
+                        <div
+                          style={{
+                            width: '100%',
+                            height: 4,
+                            borderRadius: 999,
+                            background: 'var(--hig-fill-tertiary)',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
                             style={{
-                              width: 64,
-                              padding: '3px 7px',
-                              borderRadius: 6,
-                              border: `1px solid ${border}`,
-                              background: isDark ? '#111114' : '#ffffff',
-                              color: primaryText,
-                              fontSize: 11,
-                              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                              width: `${Math.max(4, Math.min(100, f.val))}%`,
+                              height: '100%',
+                              borderRadius: 999,
+                              background: f.val >= 70 ? 'var(--hig-green)' : '#0071e3',
                             }}
                           />
                         </div>
                       </div>
+                    ))}
+                  </div>
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                        <div style={{ fontSize: 11.5, color: mutedText, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                          {selectedSide} @ {activePriceCents}¢ · Payout{' '}
-                          <strong style={{ color: '#10b981' }}>
-                            ${estPayoutUsd.toFixed(2)} (+${estProfitUsd.toFixed(2)} · {activeMult}x)
-                          </strong>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {/* AI Thesis & Half-Kelly Sizing */}
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'var(--hig-surface)',
+                      border: '1px solid var(--hig-separator)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                      color: 'var(--hig-label-secondary)',
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, color: 'var(--hig-label)' }}>
+                      {m.grading.aiAnalysis.headlineVerdict}
+                    </div>
+                    <div>{m.grading.aiAnalysis.thesis}</div>
+                    <div style={{ fontSize: 12, color: 'var(--hig-label-tertiary)', fontVariantNumeric: 'tabular-nums' }}>
+                      Half-Kelly sizing: {m.grading.kelly.suggestedHalfKellyPct}% of bankroll (max{' '}
+                      {m.grading.kelly.recommendedMaxStakePct}%) · {m.grading.riskLevel} Risk
+                    </div>
+                  </div>
+
+                  {/* Related News */}
+                  {Array.isArray(board.relatedNewsHeadlines) &&
+                    board.relatedNewsHeadlines.length > 0 &&
+                    board.featuredMarketId === m.id && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hig-label-secondary)' }}>
+                          Related Breaking News
+                        </span>
+                        {board.relatedNewsHeadlines.map((n, idx) => (
                           <a
-                            href={m.url}
+                            key={idx}
+                            href={n.url}
                             target="_blank"
                             rel="noreferrer"
                             style={{
-                              fontSize: 11,
-                              color: mutedText,
+                              padding: '8px 11px',
+                              borderRadius: 10,
+                              background: 'var(--hig-surface)',
+                              border: '1px solid var(--hig-separator)',
                               textDecoration: 'none',
-                              padding: '5px 8px',
-                              borderRadius: 7,
-                              border: `1px solid ${border}`,
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 10,
+                              fontSize: 12,
+                              color: 'var(--hig-label)',
                             }}
                           >
-                            Source ↗
+                            <span style={{ fontWeight: 520 }}>{n.title}</span>
+                            <span style={{ fontSize: 11, color: 'var(--hig-label-tertiary)', flexShrink: 0 }}>
+                              {n.source} ↗
+                            </span>
                           </a>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onDispatchAction({
-                                name: 'market.ask_ai',
-                                payload: {
-                                  prompt: `Give me a complete risk, chances, news catalyst, and Kelly stake sizing analysis for "${m.question}" (currently YES ${m.yesPriceCents}¢ / NO ${m.noPriceCents}¢).`,
-                                },
-                              })
-                            }
-                            style={{
-                              padding: '5px 10px',
-                              borderRadius: 7,
-                              border: `1px solid ${border}`,
-                              background: 'transparent',
-                              color: primaryText,
-                              fontSize: 11,
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            AI Deep Analysis
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onDispatchAction({
-                                name: 'prediction.place_bet',
-                                payload: {
-                                  marketId: m.id,
-                                  question: m.question,
-                                  side: selectedSide,
-                                  priceCents: activePriceCents,
-                                  stakeUsd: stakeNum || 10,
-                                  chain: selectedChain,
-                                  prompt: `Place a $${stakeNum || 10} ${selectedSide} bet on "${m.question}" using ${selectedChain === 'polygon' ? 'Polymarket' : selectedChain.toUpperCase()} — check my risk cap, implied chances (${selectedSide === 'YES' ? m.yesProbabilityPct : m.noProbabilityPct}%), and prepare execution.`,
-                                },
-                              })
-                            }
-                            style={{
-                              padding: '5px 12px',
-                              borderRadius: 7,
-                              border: 'none',
-                              background: selectedSide === 'YES' ? '#059669' : '#e11d48',
-                              color: '#ffffff',
-                              fontSize: 11.5,
-                              fontWeight: 650,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Bet {selectedSide} (${stakeNum || 10}) on{' '}
-                            {selectedChain === 'polygon' ? 'Polymarket' : selectedChain.toUpperCase()}
-                          </button>
-                          <span
-                            style={{
-                              fontSize: 10,
-                              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                              color: mutedText,
-                            }}
-                          >
-                            {(() => {
-                              const predFee = estimateTieredPlatformFee(stakeNum || 10, 'prediction');
-                              return `${predFee.formattedRatePct} fee ($${predFee.feeUsd.toFixed(4)} · ${predFee.tierLabel} Tier)`;
-                            })()}
-                          </span>
-                        </div>
+                        ))}
                       </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+                    )}
 
-      {/* Related Breaking News Headlines when analyzing a specific bet */}
-      {Array.isArray(board.relatedNewsHeadlines) && board.relatedNewsHeadlines.length > 0 && (
-        <div
-          style={{
-            borderTop: `1px solid ${border}`,
-            paddingTop: 10,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 5,
-          }}
-        >
-          <span style={{ fontSize: 10.5, fontWeight: 650, color: mutedText, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Related Breaking Headlines
-          </span>
-          {board.relatedNewsHeadlines.slice(0, 3).map((h, idx) => (
-            <a
-              key={idx}
-              href={h.url}
-              target="_blank"
-              rel="noreferrer"
-              style={{
-                fontSize: 11.5,
-                color: primaryText,
-                textDecoration: 'none',
-                display: 'flex',
-                justifyContent: 'space-between',
-                gap: 8,
-              }}
-            >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {h.title}
-              </span>
-              <span style={{ fontSize: 10.5, color: mutedText, flexShrink: 0 }}>{h.source} ↗</span>
-            </a>
-          ))}
-        </div>
-      )}
+                  {m.url && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <a
+                        href={m.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: '#0071e3',
+                          textDecoration: 'none',
+                        }}
+                      >
+                        View Market on Polymarket ↗
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

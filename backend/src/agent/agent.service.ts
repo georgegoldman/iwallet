@@ -1028,6 +1028,7 @@ const BALANCE_MUTATING_TOOLS = new Set([
   'stake_lst',
   'claim_rewards',
   'buy_outcome_shares',
+  'place_polymarket_bet',
   'redeem_winnings',
   'launch_and_tunnel',
   'buy_from_curve',
@@ -2011,17 +2012,20 @@ export class AgentService {
     ) {
       const postStellar = pendingNearIntentsSwap.postBridgeStellarSend;
       const postSui = pendingNearIntentsSwap.postBridgeSuiSend;
-      reply = pendingNearIntentsSwap.autoExecute
-        ? postStellar
-          ? `Sending ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientHandle || postStellar.finalRecipientDisplay} now — bridging from your Sui ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
-          : postSui
-            ? `Sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientDisplay} now — bridging from your Stellar ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
-            : `Swapping ${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} to ${pendingNearIntentsSwap.destinationSymbol} via NEAR Intents now…`
-        : postStellar
-          ? `External Stellar transfer of ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientDisplay} requires Passkey approval — tap Authorize on screen.`
-          : postSui
-            ? `External Sui transfer of ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientDisplay} requires confirmation — tap Sign & Bridge + Send on screen.`
-            : `External cross-chain swap (${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} -> ~${pendingNearIntentsSwap.amountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol}) requires approval — tap Authorize on screen.`;
+      const pmBet = pendingNearIntentsSwap.polymarketBet;
+      reply = pmBet
+        ? `Prepared your $${Number(pmBet.grossStakeUsd || 0).toFixed(2)} ${pmBet.outcome} Polymarket bet on "${pmBet.question}" ($${Number(pmBet.netStakeUsd || 0).toFixed(2)} net to Polymarket + $${Number(pmBet.platformFeeUsd || 0).toFixed(2)} iWallet fee) — tap Pay & Place Bet on screen.`
+        : pendingNearIntentsSwap.autoExecute
+          ? postStellar
+            ? `Sending ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientHandle || postStellar.finalRecipientDisplay} now — bridging from your Sui ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
+            : postSui
+              ? `Sending ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientHandle || postSui.finalRecipientDisplay} now — bridging from your Stellar ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
+              : `Swapping ${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} to ${pendingNearIntentsSwap.destinationSymbol} via NEAR Intents now…`
+          : postStellar
+            ? `External Stellar transfer of ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientDisplay} requires Passkey approval — tap Authorize on screen.`
+            : postSui
+              ? `External Sui transfer of ${postSui.transferAmountUi} ${postSui.desiredSymbol} to ${postSui.finalRecipientDisplay} requires confirmation — tap Sign & Bridge + Send on screen.`
+              : `External cross-chain swap (${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} -> ~${pendingNearIntentsSwap.amountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol}) requires approval — tap Authorize on screen.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -3189,6 +3193,10 @@ export class AgentService {
           sanitizeUserFacingReply(
             String(parsed?.error || rawText || 'There was a problem completing your request.')
           );
+      } else if (parsed?.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP' || parsed?.pendingNearIntentsSwap) {
+        initialReply =
+          String(parsed?.guidedReply || '').trim() ||
+          'Prepared your Polymarket bet payment — tap Pay & Place Bet on screen to confirm.';
       } else if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' || parsed?.pendingZkIntent) {
         initialReply = describePendingZkIntentConversational(
           parsed?.pendingZkIntent || parsed

@@ -877,6 +877,15 @@ export async function executePendingZkIntentOnServer(
         asset: intent.coinType,
         amountRaw: intent.amountBase,
       };
+      const payloadFeeService =
+        typeof intent.actionPayload?.platformFeeService === 'string'
+          ? (intent.actionPayload.platformFeeService as import('../fees/platform-fee.js').PlatformFeeServiceKind)
+          : undefined;
+      const payloadFeePct =
+        typeof intent.actionPayload?.platformFeePctOverride === 'number' &&
+        Number.isFinite(intent.actionPayload.platformFeePctOverride)
+          ? intent.actionPayload.platformFeePctOverride
+          : undefined;
       result = (await withdrawWithIWalletZkProof({
         recipientAddress: intent.recipient,
         recipientSuinsName: recipientSuins,
@@ -884,6 +893,8 @@ export async function executePendingZkIntentOnServer(
         amountInBaseUnits: intent.amountBase,
         agentName: intent.agentName,
         autoAllowlist: true,
+        ...(payloadFeeService ? { platformFeeService: payloadFeeService } : {}),
+        ...(payloadFeePct !== undefined ? { platformFeePctOverride: payloadFeePct } : {}),
         clientProof,
       })) as Record<string, any>;
       break;

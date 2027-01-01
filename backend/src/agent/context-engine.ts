@@ -438,9 +438,11 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   recall_autopilot_session:
     'Owner kill switch: close Autopilot positions and recall 100% of funds to IIdentityV2.',
   list_prediction_markets:
-    'Scan & grade live on-chain prediction markets across Polymarket + Sui (S/A/B/C/D grade, risk, chances, Half-Kelly).',
+    'Scan & grade live Polymarket prediction markets (S/A/B/C/D grade, risk, chances, Half-Kelly, platform fee).',
   analyze_prediction_market:
-    '[Prediction Bets ONLY] Deep risk, implied chances, 6-factor grade & Kelly sizing for an active Polymarket/Sui prediction bet. NEVER call for general breaking-news or exploit headlines — use monitor_sui_market, predict_market_outlook, and get_agent_wallet_assets instead.',
+    '[Prediction Bets ONLY] Deep risk, implied chances, 6-factor grade, Kelly sizing & context-matched ECharts chart for an active Polymarket bet. NEVER call for general breaking-news or exploit headlines — use monitor_sui_market, predict_market_outlook, and get_agent_wallet_assets instead.',
+  place_polymarket_bet:
+    'Place a Polymarket bet paid right away from the user Sui or Stellar vault via NEAR Intents Polygon USDC settlement, taking iWallet’s transparent platform fee cut on-chain.',
   get_market_odds:
     'Inspect odds and estimated shares out for a Sui prediction market.',
   get_my_prediction_positions:
@@ -1641,14 +1643,15 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     ...(input.domains.size === 0 ||
     input.domains.has('chart_viz') ||
     input.domains.has('market_intel') ||
+    input.domains.has('market_forecast') ||
     input.domains.has('yield_autopilot')
       ? [
-          '- Visual Intelligence (Apache ECharts 6): Proactively call render_data_visualization whenever comparisons, allocations, flows, hierarchies, distributions, correlations, or risk/KPI scores are clearer visually — NEVER wait for the user to name a chart type; pick the ideal diagram (or chartType="auto") from the data itself (pie/treemap/sunburst=shares, bar/waterfall/polar=rankings/PnL, sankey/chord/graph=flows/networks, radar/parallel=multi-factor, scatter/bubble/beeswarm/boxplot=correlations/spreads, heatmap/calendar/matrix=grids/activity, funnel=depth, gauge=risk/KPI, tree=hierarchies, theme_river=streams, combo=dual-axis). Use render_onchain_line_chart for live Sui OHLCV/price/TVL/CVD/curve time-series.',
+          '- Visual Intelligence (Apache ECharts 6 — Context-Driven Only): Proactively call render_data_visualization ONLY with the chart type that genuinely represents the analysis (NEVER choose chart types randomly or force pie/donut on odds, scores, or rankings): time-series/odds history/price trajectory -> line or area (candlestick for OHLC); multi-outcome bet odds, rankings, prices, volumes, fees, or YES/NO comparisons -> bar (horizontal for >4 items or long labels, stacked for YES/NO splits); 4-7 normalized 0-100 grading/risk factors -> radar; 2-variable market scans (Liquidity vs Score, Risk vs Return) -> scatter/bubble; true parts-of-a-whole portfolio shares summing to 100% -> pie/donut or treemap; single KPI/risk score -> gauge; fund flows -> sankey. Pass conversationContext describing the analytical goal when using chartType="auto".',
         ]
       : []),
     ...(input.domains.has('market_forecast')
       ? [
-          '- Market: Call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & scenarios concisely in English, omitting 0x/types/URLs.',
+          '- News & Polymarket Betting: For news headlines, analyze market impact and check related Polymarket bets. For bet analysis, call analyze_prediction_market (which generates a context-matched Apache ECharts 6 chart). Whenever the user wants to place a bet (e.g. "bet $10 YES on Heat vs Thunder"), ALWAYS call place_polymarket_bet immediately — it routes to Polymarket via NEAR Intents Polygon USDC, computes & splits iWallet’s platform fee cut automatically, and opens a 1-tap payment confirmation on screen.',
         ]
       : [
           '- Reply in English (1-2 sentences); omit 0x hashes, Move types, digests & URLs (truncate 0x1234…abcd only if asked).',

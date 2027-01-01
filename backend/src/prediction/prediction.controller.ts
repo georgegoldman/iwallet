@@ -5,6 +5,7 @@ import {
   type PredictionChainVenue,
 } from './prediction-intel.service.js';
 import { evaluatePerpRiskGuardrails } from '../router/perps-router.service.js';
+import { getPolymarketPlatformFeeBps, getPolymarketPlatformFeePct } from '../utils/constants.js';
 
 @Public()
 @Controller('api/markets')
@@ -15,6 +16,17 @@ export class PredictionIntelController {
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
   async getMarquee() {
     return this.intel.getLiveMarketMarqueeFeed();
+  }
+
+  @Get('predictions/fee-config')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  getPolymarketFeeConfig() {
+    return {
+      ok: true,
+      venue: 'polymarket',
+      feeBps: getPolymarketPlatformFeeBps(),
+      feePct: getPolymarketPlatformFeePct(),
+    };
   }
 
   @Get('predictions')

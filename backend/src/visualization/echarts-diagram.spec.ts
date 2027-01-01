@@ -1064,3 +1064,80 @@ test('autoSynthesizeVisualizationsFromSteps autonomously creates comprehensive m
     0
   );
 });
+
+test('recommendChartType is strictly context-driven and never picks random pie charts for odds, scores, or comparisons', () => {
+  // 1. Binary prediction bet odds must use bar (never pie/donut)
+  const binaryOdds = recommendChartType({
+    chartType: 'auto',
+    conversationContext: 'Compare YES and NO implied odds for Heat vs Thunder bet on Polymarket',
+    unit: '%',
+    items: [
+      { name: 'YES', value: 55 },
+      { name: 'NO', value: 45 },
+    ],
+  });
+  assert.equal(binaryOdds.chartType, 'bar');
+
+  // 2. Multi-outcome contenders must use horizontal bar (never pie)
+  const multiOutcome = recommendChartType({
+    chartType: 'auto',
+    conversationContext: 'Show multi-outcome championship betting probabilities',
+    unit: '%',
+    items: [
+      { name: 'Oklahoma City Thunder', value: 42 },
+      { name: 'Boston Celtics', value: 31 },
+      { name: 'Denver Nuggets', value: 18 },
+      { name: 'New York Knicks', value: 9 },
+    ],
+  });
+  assert.equal(multiOutcome.chartType, 'bar');
+  assert.equal(multiOutcome.variant, 'horizontal');
+
+  // 3. 6-factor quantitative grading breakdown must use radar
+  const sixFactor = recommendChartType({
+    chartType: 'auto',
+    conversationContext: 'Show 6-factor risk profile grading factors for this Polymarket bet',
+    items: [
+      { name: 'Liquidity', value: 92 },
+      { name: 'Momentum', value: 78 },
+      { name: 'Asymmetry', value: 84 },
+      { name: 'Timing', value: 71 },
+      { name: 'Spread', value: 90 },
+      { name: 'Clarity', value: 95 },
+    ],
+  });
+  assert.equal(sixFactor.chartType, 'radar');
+
+  // 4. Non-time categorical series comparisons must default to bar (never connecting unrelated categories with a line)
+  const categoricalCompare = recommendChartType({
+    chartType: 'auto',
+    conversationContext: 'Compare Polymarket markets on volume and liquidity',
+    categories: ['Heat vs Thunder', 'BTC > $120K', 'Fed Rate Cut'],
+    series: [
+      { name: 'Liquidity ($K)', data: [250, 620, 480] },
+      { name: '24h Volume ($K)', data: [420, 850, 510] },
+    ],
+  });
+  assert.equal(categoricalCompare.chartType, 'bar');
+
+  // 5. Real time-series labels must select line
+  const timeSeries = recommendChartType({
+    chartType: 'auto',
+    conversationContext: 'Odds movement over the last 24 hours',
+    categories: ['06:00', '10:00', '14:00', '18:00', 'Now'],
+    series: [{ name: 'YES %', data: [42, 46, 51, 53, 55] }],
+  });
+  assert.equal(timeSeries.chartType, 'line');
+
+  // 6. Generic unlabeled small positive items default to bar (not random pie)
+  const genericCompare = recommendChartType({
+    chartType: 'auto',
+    title: 'Metric Comparison',
+    items: [
+      { name: 'Alpha', value: 12 },
+      { name: 'Beta', value: 18 },
+      { name: 'Gamma', value: 9 },
+    ],
+  });
+  assert.equal(genericCompare.chartType, 'bar');
+});

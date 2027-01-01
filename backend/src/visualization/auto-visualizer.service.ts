@@ -852,35 +852,114 @@ function synthesizeFromPredictionMarkets(parsed: Record<string, any>): EChartsVi
     ? parsed.markets
     : Array.isArray(parsed.data?.markets)
       ? parsed.data.markets
-      : [];
+      : Array.isArray(parsed.predictionBoard?.markets)
+        ? parsed.predictionBoard.markets
+        : [];
   if (markets.length < 2) return null;
 
   const top = markets.slice(0, 8);
-  const categories = top.map((m) => String(m.question || m.title || m.marketId || 'Market').slice(0, 26));
+  const categories = top.map((m) => String(m.question || m.title || m.marketId || 'Market').slice(0, 32));
   const yesPct = top.map((m) => clamp(Math.round(Number(m.yesProbabilityPct ?? m.yesPct ?? 50)), 0, 100));
   const noPct = yesPct.map((y) => 100 - y);
 
-  return buildMultiPerspectiveCard({
-    title: 'Prediction Markets Implied Odds',
-    subtitle: `${top.length} Live Markets • YES vs NO Probability Split`,
-    source: 'iWallet Prediction Protocol',
-    unit: '%',
-    views: [
-      {
-        id: 'pred:stacked',
-        label: 'ODDS SPLIT',
-        input: {
-          chartType: 'bar',
-          variant: 'stacked',
-          unit: '%',
-          categories,
-          series: [
-            { name: 'YES %', stack: 'odds', color: '#34d399', data: yesPct },
-            { name: 'NO %', stack: 'odds', color: '#fb7185', data: noPct },
-          ],
-        },
+  const views: Array<{ id: string; label: string; input: RenderDataVisualizationInput }> = [
+    {
+      id: 'pred:odds',
+      label: 'Implied Odds',
+      input: {
+        chartType: 'bar',
+        variant: 'horizontal',
+        unit: '%',
+        xAxisLabel: 'YES Probability (%)',
+        items: top.map((m, idx) => ({
+          name: categories[idx] || 'Market',
+          value: yesPct[idx] ?? 50,
+          color: (yesPct[idx] ?? 50) >= 50 ? '#248a3d' : '#0071e3',
+        })),
       },
+    },
+    {
+      id: 'pred:split',
+      label: 'YES vs NO',
+      input: {
+        chartType: 'bar',
+        variant: 'stacked',
+        unit: '%',
+        categories,
+        series: [
+          { name: 'YES %', stack: 'odds', color: '#248a3d', data: yesPct },
+          { name: 'NO %', stack: 'odds', color: '#d70015', data: noPct },
+        ],
+      },
+    },
+  ];
+
+  // Context-matched Opportunity Matrix: Liquidity ($K) vs Quantitative Grade Score (0-100), sized by 24h volume
+  const bubblePoints: Array<[number, number, number, string]> = top
+    .filter((m) => Number(m.liquidityUsd || 0) > 0 && Number(m.grading?.overallScore || 0) > 0)
+    .map((m) => [
+      Number((Number(m.liquidityUsd || 0) / 1_000).toFixed(1)),
+      Number(m.grading?.overallScore ?? 50),
+      Math.max(10, Math.round(Number(m.volume24hUsd || 10_000) / 1_000)),
+      String(m.question || m.title || 'Bet').slice(0, 22),
+    ]);
+  if (bubblePoints.length >= 2) {
+    views.push({
+      id: 'pred:opportunity',
+      label: 'Liquidity vs Score',
+      input: {
+        chartType: 'scatter',
+        variant: 'bubble',
+        xAxisLabel: 'Liquidity ($K)',
+        yAxisLabel: 'Quant Score (/100)',
+        scatterSeries: [{ name: 'Polymarket Bets', data: bubblePoints }],
+      },
+    });
+  }
+
+  // Context-matched 24h Odds Momentum when real 24h deltas exist
+  const hasDeltas = top.some((m) => Math.abs(Number(m.change24hPct || 0)) >= 0.2);
+  if (hasDeltas) {
+    views.push({
+      id: 'pred:momentum',
+      label: '24h Shift',
+      input: {
+        chartType: 'bar',
+        variant: 'horizontal',
+        unit: '%',
+        xAxisLabel: '24h Odds Shift (%)',
+        items: top.map((m, idx) => ({
+          name: categories[idx] || 'Market',
+          value: Number(Number(m.change24hPct || 0).toFixed(1)),
+        })),
+      },
+    });
+  }
+
+  const avgScore = Math.round(
+    top.reduce((acc, m) => acc + Number(m.grading?.overallScore ?? 0), 0) / Math.max(1, top.length)
+  );
+  const totalVol = top.reduce((acc, m) => acc + Number(m.volume24hUsd ?? 0), 0);
+
+  return buildMultiPerspectiveCard({
+    title: 'Polymarket Betting Landscape',
+    subtitle: `${top.length} live markets ranked by implied odds, liquidity & 6-factor score`,
+    source: 'Polymarket · iWallet Quantitative Grading',
+    unit: '%',
+    summaryStats: [
+      { label: 'Markets', value: String(top.length), tone: 'accent' },
+      ...(avgScore > 0 ? [{ label: 'Avg Score', value: `${avgScore}/100`, tone: 'positive' as const }] : []),
+      ...(totalVol > 0
+        ? [
+            {
+              label: '24h Volume',
+              value: totalVol >= 1_000_000 ? `$${(totalVol / 1_000_000).toFixed(1)}M` : `$${Math.round(totalVol / 1_000)}K`,
+              tone: 'neutral' as const,
+            },
+          ]
+        : []),
     ],
+    views,
   });
 }
 

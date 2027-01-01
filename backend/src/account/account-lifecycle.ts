@@ -55,6 +55,7 @@ import {
   appendSuiPlatformFeeSplit,
   resolveAssetNotionalUsd,
   resolveTokenUnitPriceUsdLive,
+  type PlatformFeeServiceKind,
 } from '../fees/platform-fee.js';
 import {
   clearUserRecordAgentFieldsInDb,
@@ -1860,6 +1861,8 @@ export async function prepareIWalletOwnerDirectSend(params: {
   sendAll?: boolean;
   /** Optional funding token symbol/coinType (e.g. "LOFI" or "USDC") to swap atomically into `asset` in the SAME Passkey PTB when `asset` balance is short. */
   autoTopUpFromAsset?: string;
+  platformFeeService?: PlatformFeeServiceKind;
+  platformFeePctOverride?: number;
 }) {
   const ctx = await requireVerifiedOwnedAccount();
   const resolved = await resolveDirectSendRecipient(params.recipientAddress, ctx.identityId);
@@ -2140,7 +2143,10 @@ export async function prepareIWalletOwnerDirectSend(params: {
       skipIfRecipientMatches: resolved.targetAddress,
       assetSymbol: coinMeta.symbol,
       decimals: coinMeta.decimals,
-      service: 'transfer',
+      service: params.platformFeeService ?? 'transfer',
+      ...(params.platformFeePctOverride !== undefined
+        ? { feePctOverride: params.platformFeePctOverride }
+        : {}),
       reference: resolved.resolvedDomain || resolved.targetAddress,
     });
     directSendFeeReceipt = directSendFee.receipt;

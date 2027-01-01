@@ -822,6 +822,8 @@ export async function sendAgentAsset(params: {
     agentName?: string;
     policyObjectId?: string;
     enforcePolicy?: boolean;
+    platformFeeService?: import('./fees/platform-fee.js').PlatformFeeServiceKind;
+    platformFeePctOverride?: number;
     clientProof?: ClientProofSubmission;
 }) {
     return withdrawWithIWalletZkProof({
@@ -832,6 +834,8 @@ export async function sendAgentAsset(params: {
         amountInBaseUnits: params.amountRaw,
         agentName: params.agentName,
         autoAllowlist: true,
+        platformFeeService: params.platformFeeService,
+        platformFeePctOverride: params.platformFeePctOverride,
         clientProof: params.clientProof,
     });
 }

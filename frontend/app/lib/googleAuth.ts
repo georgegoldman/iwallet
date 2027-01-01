@@ -1988,6 +1988,7 @@ export async function prepareOwnerDirectSend(params: {
   amountRaw?: string;
   sendAll?: boolean;
   autoTopUpFromAsset?: string;
+  platformFeeService?: string;
 }): Promise<PreparedOwnerDirectSend> {
   const res = await backendFetch(`${getBackendBaseUrl()}/api/account/owner-send/prepare`, {
     method: 'POST',

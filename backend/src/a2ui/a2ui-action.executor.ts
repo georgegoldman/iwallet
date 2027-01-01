@@ -14,7 +14,8 @@ export interface MappedMcpToolCall {
     | 'start_autopilot_session'
     | 'run_autopilot_scan'
     | 'pause_autopilot_to_yield'
-    | 'recall_autopilot_session';
+    | 'recall_autopilot_session'
+    | 'place_polymarket_bet';
   toolArgs: Record<string, unknown>;
   userSummary: string;
 }
@@ -432,10 +433,35 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
       };
     }
 
+    case 'prediction.place_bet': {
+      const marketRef = asTrimmedString(
+        form.marketRef || ctx.marketRef || ctx.marketId || ctx.slug || ctx.question,
+        180
+      );
+      if (!marketRef) return null;
+      const outcome = asTrimmedString(form.outcome || ctx.outcome || 'YES', 64) || 'YES';
+      const amountUsd = asBoundedNumber(form.amountUsd ?? ctx.amountUsd, 1, 100_000, 10);
+      const rawChain = asTrimmedString(form.fundingChain || ctx.fundingChain || 'auto', 16).toLowerCase();
+      const fundingChain = rawChain === 'sui' || rawChain === 'stellar' ? rawChain : 'auto';
+      const fundingAsset = asTrimmedString(form.fundingAsset || ctx.fundingAsset, 24);
+      const polygonAddress = asTrimmedString(form.polygonAddress || ctx.polygonAddress, 64);
+      return {
+        toolName: 'place_polymarket_bet',
+        toolArgs: {
+          marketRef,
+          outcome,
+          amountUsd,
+          fundingChain,
+          ...(fundingAsset ? { fundingAsset } : {}),
+          ...(polygonAddress ? { polygonAddress } : {}),
+        },
+        userSummary: `Place $${amountUsd} ${outcome} bet on "${marketRef}" via Polymarket`,
+      };
+    }
+
     case 'nft.select_collection':
     case 'nft.inspect_drop':
     case 'nft.open_launch_studio':
-    case 'prediction.place_bet':
     case 'perps.open_position':
     case 'market.ask_ai':
     case 'surface.dismiss':

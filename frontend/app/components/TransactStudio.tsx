@@ -3078,6 +3078,7 @@ export default function TransactStudio({
     postBridgeStellarSend?: NearIntentsPostBridgeStellarSendClient | null;
     postBridgeSuiSend?: NearIntentsPostBridgeSuiSendClient | null;
     postBridgeStellarSdexConvert?: StellarSdexXlmToUsdcPlanClient | null;
+    polymarketBet?: import('../lib/nearIntentsClient').PolymarketBetTicketClient | null;
     autoExecute?: boolean;
     isExternalRecipient?: boolean;
     requiresPasskeyApproval?: boolean;
@@ -11173,10 +11174,18 @@ export default function TransactStudio({
   async function handleA2UIAction(
     envelope: A2UIActionEnvelopeClient
   ): Promise<A2UIActionDispatchResult> {
+    const hasStructuredPolymarketBet =
+      envelope.actionName === 'prediction.place_bet' &&
+      Boolean(
+        envelope.context?.marketRef ||
+          envelope.context?.marketId ||
+          envelope.context?.slug ||
+          envelope.context?.question
+      );
     if (
       envelope.actionName === 'market.ask_ai' ||
-      envelope.actionName === 'prediction.place_bet' ||
-      envelope.actionName === 'perps.open_position'
+      envelope.actionName === 'perps.open_position' ||
+      (envelope.actionName === 'prediction.place_bet' && !hasStructuredPolymarketBet)
     ) {
       const prompt = String(envelope.context?.prompt || '').trim();
       if (prompt) {
@@ -11194,7 +11203,9 @@ export default function TransactStudio({
       envelope.actionName === 'nft.select_collection' ||
       envelope.actionName === 'nft.open_launch_studio';
     const actionLabel =
-      envelope.actionName === 'nft.mint'
+      envelope.actionName === 'prediction.place_bet'
+        ? 'Preparing your Polymarket bet route & vault payment…'
+        : envelope.actionName === 'nft.mint'
         ? 'Minting your NFT on Sui…'
         : envelope.actionName === 'nft.launch_collection'
           ? 'Launching your Move 2024 NFT collection on Sui…'
@@ -11264,6 +11275,17 @@ export default function TransactStudio({
       }
 
       const msgId = createChatMsgId();
+      if (!switchedAwayMidFlight && data.pendingNearIntentsSwap) {
+        setPendingNearIntentsSwap({
+          ...data.pendingNearIntentsSwap,
+          chatMessageId: msgId,
+          conversationId: originConvId,
+        });
+        setNearIntentsSwapError(null);
+        setNearIntentsSwapStage(null);
+        setNearIntentsLiveStatus(null);
+      }
+      const nextCharts = Array.isArray(data.charts) ? data.charts : [];
       const cleanA2uiReply = sanitizeAgentDisplayText(
         String(data.reply || 'Done — confirmed on Sui.')
       );
@@ -11327,6 +11349,7 @@ export default function TransactStudio({
               timestamp: formatTurnClockTime(new Date(msgMs)),
               steps: data.steps || [],
               receipts: recs.length > 0 ? recs : undefined,
+              ...(nextCharts.length > 0 ? { charts: nextCharts } : {}),
               ...(nextSurfaces.length > 0 ? { a2uiSurfaces: nextSurfaces } : {}),
               animateReveal: true,
               ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
@@ -11357,9 +11380,11 @@ export default function TransactStudio({
         ...(isStudioSelectionAction
           ? {}
           : {
-              message: firstPendingZkId
-                ? 'Prepared — authorize your device proof below to finalize on Sui.'
-                : 'Submitted on Sui — check your receipt below.',
+              message: data.pendingNearIntentsSwap?.polymarketBet
+                ? 'Polymarket bet prepared — tap Pay & Place Bet below to settle from your vault.'
+                : firstPendingZkId
+                  ? 'Prepared — authorize your device proof below to finalize on Sui.'
+                  : 'Submitted — check your receipt below.',
             }),
       };
     } catch (err) {
@@ -15786,7 +15811,13 @@ export default function TransactStudio({
               }}
             >
               <span style={{ fontWeight: 700 }}>
-                {pendingNearIntentsSwap.postBridgeStellarSend ? (
+                {pendingNearIntentsSwap.polymarketBet ? (
+                  <>
+                    Polymarket Bet · {pendingNearIntentsSwap.polymarketBet.outcome} @{' '}
+                    {pendingNearIntentsSwap.polymarketBet.priceCents}¢ (
+                    {pendingNearIntentsSwap.polymarketBet.payoutMultiplier}x)
+                  </>
+                ) : pendingNearIntentsSwap.postBridgeStellarSend ? (
                   <>
                     ⇄ Auto-Bridge &amp; Send {pendingNearIntentsSwap.postBridgeStellarSend.transferAmountUi}{' '}
                     {pendingNearIntentsSwap.postBridgeStellarSend.symbol} →{' '}
@@ -15838,7 +15869,65 @@ export default function TransactStudio({
               </span>
             </div>
 
-            {pendingNearIntentsSwap.postBridgeStellarSend ? (
+            {pendingNearIntentsSwap.polymarketBet ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                  padding: '10px 12px',
+                  borderRadius: 12,
+                  background: 'var(--hig-surface-secondary)',
+                  border: '1px solid var(--hig-separator)',
+                  fontSize: 12,
+                  color: 'var(--hig-label-secondary)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                <div style={{ fontWeight: 650, fontSize: 13, color: 'var(--hig-label)', lineHeight: 1.35 }}>
+                  {pendingNearIntentsSwap.polymarketBet.question}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <span>
+                    Gross Stake ({pendingNearIntentsSwap.originChain.toUpperCase()}{' '}
+                    {pendingNearIntentsSwap.originSymbol} Vault)
+                  </span>
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    ${pendingNearIntentsSwap.polymarketBet.grossStakeUsd.toFixed(2)}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <span>
+                    iWallet Platform Fee ({pendingNearIntentsSwap.polymarketBet.platformFeePct}%)
+                  </span>
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    ${pendingNearIntentsSwap.polymarketBet.platformFeeUsd.toFixed(2)}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <span>Net Routed to Polymarket (Polygon USDC)</span>
+                  <strong style={{ color: 'var(--hig-label)' }}>
+                    ${pendingNearIntentsSwap.polymarketBet.netStakeUsd.toFixed(2)} USDC
+                  </strong>
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    paddingTop: 5,
+                    borderTop: '1px solid var(--hig-separator)',
+                  }}
+                >
+                  <span>
+                    Est. Max Payout (~{pendingNearIntentsSwap.polymarketBet.estimatedShares.toFixed(1)} shares)
+                  </span>
+                  <strong style={{ color: 'var(--hig-green)' }}>
+                    ${pendingNearIntentsSwap.polymarketBet.maxPayoutUsd.toFixed(2)}
+                  </strong>
+                </div>
+              </div>
+            ) : pendingNearIntentsSwap.postBridgeStellarSend ? (
               <div style={{ fontSize: 11.5, color: 'var(--hig-label-secondary)', lineHeight: 1.45 }}>
                 <div>
                   Route:{' '}
@@ -16067,7 +16156,9 @@ export default function TransactStudio({
                   }}
                 >
                   {nearIntentsSwapBusy
-                    ? pendingNearIntentsSwap.originChain.toLowerCase() ===
+                    ? pendingNearIntentsSwap.polymarketBet
+                      ? 'Funding Polymarket Bet…'
+                      : pendingNearIntentsSwap.originChain.toLowerCase() ===
                         pendingNearIntentsSwap.destinationChain.toLowerCase()
                       ? 'Swapping & Sending…'
                       : pendingNearIntentsSwap.postBridgeStellarSend ||
@@ -16076,7 +16167,9 @@ export default function TransactStudio({
                           pendingNearIntentsSwap.isExternalRecipient
                         ? 'Bridging & Sending…'
                         : 'Swapping…'
-                    : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault' ||
+                    : pendingNearIntentsSwap.polymarketBet
+                      ? `Pay $${pendingNearIntentsSwap.polymarketBet.grossStakeUsd.toFixed(2)} & Place Bet on Polymarket (0 Gas)`
+                      : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault' ||
                         pendingNearIntentsSwap.requiresPasskeyApproval
                       ? pendingNearIntentsSwap.postBridgeStellarSend ||
                         pendingNearIntentsSwap.postBridgeSuiSend ||
@@ -18457,6 +18550,22 @@ export default function TransactStudio({
             onSelectPrompt={(prompt) => {
               navigateView('chat');
               void sendVoiceOrChatPrompt(prompt);
+            }}
+            onPlacePolymarketBet={(bet) => {
+              navigateView('chat');
+              void handleA2UIAction({
+                version: '1.0',
+                kind: 'a2ui_action',
+                surfaceId: `live-wire-bet-${Date.now()}`,
+                actionName: 'prediction.place_bet',
+                context: {
+                  marketRef: bet.marketRef,
+                  question: bet.question,
+                  outcome: bet.outcome,
+                  amountUsd: bet.amountUsd,
+                  fundingChain: 'auto',
+                },
+              });
             }}
             onDisable={() => {
               setLiveWireWatcherFocus(null);
@@ -26758,6 +26867,22 @@ export default function TransactStudio({
               onSelectPrompt={(prompt) => {
                 navigateView('chat');
                 void sendVoiceOrChatPrompt(prompt);
+              }}
+              onPlacePolymarketBet={(bet) => {
+                navigateView('chat');
+                void handleA2UIAction({
+                  version: '1.0',
+                  kind: 'a2ui_action',
+                  surfaceId: `live-wire-bet-${Date.now()}`,
+                  actionName: 'prediction.place_bet',
+                  context: {
+                    marketRef: bet.marketRef,
+                    question: bet.question,
+                    outcome: bet.outcome,
+                    amountUsd: bet.amountUsd,
+                    fundingChain: 'auto',
+                  },
+                });
               }}
             />
           </div>

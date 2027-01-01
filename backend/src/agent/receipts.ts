@@ -99,6 +99,35 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   const now = new Date().toISOString();
   const args = step.args || {};
 
+  if (step.tool === 'place_polymarket_bet' && parsed.ok === true && parsed.polymarketBet) {
+    const bet = parsed.polymarketBet as Record<string, any>;
+    return {
+      type: 'BUY',
+      title: `Polymarket Bet · ${String(bet.outcome || 'YES')} @ ${Number(bet.priceCents || 50)}¢`,
+      subtitle: `${String(bet.question || 'Polymarket Market')} · Paid from ${String(bet.fundingChain || 'sui').toUpperCase()} Vault`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Gross stake $${Number(bet.grossStakeUsd || 0).toFixed(2)} paid from your ${String(bet.fundingChain || 'sui').toUpperCase()} vault (${String(bet.fundingAsset || 'USDC')}).`,
+        `iWallet platform fee (${Number(bet.platformFeePct || 0)}% = $${Number(bet.platformFeeUsd || 0).toFixed(2)}) collected; $${Number(bet.netStakeUsd || 0).toFixed(2)} Polygon USDC routed to Polymarket (~${Number(bet.estimatedShares || 0).toFixed(2)} shares, max payout $${Number(bet.maxPayoutUsd || 0).toFixed(2)}).`,
+      ],
+      metrics: [
+        { label: 'Venue', value: 'Polymarket (Polygon USDC)' },
+        { label: 'Side', value: `${String(bet.outcome || 'YES')} @ ${Number(bet.priceCents || 50)}¢ (${Number(bet.payoutMultiplier || 2)}x)` },
+        { label: 'Total Stake', value: `$${Number(bet.grossStakeUsd || 0).toFixed(2)}` },
+        {
+          label: `iWallet Fee (${Number(bet.platformFeePct || 0)}%)`,
+          value: `$${Number(bet.platformFeeUsd || 0).toFixed(2)}`,
+        },
+        { label: 'Net to Polymarket', value: `$${Number(bet.netStakeUsd || 0).toFixed(2)} USDC` },
+        { label: 'Est. Shares', value: `${Number(bet.estimatedShares || 0).toFixed(2)} shares` },
+        { label: 'Max Payout', value: `$${Number(bet.maxPayoutUsd || 0).toFixed(2)}` },
+      ],
+      transactions: [],
+      objects: bet.betId ? [{ label: 'Bet Ticket ID', id: String(bet.betId) }] : [],
+    };
+  }
+
   if (step.tool === 'naira_onramp_create' && parsed.ok === true && parsed.accountNumber) {
     const amtNgn = Number(parsed.amountNgn || 0);
     const amtCrypto = Number(parsed.amountCrypto || 0);

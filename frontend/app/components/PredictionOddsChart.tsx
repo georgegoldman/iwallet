@@ -141,11 +141,11 @@ export default function PredictionOddsChart({
     return Array.from(new Set(out));
   }, [primaryPoints.length]);
 
-  const border = isDark ? 'rgba(255, 255, 255, 0.08)' : '#e5e7eb';
-  const gridStroke = isDark ? 'rgba(255, 255, 255, 0.08)' : '#e5e7eb';
-  const muted = isDark ? '#94a3b8' : '#64748b';
-  const primaryText = isDark ? '#f4f4f5' : '#0f172a';
-  const surfaceBg = isDark ? '#121318' : '#fafbfc';
+  const border = 'var(--hig-separator)';
+  const gridStroke = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.12)';
+  const muted = isDark ? '#a6aec0' : '#6e6e73';
+  const primaryText = isDark ? '#f3f5f9' : '#1d1d1f';
+  const surfaceBg = 'var(--hig-surface-secondary)';
 
   const activeIdx =
     hoverIdx !== null && primaryPoints.length > 0
@@ -159,16 +159,17 @@ export default function PredictionOddsChart({
         width: '100%',
         minWidth: 0,
         overflow: 'hidden',
-        borderRadius: 12,
+        borderRadius: 14,
         border: `1px solid ${border}`,
         background: surfaceBg,
-        padding: compact ? '9px 10px 8px' : '11px 12px 10px',
+        padding: compact ? '10px 12px 9px' : '12px 14px 10px',
         display: 'flex',
         flexDirection: 'column',
         gap: 8,
+        fontFamily: 'var(--iw-font-sans)',
       }}
     >
-      {/* Top row: Outcome live percentages + timeframe selector */}
+      {/* Top row: Outcome live percentages + Apple HIG timeframe switcher */}
       <div
         style={{
           display: 'flex',
@@ -191,7 +192,7 @@ export default function PredictionOddsChart({
                   display: 'inline-flex',
                   alignItems: 'baseline',
                   gap: 5,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
                 <span
@@ -204,10 +205,10 @@ export default function PredictionOddsChart({
                     alignSelf: 'center',
                   }}
                 />
-                <span style={{ fontSize: 10.5, fontWeight: 600, color: muted }}>
-                  {s.name.length > 16 ? `${s.name.slice(0, 14)}…` : s.name}
+                <span style={{ fontSize: 11.5, fontWeight: 550, color: 'var(--hig-label-secondary)' }}>
+                  {s.name.length > 18 ? `${s.name.slice(0, 16)}…` : s.name}
                 </span>
-                <span style={{ fontSize: 13.5, fontWeight: 750, color: s.color }}>
+                <span style={{ fontSize: 14, fontWeight: 680, color: s.color }}>
                   {Math.round(val)}%
                 </span>
               </div>
@@ -216,12 +217,12 @@ export default function PredictionOddsChart({
           {activeIdx !== null && primaryPoints[activeIdx] && (
             <span
               style={{
-                fontSize: 10,
-                color: muted,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: 11,
+                color: 'var(--hig-label-tertiary)',
+                fontVariantNumeric: 'tabular-nums',
               }}
             >
-              @ {primaryPoints[activeIdx]!.label}
+              {primaryPoints[activeIdx]!.label}
             </span>
           )}
         </div>
@@ -229,7 +230,14 @@ export default function PredictionOddsChart({
         <div
           role="tablist"
           aria-label="Odds history timeframe"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            padding: 2,
+            borderRadius: 8,
+            background: 'var(--hig-fill-tertiary)',
+          }}
         >
           {INTERVALS.map((tf) => {
             const active = interval === tf.id;
@@ -241,19 +249,17 @@ export default function PredictionOddsChart({
                 aria-selected={active}
                 onClick={() => setInterval(tf.id)}
                 style={{
-                  padding: '2.5px 6px',
-                  borderRadius: 5,
+                  padding: '3px 7px',
+                  borderRadius: 6,
                   border: 'none',
-                  background: active
-                    ? isDark
-                      ? '#272730'
-                      : '#0f172a'
-                    : 'transparent',
-                  color: active ? '#ffffff' : muted,
-                  fontSize: 10,
-                  fontWeight: 650,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  background: active ? 'var(--hig-surface)' : 'transparent',
+                  color: active ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
+                  boxShadow: active ? 'var(--hig-shadow-sm)' : 'none',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  fontVariantNumeric: 'tabular-nums',
                   cursor: 'pointer',
+                  transition: 'all 130ms var(--hig-ease)',
                 }}
               >
                 {tf.label}

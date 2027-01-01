@@ -343,16 +343,162 @@ function adaptEChartsOptionForViewport(
   return opt;
 }
 
+function applyAppleHigThemeToEChartsOption(
+  rawOption: Record<string, any>,
+  isDark: boolean
+): Record<string, any> {
+  if (!rawOption || typeof rawOption !== 'object') return rawOption;
+  const opt: Record<string, any> = { ...rawOption, backgroundColor: 'transparent' };
+
+  const labelPrimary = isDark ? '#f3f5f9' : '#1d1d1f';
+  const labelSecondary = isDark ? '#a6aec0' : '#6e6e73';
+  const splitColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.10)';
+  const axisLineColor = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(60, 60, 67, 0.18)';
+  const sansFont = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
+
+  // Apple HIG frosted tooltip
+  if (opt.tooltip && typeof opt.tooltip === 'object') {
+    opt.tooltip = {
+      ...opt.tooltip,
+      backgroundColor: isDark ? 'rgba(26, 30, 40, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(60, 60, 67, 0.14)',
+      borderWidth: 1,
+      padding: [8, 11],
+      extraCssText: isDark
+        ? 'border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.45);backdrop-filter:blur(12px);'
+        : 'border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.10);backdrop-filter:blur(12px);',
+      textStyle: {
+        ...(opt.tooltip.textStyle || {}),
+        color: labelPrimary,
+        fontFamily: sansFont,
+        fontSize: 12,
+      },
+    };
+  }
+
+  // Clean legend typography
+  if (opt.legend && typeof opt.legend === 'object' && !Array.isArray(opt.legend)) {
+    opt.legend = {
+      ...opt.legend,
+      textStyle: {
+        ...(opt.legend.textStyle || {}),
+        color: labelSecondary,
+        fontFamily: sansFont,
+        fontSize: 11,
+      },
+      pageTextStyle: { color: labelSecondary, fontFamily: sansFont },
+    };
+  }
+
+  // Theme-adapted axes
+  const themeAxis = (axis: any) => {
+    if (!axis || typeof axis !== 'object') return axis;
+    return {
+      ...axis,
+      nameTextStyle: {
+        ...(axis.nameTextStyle || {}),
+        color: labelSecondary,
+        fontFamily: sansFont,
+        fontSize: 10.5,
+      },
+      axisLine: {
+        ...(axis.axisLine || {}),
+        lineStyle: { ...(axis.axisLine?.lineStyle || {}), color: axisLineColor },
+      },
+      axisLabel: {
+        ...(axis.axisLabel || {}),
+        color: labelSecondary,
+        fontFamily: sansFont,
+      },
+      splitLine:
+        axis.splitLine === false
+          ? false
+          : {
+              ...(axis.splitLine || {}),
+              lineStyle: {
+                ...(axis.splitLine?.lineStyle || {}),
+                color: splitColor,
+              },
+            },
+    };
+  };
+  if (Array.isArray(opt.xAxis)) opt.xAxis = opt.xAxis.map(themeAxis);
+  else if (opt.xAxis) opt.xAxis = themeAxis(opt.xAxis);
+  if (Array.isArray(opt.yAxis)) opt.yAxis = opt.yAxis.map(themeAxis);
+  else if (opt.yAxis) opt.yAxis = themeAxis(opt.yAxis);
+
+  // Theme-adapted radar polygon & labels
+  if (opt.radar && typeof opt.radar === 'object' && !Array.isArray(opt.radar)) {
+    opt.radar = {
+      ...opt.radar,
+      axisName: {
+        ...(opt.radar.axisName || {}),
+        color: labelSecondary,
+        fontFamily: sansFont,
+        fontSize: 11,
+        fontWeight: 500,
+      },
+      splitLine: { lineStyle: { color: splitColor } },
+      splitArea: {
+        areaStyle: {
+          color: isDark
+            ? ['rgba(255,255,255,0.015)', 'rgba(255,255,255,0.035)']
+            : ['rgba(118,118,128,0.03)', 'rgba(118,118,128,0.06)'],
+        },
+      },
+      axisLine: { lineStyle: { color: splitColor } },
+    };
+  }
+
+  // Theme-adapted pie / bar / radar / gauge series labels
+  if (Array.isArray(opt.series)) {
+    opt.series = opt.series.map((s: any) => {
+      if (!s || typeof s !== 'object') return s;
+      const type = String(s.type || '').toLowerCase();
+      if (type === 'pie') {
+        return {
+          ...s,
+          itemStyle: {
+            ...(s.itemStyle || {}),
+            borderColor: isDark ? '#1a1e28' : '#ffffff',
+          },
+          label: {
+            ...(s.label || {}),
+            color: labelPrimary,
+            fontFamily: sansFont,
+          },
+          labelLine: {
+            ...(s.labelLine || {}),
+            lineStyle: { color: axisLineColor },
+          },
+        };
+      }
+      if (type === 'gauge') {
+        return {
+          ...s,
+          detail: s.detail ? { ...s.detail, color: labelPrimary, fontFamily: sansFont } : s.detail,
+          title: s.title ? { ...s.title, color: labelSecondary, fontFamily: sansFont } : s.title,
+        };
+      }
+      return s;
+    });
+  }
+
+  return opt;
+}
+
 function EChartsCanvasMount({
   option,
   height,
   isMobile,
+  isDark,
   active,
   onReady,
 }: {
   option: Record<string, any>;
   height: number;
   isMobile: boolean;
+  isDark: boolean;
   active: boolean;
   onReady?: (instance: echarts.ECharts | null) => void;
 }) {
@@ -363,8 +509,13 @@ function EChartsCanvasMount({
 
   const isCompactWidth = isMobile || (measuredWidth > 0 && measuredWidth < 500);
   const responsiveOption = useMemo(
-    () => adaptEChartsOptionForViewport(option, isCompactWidth, measuredWidth),
-    [option, isCompactWidth, measuredWidth]
+    () =>
+      adaptEChartsOptionForViewport(
+        applyAppleHigThemeToEChartsOption(option, isDark),
+        isCompactWidth,
+        measuredWidth
+      ),
+    [option, isDark, isCompactWidth, measuredWidth]
   );
 
   useEffect(() => {
@@ -546,7 +697,7 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
       const dataUrl = chart.getDataURL({
         type: 'png',
         pixelRatio: 2,
-        backgroundColor: '#050506',
+        backgroundColor: theme.isDark ? '#1a1e28' : '#ffffff',
       });
       const link = document.createElement('a');
       link.href = dataUrl;
@@ -555,14 +706,18 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
     } catch {
       // ignore export errors
     }
-  }, [expanded, spec.chartId]);
+  }, [expanded, spec.chartId, theme.isDark]);
 
   const toneColor = (tone?: EChartsStatBadgeClient['tone']): string => {
-    if (tone === 'positive') return '#34d399';
-    if (tone === 'negative') return '#fb7185';
-    if (tone === 'accent') return '#ffffff';
-    return '#cbd5e1';
+    if (tone === 'positive') return 'var(--hig-green)';
+    if (tone === 'negative') return 'var(--hig-red)';
+    if (tone === 'accent') return 'var(--hig-label)';
+    return 'var(--hig-label-secondary)';
   };
+
+  const chartTypeLabel = activeChartType
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
 
   const renderCardHeader = (inModal: boolean) => (
     <div
@@ -570,116 +725,137 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'flex-start',
-        gap: 10,
+        gap: 12,
         flexWrap: 'wrap',
-        paddingBottom: 8,
-        borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
+        paddingBottom: 12,
+        borderBottom: '1px solid var(--hig-separator)',
       }}
     >
-      <div style={{ minWidth: 0 }}>
+      <div style={{ minWidth: 0, flex: '1 1 220px' }}>
         <div
           style={{
-            fontSize: 9,
-            letterSpacing: '0.16em',
-            color: 'rgba(148, 163, 184, 0.78)',
-            textTransform: 'uppercase',
-            marginBottom: 4,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
           }}
         >
-          ECHARTS 6 // {activeChartType.replace(/_/g, ' ').toUpperCase()}
-          {activeVariant && activeVariant !== 'default'
-            ? ` • ${activeVariant.replace(/_/g, ' ').toUpperCase()}`
-            : ''}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span
             style={{
-              fontSize: isMobile ? 11.5 : 12.5,
-              fontWeight: 700,
-              letterSpacing: '0.04em',
-              color: '#ffffff',
-              border: '1px solid rgba(255, 255, 255, 0.28)',
-              padding: '2px 7px',
-              background: 'rgba(255, 255, 255, 0.04)',
+              fontSize: isMobile ? 14.5 : 15.5,
+              fontWeight: 650,
+              letterSpacing: '-0.015em',
+              color: 'var(--hig-label)',
+              lineHeight: 1.3,
               maxWidth: '100%',
               wordBreak: 'break-word',
             }}
           >
-            {spec.title.toUpperCase()}
+            {spec.title}
           </span>
-          {spec.subtitle && (
-            <span style={{ fontSize: 10, color: 'rgba(203, 213, 225, 0.68)' }}>
-              {spec.subtitle}
-            </span>
-          )}
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: 600,
+              padding: '2px 8px',
+              borderRadius: 999,
+              background: 'var(--hig-fill-tertiary)',
+              color: 'var(--hig-label-secondary)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {chartTypeLabel}
+          </span>
         </div>
+        {spec.subtitle && (
+          <div
+            style={{
+              fontSize: 12,
+              color: 'var(--hig-label-secondary)',
+              marginTop: 4,
+              lineHeight: 1.4,
+            }}
+          >
+            {spec.subtitle}
+          </div>
+        )}
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-        {alternateViews.length > 1 &&
-          alternateViews.map((v) => {
-            const isActive = v.id === activeViewId;
-            return (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() => setActiveViewId(v.id)}
-                style={{
-                  background: isActive ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.02)',
-                  border: isActive
-                    ? '1px solid rgba(255, 255, 255, 0.65)'
-                    : '1px solid rgba(255, 255, 255, 0.14)',
-                  color: isActive ? '#ffffff' : 'rgba(148, 163, 184, 0.85)',
-                  borderRadius: 3,
-                  padding: '3px 7px',
-                  fontSize: 9.5,
-                  fontFamily: 'monospace',
-                  fontWeight: 700,
-                  letterSpacing: '0.05em',
-                  cursor: 'pointer',
-                }}
-              >
-                {v.label}
-              </button>
-            );
-          })}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        {alternateViews.length > 1 && (
+          <div
+            role="tablist"
+            aria-label="Chart perspective"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+              padding: 2.5,
+              borderRadius: 9,
+              background: 'var(--hig-fill-tertiary)',
+            }}
+          >
+            {alternateViews.map((v) => {
+              const isActive = v.id === activeViewId;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveViewId(v.id)}
+                  style={{
+                    background: isActive ? 'var(--hig-surface)' : 'transparent',
+                    border: 'none',
+                    color: isActive ? 'var(--hig-label)' : 'var(--hig-label-secondary)',
+                    boxShadow: isActive ? 'var(--hig-shadow-sm)' : 'none',
+                    borderRadius: 6.5,
+                    padding: '4px 9px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    transition: 'all 140ms var(--hig-ease)',
+                  }}
+                >
+                  {v.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <button
           type="button"
           onClick={handleExportPng}
-          title="Export High-Res PNG"
+          title="Export PNG"
           style={{
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: '1px solid rgba(255, 255, 255, 0.24)',
-            color: '#e2e8f0',
-            borderRadius: 3,
-            padding: '3px 7px',
-            fontSize: 9.5,
-            fontFamily: 'monospace',
-            fontWeight: 700,
-            letterSpacing: '0.05em',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
+            color: 'var(--hig-label-secondary)',
+            borderRadius: 8,
+            padding: '5px 9px',
+            fontSize: 11,
+            fontWeight: 600,
             cursor: 'pointer',
           }}
         >
-          PNG ⬇
+          Export
         </button>
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           title={inModal ? 'Close Fullscreen' : 'Expand Diagram'}
           style={{
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: '1px solid rgba(255, 255, 255, 0.24)',
-            color: '#e2e8f0',
-            borderRadius: 3,
-            padding: '3px 7px',
-            fontSize: 9.5,
-            fontFamily: 'monospace',
-            fontWeight: 700,
-            letterSpacing: '0.05em',
+            background: 'var(--hig-surface-secondary)',
+            border: '1px solid var(--hig-separator)',
+            color: 'var(--hig-label)',
+            borderRadius: 8,
+            padding: '5px 9px',
+            fontSize: 11,
+            fontWeight: 600,
             cursor: 'pointer',
           }}
         >
-          {inModal ? 'CLOSE ✕' : 'EXPAND ⤢'}
+          {inModal ? 'Done' : 'Expand'}
         </button>
       </div>
     </div>
@@ -696,25 +872,26 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
           alignItems: 'center',
           gap: 10,
           flexWrap: 'wrap',
-          padding: '6px 10px',
-          background: 'rgba(255, 255, 255, 0.02)',
-          border: '1px solid rgba(255, 255, 255, 0.09)',
-          fontSize: 10,
+          padding: '8px 12px',
+          borderRadius: 12,
+          background: 'var(--hig-surface-secondary)',
+          border: '1px solid var(--hig-separator)',
+          fontSize: 12,
+          fontVariantNumeric: 'tabular-nums',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
           {stats.map((badge, idx) => (
-            <div key={`${badge.label}-${idx}`}>
-              <span style={{ color: '#64748b' }}>{badge.label} // </span>
-              <span style={{ color: toneColor(badge.tone), fontWeight: badge.tone === 'accent' ? 700 : 500 }}>
+            <div key={`${badge.label}-${idx}`} style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6 }}>
+              <span style={{ color: 'var(--hig-label-tertiary)', fontSize: 11 }}>{badge.label}</span>
+              <span style={{ color: toneColor(badge.tone), fontWeight: 650 }}>
                 {badge.value}
               </span>
             </div>
           ))}
         </div>
         {spec.source && (
-          <div style={{ color: '#94a3b8', fontSize: 9.5, marginLeft: 'auto' }}>
-            <span style={{ color: '#64748b' }}>SRC // </span>
+          <div style={{ color: 'var(--hig-label-tertiary)', fontSize: 11, marginLeft: 'auto' }}>
             {spec.source}
           </div>
         )}
@@ -732,58 +909,23 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
           boxSizing: 'border-box',
           width: '100%',
           minWidth: 0,
-          maxWidth: 660,
+          maxWidth: 680,
           overflow: 'hidden',
-          marginTop: 8,
-          marginBottom: 10,
-          background: '#050506',
-          border: theme.isDark
-            ? '1px solid rgba(255, 255, 255, 0.18)'
-            : '1px solid rgba(15, 23, 42, 0.22)',
-          borderRadius: 10,
-          padding: isMobile ? '11px 11px 10px' : '14px 16px 12px',
-          boxShadow: theme.isDark
-            ? isMobile
-              ? '0 10px 26px rgba(0, 0, 0, 0.65)'
-              : '0 20px 48px rgba(0, 0, 0, 0.78), inset 0 0 0 1px rgba(255, 255, 255, 0.04)'
-            : isMobile
-              ? '0 6px 18px rgba(15, 23, 42, 0.14)'
-              : '0 10px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08)',
+          marginTop: 10,
+          marginBottom: 12,
+          background: 'var(--hig-surface)',
+          border: '1px solid var(--hig-separator)',
+          borderRadius: 18,
+          padding: isMobile ? '14px 14px 12px' : '18px 20px 14px',
+          boxShadow: 'var(--hig-shadow-sm)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
+          gap: 12,
           cursor: 'default',
-          fontFamily: 'monospace',
-          color: '#f8fafc',
+          fontFamily: 'var(--iw-font-sans)',
+          color: 'var(--hig-label)',
         }}
       >
-        <span
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            top: 4,
-            left: 6,
-            fontSize: 9,
-            color: 'rgba(255, 255, 255, 0.34)',
-            pointerEvents: 'none',
-          }}
-        >
-          +
-        </span>
-        <span
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            top: 4,
-            right: 6,
-            fontSize: 9,
-            color: 'rgba(255, 255, 255, 0.34)',
-            pointerEvents: 'none',
-          }}
-        >
-          +
-        </span>
-
         {renderCardHeader(false)}
         {renderTelemetryStrip()}
 
@@ -791,6 +933,7 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
           option={activeOption}
           height={baseHeight}
           isMobile={isMobile}
+          isDark={theme.isDark}
           active={isNearViewport && !expanded}
           onReady={handleInlineReady}
         />
@@ -802,16 +945,17 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
             alignItems: 'center',
             flexWrap: 'wrap',
             gap: 6,
-            fontSize: 8.5,
-            letterSpacing: '0.12em',
-            color: 'rgba(148, 163, 184, 0.62)',
-            textTransform: 'uppercase',
-            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-            paddingTop: 5,
+            fontSize: 11,
+            color: 'var(--hig-label-tertiary)',
+            borderTop: '1px solid var(--hig-separator)',
+            paddingTop: 8,
           }}
         >
-          <span>APACHE ECHARTS 6 // INTERACTIVE CANVAS</span>
-          <span>{isMobile ? 'TAP TO INSPECT' : 'HOVER TO INSPECT'}{alternateViews.length > 1 ? ' • SWITCH VIEWS ABOVE' : ''}</span>
+          <span>Interactive Analytics · Apache ECharts</span>
+          <span>
+            {isMobile ? 'Tap to inspect' : 'Hover to inspect'}
+            {alternateViews.length > 1 ? ' · Switch perspectives above' : ''}
+          </span>
         </div>
       </div>
 
@@ -827,41 +971,42 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
               position: 'fixed',
               inset: 0,
               zIndex: 9995,
-              background: 'rgba(0, 0, 0, 0.84)',
-              backdropFilter: 'blur(10px)',
-              WebkitBackdropFilter: 'blur(10px)',
+              background: theme.isDark ? 'rgba(0, 0, 0, 0.62)' : 'rgba(0, 0, 0, 0.28)',
+              backdropFilter: 'blur(16px)',
+              WebkitBackdropFilter: 'blur(16px)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              padding: isMobile ? 10 : 28,
+              padding: isMobile ? 12 : 28,
+              fontFamily: 'var(--iw-font-sans)',
             }}
           >
             <div
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: '100%',
-                maxWidth: 1060,
+                maxWidth: 1020,
                 maxHeight: '92dvh',
                 overflowY: 'auto',
                 boxSizing: 'border-box',
-                background: '#050506',
-                border: '1px solid rgba(255, 255, 255, 0.24)',
-                borderRadius: 12,
-                padding: isMobile ? 12 : 20,
-                boxShadow: '0 32px 96px rgba(0, 0, 0, 0.9)',
+                background: 'var(--hig-surface)',
+                border: '1px solid var(--hig-separator)',
+                borderRadius: 22,
+                padding: isMobile ? 16 : 24,
+                boxShadow: 'var(--hig-shadow-sheet)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 12,
-                fontFamily: 'monospace',
-                color: '#f8fafc',
+                gap: 14,
+                color: 'var(--hig-label)',
               }}
             >
               {renderCardHeader(true)}
               {renderTelemetryStrip()}
               <EChartsCanvasMount
                 option={activeOption}
-                height={isMobile ? 340 : 540}
+                height={isMobile ? 340 : 520}
                 isMobile={isMobile}
+                isDark={theme.isDark}
                 active={expanded}
                 onReady={handleModalReady}
               />

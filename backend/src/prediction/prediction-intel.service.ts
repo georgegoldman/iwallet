@@ -3,6 +3,10 @@ import { listPredictionMarketsFromDb } from '../db.js';
 import { gatherStructuredNewsSentiment } from '../market-research/news-sentiment.service.js';
 import { computeMarketOddsSnapshot } from './prediction.service.js';
 import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
+import {
+  buildEChartsVisualizationSpec,
+  sanitizeEChartsJsonValue,
+} from '../visualization/echarts-diagram.engine.js';
 
 export type PredictionChainVenue = 'polymarket' | 'sui' | 'stellar' | 'solana';
 export type TraderGrade = 'S' | 'A' | 'B' | 'C' | 'D';
@@ -142,6 +146,17 @@ export interface MarketMarqueeItem {
   clobTokenId?: string | null;
   noClobTokenId?: string | null;
   yesProbabilityPct?: number | null;
+  marketId?: string | null;
+  slug?: string | null;
+  question?: string | null;
+  category?: string | null;
+  yesPriceCents?: number | null;
+  noPriceCents?: number | null;
+  yesPayoutMultiplier?: number | null;
+  noPayoutMultiplier?: number | null;
+  liquidityUsd?: number | null;
+  volume24hUsd?: number | null;
+  riskLevel?: RiskLevel | null;
   aiPrompt: string;
   timestamp: string;
 }
@@ -552,15 +567,15 @@ export class PredictionIntelService {
       let events: any[] = [];
       if (cleanSearch) {
         const searchUrl = `${POLYMARKET_GAMMA_BASE}/public-search?q=${encodeURIComponent(cleanSearch)}`;
-        const res = await fetch(searchUrl, { signal: AbortSignal.timeout(6_500) });
+        const res = await fetch(searchUrl, { signal: AbortSignal.timeout(12_000) });
         if (res.ok) {
           const json = (await res.json()) as { events?: any[] };
           events = Array.isArray(json?.events) ? json.events : [];
         }
       }
       if (events.length === 0) {
-        const listUrl = `${POLYMARKET_GAMMA_BASE}/events?active=true&closed=false&order=volume24hr&ascending=false&limit=${Math.min(40, Math.max(limit * 2, 24))}`;
-        const res = await fetch(listUrl, { signal: AbortSignal.timeout(6_500) });
+        const listUrl = `${POLYMARKET_GAMMA_BASE}/events?active=true&closed=false&order=volume24hr&ascending=false&limit=${Math.min(20, Math.max(limit + 4, 12))}`;
+        const res = await fetch(listUrl, { signal: AbortSignal.timeout(12_000) });
         if (res.ok) {
           const json = await res.json();
           events = Array.isArray(json) ? json : [];
@@ -578,7 +593,9 @@ export class PredictionIntelService {
         );
         if (filtered.length > 0) rows = filtered;
       }
-      this.polymarketCache = { fetchedAtMs: Date.now(), key: cacheKey, rows };
+      if (rows.length > 0) {
+        this.polymarketCache = { fetchedAtMs: Date.now(), key: cacheKey, rows };
+      }
       return rows;
     } catch {
       return this.polymarketCache?.rows || [];
@@ -926,15 +943,23 @@ export class PredictionIntelService {
   }
 
   /**
-   * Builds a rich Polymarket-style Apache ECharts 6 probability trajectory visualization spec
-   * so the AI agent renders an interactive chart directly inside chat whenever a bettor looks up a bet.
+   * Builds a context-driven Apache ECharts 6 visualization spec for prediction market analysis:
+   * - Multi-outcome bracket (3+ outcomes) -> Primary: horizontal ranked bar of outcomes,
+   *   with alternate tabs for Live Odds History (line) and 6-Factor Risk Profile (radar).
+   * - Binary market WITH live Polymarket Data API v2 ticks -> Primary: live probability trajectory (line),
+   *   with alternate tabs for 6-Factor Risk Profile (radar) and YES vs NO Implied Odds (bar).
+   * - Binary market WITHOUT live multi-point history -> Primary: 6-Factor Risk Profile (radar),
+   *   with alternate tabs for YES vs NO Implied Odds (bar) and 24h Trend (line).
    */
   buildPredictionOddsVisualizationSpec(
     market: GradedPredictionMarket,
     history: PredictionOddsHistoryResult
   ): Record<string, any> {
-    const primary = history.series[0];
-    const categories = primary ? primary.points.map((p) => p.label) : [];
+    const primaryHistory = history.series[0];
+    const hasLiveHistory =
+      history.source === 'polymarket_v2' &&
+      Boolean(primaryHistory && primaryHistory.points.length >= 3);
+    const categories = primaryHistory ? primaryHistory.points.map((p) => p.label) : [];
     const echartsSeries = history.series.map((s, idx) => ({
       name: `${s.name} (${s.latestPct}%)`,
       type: 'line',
@@ -952,8 +977,8 @@ export class PredictionIntelService {
                 x2: 0,
                 y2: 1,
                 colorStops: [
-                  { offset: 0, color: 'rgba(59, 130, 246, 0.16)' },
-                  { offset: 1, color: 'rgba(59, 130, 246, 0.0)' },
+                  { offset: 0, color: 'rgba(36, 138, 61, 0.16)' },
+                  { offset: 1, color: 'rgba(36, 138, 61, 0.0)' },
                 ],
               },
             }
@@ -963,72 +988,179 @@ export class PredictionIntelService {
         show: true,
         formatter: `{a|${s.name}} {b|${s.latestPct}%}`,
         rich: {
-          a: { fontSize: 10, color: '#94a3b8', fontWeight: 600 },
+          a: { fontSize: 10, color: '#86868b', fontWeight: 600 },
           b: { fontSize: 12, color: s.color, fontWeight: 700 },
         },
       },
     }));
 
+    const lineOption: Record<string, any> = {
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'line' },
+      },
+      legend: {
+        top: 4,
+        left: 8,
+        textStyle: { fontSize: 11 },
+      },
+      grid: { left: 16, right: 92, top: 36, bottom: 28, containLabel: true },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: categories,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { fontSize: 10 },
+      },
+      yAxis: {
+        type: 'value',
+        position: 'right',
+        min: 0,
+        max: 100,
+        interval: 25,
+        axisLabel: { formatter: '{value}%', fontSize: 10 },
+        splitLine: { lineStyle: { type: 'dashed', opacity: 0.25 } },
+      },
+      series: echartsSeries,
+    };
+
+    // Context-matched 6-Factor Quantitative Risk & Edge Radar
+    const factors = market.grading.factors;
+    const radarSpec = buildEChartsVisualizationSpec({
+      chartType: 'radar',
+      title: market.question,
+      subtitle: `6-Factor Quantitative Score · Grade ${market.grading.grade} (${market.grading.overallScore}/100)`,
+      source: 'iWallet Quantitative Grading Engine',
+      radarIndicators: [
+        { name: 'Liquidity', max: 100 },
+        { name: 'Momentum', max: 100 },
+        { name: 'Asymmetry', max: 100 },
+        { name: 'Timing', max: 100 },
+        { name: 'Spread', max: 100 },
+        { name: 'Clarity', max: 100 },
+      ],
+      radarSeries: [
+        {
+          name: `Grade ${market.grading.grade} (${market.grading.overallScore}/100)`,
+          values: [
+            factors.liquidityDepth,
+            factors.momentumVelocity,
+            factors.asymmetricPayoff,
+            factors.timeUrgency,
+            factors.spreadEfficiency,
+            factors.clarityAndRisk,
+          ],
+          color: market.grading.riskLevel === 'LOW' ? '#248a3d' : '#0071e3',
+        },
+      ],
+    });
+
+    // Context-matched Outcome Odds Horizontal Bar (ranked multi-outcome contenders OR binary YES vs NO)
+    const isMulti = market.isMultiOutcome && market.outcomes.length >= 3;
+    const outcomeBarItems = isMulti
+      ? [...market.outcomes]
+          .sort((a, b) => b.probabilityPct - a.probabilityPct)
+          .slice(0, 8)
+          .map((o, idx) => ({
+            name: o.label.slice(0, 26),
+            value: o.probabilityPct,
+            color: idx === 0 ? '#248a3d' : idx === 1 ? '#0071e3' : '#6366f1',
+          }))
+      : [
+          {
+            name: `YES (${market.grading.kelly.yesPayoutMultiplier}x)`,
+            value: market.yesProbabilityPct,
+            color: '#248a3d',
+          },
+          {
+            name: `NO (${market.grading.kelly.noPayoutMultiplier}x)`,
+            value: market.noProbabilityPct,
+            color: '#d70015',
+          },
+        ];
+
+    const outcomeBarSpec = buildEChartsVisualizationSpec({
+      chartType: 'bar',
+      variant: 'horizontal',
+      title: market.question,
+      subtitle: isMulti ? 'Ranked Contender Probabilities (%)' : 'Implied YES vs NO Probability (%)',
+      unit: '%',
+      xAxisLabel: 'Implied Probability (%)',
+      source: 'Polymarket Live Orderbook',
+      items: outcomeBarItems,
+    });
+
+    const summaryStats = [
+      { label: 'YES Odds', value: `${market.yesProbabilityPct}%`, tone: 'positive' },
+      { label: 'NO Odds', value: `${market.noProbabilityPct}%`, tone: 'neutral' },
+      {
+        label: 'Grade',
+        value: `${market.grading.grade} (${market.grading.overallScore}/100)`,
+        tone: market.grading.riskLevel === 'LOW' ? 'positive' : 'accent',
+      },
+      {
+        label: '24h Vol',
+        value:
+          market.volume24hUsd >= 1_000_000
+            ? `$${(market.volume24hUsd / 1_000_000).toFixed(1)}M`
+            : `$${Math.round(market.volume24hUsd / 1000)}K`,
+        tone: 'accent',
+      },
+    ];
+
+    const lineView = {
+      id: 'pred:odds-history',
+      label: hasLiveHistory ? 'Odds History' : '24h Trend',
+      chartType: 'line' as const,
+      variant: 'smoothed' as const,
+      option: sanitizeEChartsJsonValue(lineOption) as Record<string, any>,
+    };
+    const radarView = {
+      id: 'pred:risk-radar',
+      label: '6-Factor Risk',
+      chartType: 'radar' as const,
+      variant: 'default' as const,
+      option: sanitizeEChartsJsonValue(radarSpec.echartsOption) as Record<string, any>,
+    };
+    const outcomeBarView = {
+      id: 'pred:outcome-odds',
+      label: isMulti ? 'Outcome Odds' : 'Implied Odds',
+      chartType: 'bar' as const,
+      variant: 'horizontal' as const,
+      option: sanitizeEChartsJsonValue(outcomeBarSpec.echartsOption) as Record<string, any>,
+    };
+
+    // Deterministic primary selection based strictly on the analytical context of THIS market:
+    const orderedViews = isMulti
+      ? [outcomeBarView, lineView, radarView]
+      : hasLiveHistory
+        ? [lineView, radarView, outcomeBarView]
+        : [radarView, outcomeBarView, lineView];
+
+    const primaryView = orderedViews[0]!;
+    const contextSubtitle = isMulti
+      ? `${market.chainLabel} · ${market.outcomes.length} outcomes ranked by implied odds · Grade ${market.grading.grade}`
+      : hasLiveHistory
+        ? `${market.chainLabel} · ${history.interval.toUpperCase()} live probability trajectory · Grade ${market.grading.grade} (${market.grading.riskLevel} Risk)`
+        : `${market.chainLabel} · 6-factor quantitative risk profile · Grade ${market.grading.grade} (${market.grading.riskLevel} Risk)`;
+
     return {
       kind: 'echarts_visualization',
       chartId: `pred-odds-${market.id}-${Date.now().toString(36)}`,
-      chartType: 'line',
-      variant: 'smooth_line',
+      chartType: primaryView.chartType,
+      variant: primaryView.variant,
       title: market.question,
-      subtitle: `${market.chainLabel} · Grade ${market.grading.grade} (${market.grading.riskLevel} Risk) · ${history.interval.toUpperCase()} Probability History`,
+      subtitle: contextSubtitle,
       unit: '%',
       source:
         history.source === 'polymarket_v2'
           ? 'Polymarket Live Data API v2'
-          : 'iWallet On-Chain Odds Engine',
-      heightHint: 290,
-      summaryStats: [
-        { label: 'YES Odds', value: `${market.yesProbabilityPct}%`, tone: 'positive' },
-        { label: 'NO Odds', value: `${market.noProbabilityPct}%`, tone: 'neutral' },
-        {
-          label: 'Grade',
-          value: `${market.grading.grade} (${market.grading.overallScore}/100)`,
-          tone: market.grading.riskLevel === 'LOW' ? 'positive' : 'warning',
-        },
-        {
-          label: '24h Vol',
-          value:
-            market.volume24hUsd >= 1_000_000
-              ? `$${(market.volume24hUsd / 1_000_000).toFixed(1)}M`
-              : `$${Math.round(market.volume24hUsd / 1000)}K`,
-          tone: 'accent',
-        },
-      ],
-      echartsOption: {
-        tooltip: {
-          trigger: 'axis',
-          axisPointer: { type: 'line' },
-        },
-        legend: {
-          top: 4,
-          left: 8,
-          textStyle: { fontSize: 11 },
-        },
-        grid: { left: 16, right: 92, top: 36, bottom: 28, containLabel: true },
-        xAxis: {
-          type: 'category',
-          boundaryGap: false,
-          data: categories,
-          axisLine: { show: false },
-          axisTick: { show: false },
-          axisLabel: { fontSize: 10 },
-        },
-        yAxis: {
-          type: 'value',
-          position: 'right',
-          min: 0,
-          max: 100,
-          interval: 25,
-          axisLabel: { formatter: '{value}%', fontSize: 10 },
-          splitLine: { lineStyle: { type: 'dashed', opacity: 0.25 } },
-        },
-        series: echartsSeries,
-      },
+          : 'Polymarket · iWallet Quantitative Grading',
+      heightHint: 295,
+      summaryStats,
+      echartsOption: primaryView.option,
+      alternateViews: orderedViews,
       generatedAt: new Date().toISOString(),
     };
   }
@@ -1415,19 +1547,20 @@ export class PredictionIntelService {
     }
 
     const nowIso = new Date().toISOString();
-    const [predRes, perps, suiNews, stellarNews] = await Promise.all([
-      this.listGradedPredictionMarkets({ sortBy: 'volume24h', limit: 6 }).catch(() => null),
-      this.getLiveMultiChainPerps({ limit: 8 }).catch(() => []),
+    const [predRes, suiNews, stellarNews, btcNews] = await Promise.all([
+      this.listGradedPredictionMarkets({ venue: 'polymarket', sortBy: 'volume24h', limit: 10 }).catch(() => null),
       gatherStructuredNewsSentiment({ asset: 'SUI', useLlmScoring: false }).catch(() => null),
       gatherStructuredNewsSentiment({ asset: 'XLM', useLlmScoring: false }).catch(() => null),
+      gatherStructuredNewsSentiment({ asset: 'BTC', useLlmScoring: false }).catch(() => null),
     ]);
 
     const items: MarketMarqueeItem[] = [];
 
-    // 1. Breaking News Headlines (Sui & Stellar primary focus!)
+    // 1. Live Breaking News Headlines (Market & Ecosystem Coverage)
     const seenHeadlines = new Set<string>();
     const combinedHeadlines = [
       ...(suiNews?.headlines || []).slice(0, 3).map((h) => ({ ...h, chain: 'sui' as const })),
+      ...(btcNews?.headlines || []).slice(0, 3).map((h) => ({ ...h, chain: 'global' as const })),
       ...(stellarNews?.headlines || []).slice(0, 3).map((h) => ({ ...h, chain: 'stellar' as const })),
     ];
     for (const h of combinedHeadlines) {
@@ -1439,25 +1572,25 @@ export class PredictionIntelService {
         kind: 'headline',
         chain: h.chain,
         badge: h.impact === 'high' ? 'BREAKING' : 'NEWS',
-        title: h.title.length > 78 ? `${h.title.slice(0, 75)}…` : h.title,
+        title: h.title.length > 82 ? `${h.title.slice(0, 79)}…` : h.title,
         metric: h.source,
-        deltaText: h.polarity > 0.15 ? 'BULLISH' : h.polarity < -0.15 ? 'BEARISH' : 'LIVE',
+        deltaText: h.polarity > 0.15 ? 'Bullish' : h.polarity < -0.15 ? 'Bearish' : 'Live',
         deltaPositive: h.polarity > 0.15 ? true : h.polarity < -0.15 ? false : null,
         grade: null,
         severity: h.impact === 'high' ? 'high' : 'info',
         url: h.url || null,
-        aiPrompt: `Analyze how this headline impacts the market and my trades: "${h.title}"`,
+        aiPrompt: `Analyze this news headline, its market impact, and whether any related Polymarket bets are mispriced: "${h.title}"`,
         timestamp: h.publishedAt || nowIso,
       });
     }
 
-    // 2. Top Graded On-Chain Prediction Markets
-    for (const m of (predRes?.markets || []).slice(0, 5)) {
-      const shortQ = m.question.length > 54 ? `${m.question.slice(0, 51)}…` : m.question;
+    // 2. Top Graded Live Polymarket Bets (Direct Platform Payment & AI Analysis)
+    for (const m of (predRes?.markets || []).slice(0, 8)) {
+      const shortQ = m.question.length > 62 ? `${m.question.slice(0, 59)}…` : m.question;
       items.push({
         id: `pred-${m.id}`,
         kind: 'prediction',
-        chain: m.venue === 'solana' ? 'global' : m.venue,
+        chain: 'polymarket',
         badge: 'BET',
         title: shortQ,
         metric: `YES ${m.yesPriceCents}¢ (${m.grading.kelly.yesPayoutMultiplier}x)`,
@@ -1472,47 +1605,35 @@ export class PredictionIntelService {
         clobTokenId: m.clobTokenId || null,
         noClobTokenId: m.noClobTokenId || null,
         yesProbabilityPct: m.yesProbabilityPct,
-        aiPrompt: `Analyze the risk, chances, and Kelly stake sizing for prediction market "${m.question}" and show me how to place a bet.`,
+        marketId: m.id,
+        slug: m.slug,
+        question: m.question,
+        category: m.category,
+        yesPriceCents: m.yesPriceCents,
+        noPriceCents: m.noPriceCents,
+        yesPayoutMultiplier: m.grading.kelly.yesPayoutMultiplier,
+        noPayoutMultiplier: m.grading.kelly.noPayoutMultiplier,
+        liquidityUsd: m.liquidityUsd,
+        volume24hUsd: m.volume24hUsd,
+        riskLevel: m.grading.riskLevel,
+        aiPrompt: `Analyze the odds, 6-factor risk grade, related news, and Kelly stake sizing for Polymarket bet "${m.question}" and prepare a Polymarket bet ticket.`,
         timestamp: nowIso,
       });
     }
 
-    // 3. Live Perps Mark Prices & Funding Movers (deduplicated by symbol)
-    const seenPerpSym = new Set<string>();
-    for (const p of perps) {
-      if (seenPerpSym.has(p.symbol)) continue;
-      seenPerpSym.add(p.symbol);
-      items.push({
-        id: `perp-${p.symbol}`,
-        kind: 'perp',
-        chain: p.chain === 'hyperliquid' ? 'global' : p.chain,
-        badge: 'PERPS',
-        title: `${p.symbol} · ${p.protocolLabel.split(' ')[0]}`,
-        metric: `$${p.markPriceUsd >= 100 ? p.markPriceUsd.toLocaleString('en-US', { maximumFractionDigits: 1 }) : p.markPriceUsd.toFixed(3)}`,
-        deltaText: `${p.change24hPct >= 0 ? '+' : ''}${p.change24hPct.toFixed(2)}%`,
-        deltaPositive: p.change24hPct >= 0,
-        grade: p.grade,
-        severity: Math.abs(p.change24hPct) >= 6 ? 'warning' : 'info',
-        url: null,
-        aiPrompt: `Show live perps funding, risk analysis, and liquidation levels for ${p.symbol} on ${p.chain}.`,
-        timestamp: nowIso,
-      });
-      if (seenPerpSym.size >= 5) break;
-    }
-
-    // Interleave headline -> prediction -> perp for classic pro financial TV ticker rhythm!
+    // Interleave News -> Polymarket Bet cleanly (solely News & Bets — zero perps noise)
     const headlines = items.filter((i) => i.kind === 'headline');
     const preds = items.filter((i) => i.kind === 'prediction');
-    const perpItems = items.filter((i) => i.kind === 'perp');
     const interleaved: MarketMarqueeItem[] = [];
-    const maxLen = Math.max(headlines.length, preds.length, perpItems.length);
+    const maxLen = Math.max(headlines.length, preds.length);
     for (let i = 0; i < maxLen; i += 1) {
       if (headlines[i]) interleaved.push(headlines[i]!);
       if (preds[i]) interleaved.push(preds[i]!);
-      if (perpItems[i]) interleaved.push(perpItems[i]!);
     }
 
-    this.marqueeCache = { fetchedAtMs: Date.now(), items: interleaved };
+    if (interleaved.length > 0) {
+      this.marqueeCache = { fetchedAtMs: Date.now(), items: interleaved };
+    }
     return {
       ok: true,
       items: interleaved,

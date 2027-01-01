@@ -2,11 +2,17 @@ import { z } from 'zod';
 import { predictionMarketServiceSingleton } from '../../prediction/prediction.service.js';
 import { predictionIntelServiceSingleton } from '../../prediction/prediction-intel.service.js';
 import {
+  listPolymarketBetsForPrincipal,
+  preparePolymarketBet,
+} from '../../prediction/polymarket-bet.service.js';
+import { getAuthPrincipalKey } from '../../auth/user-context.js';
+import { getPolymarketPlatformFeeBps, getPolymarketPlatformFeePct } from '../../utils/constants.js';
+import {
   asStructuredError,
   asStructuredOk,
   withMcpIdempotency,
 } from './envelope.js';
-import { defineTool, type McpToolDefinition } from './types.js';
+import { asText, defineTool, type McpToolDefinition } from './types.js';
 
 const SERVER = 'prediction' as const;
 
@@ -46,30 +52,36 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
         const intel = await predictionIntelServiceSingleton.listGradedPredictionMarkets({
           category: args.category,
           search: args.search,
-          venue: args.venue,
+          venue: args.venue === 'all' ? 'polymarket' : args.venue,
           sortBy: args.sortBy,
           limit: args.limit,
         });
         const suiNative = args.includeResolved
           ? await predictionMarketServiceSingleton.listMarkets(args).catch(() => null)
           : null;
+        const feeBps = getPolymarketPlatformFeeBps();
+        const feePct = getPolymarketPlatformFeePct();
         return asStructuredOk(
           { server: SERVER, tool: 'list_prediction_markets', startedAtMs },
           {
             ...intel,
+            polymarketFeeBps: feeBps,
+            polymarketFeePct: feePct,
             predictionBoard: {
               kind: 'prediction_market_board',
               title: args.search
-                ? `Prediction Markets · "${args.search}"`
+                ? `Polymarket Bets · "${args.search}"`
                 : args.category && args.category !== 'all'
-                  ? `Top ${args.category} Prediction Markets`
-                  : 'Intelligent On-Chain Prediction Markets',
-              subtitle: `Scanned ${intel.totalScanned} active markets · Graded on liquidity, momentum, asymmetry, urgency, spread & risk`,
+                  ? `Top ${args.category} Polymarket Bets`
+                  : 'Polymarket Betting Markets',
+              subtitle: `Scanned ${intel.totalScanned} active Polymarket markets · Pay directly from your iWallet vault (${feePct}% platform fee)`,
               search: intel.search,
               category: intel.category,
               sortBy: intel.sortBy,
               topCategories: intel.topCategories,
               markets: intel.markets,
+              polymarketFeeBps: feeBps,
+              polymarketFeePct: feePct,
               asOf: intel.asOf,
             },
             ...(suiNative ? { suiNative } : {}),
@@ -116,10 +128,14 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
             }
           );
         }
+        const feeBps = getPolymarketPlatformFeeBps();
+        const feePct = getPolymarketPlatformFeePct();
         return asStructuredOk(
           { server: SERVER, tool: 'analyze_prediction_market', startedAtMs },
           {
             ...analyzed,
+            polymarketFeeBps: feeBps,
+            polymarketFeePct: feePct,
             predictionBoard: {
               kind: 'prediction_market_board',
               title: `Bet Intelligence · Grade ${analyzed.market.grading.grade}`,
@@ -132,6 +148,8 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
               featuredMarketId: analyzed.market.id,
               initialOddsHistory: analyzed.oddsHistory,
               relatedNewsHeadlines: analyzed.relatedNewsHeadlines,
+              polymarketFeeBps: feeBps,
+              polymarketFeePct: feePct,
               asOf: new Date().toISOString(),
             },
             oddsChart: analyzed.oddsChart,
@@ -199,9 +217,79 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       const startedAtMs = Date.now();
       try {
         const res = await predictionMarketServiceSingleton.getMyPositions(user, includeRedeemed);
-        return asStructuredOk({ server: SERVER, tool: 'get_my_prediction_positions', startedAtMs }, res);
+        const polymarketBets = listPolymarketBetsForPrincipal(getAuthPrincipalKey(user), 20);
+        return asStructuredOk(
+          { server: SERVER, tool: 'get_my_prediction_positions', startedAtMs },
+          { ...res, polymarketBets }
+        );
       } catch (err) {
         return asStructuredError({ server: SERVER, tool: 'get_my_prediction_positions', startedAtMs }, 'Error loading prediction positions', err);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'place_polymarket_bet',
+    title: 'Place Polymarket Bet Directly from iWallet Vault',
+    agent: 'prediction',
+    mcpServer: SERVER,
+    risk: 'F',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Routes a live Polymarket prediction bet (YES, NO, or named contender) directly from the user’s iWallet Sui or Stellar vault via NEAR Intents Polygon USDC settlement, transparently calculating and collecting iWallet’s platform fee cut on-chain and preparing a 1-tap bet payment checkout on screen.',
+    schema: {
+      marketRef: z
+        .string()
+        .min(1)
+        .describe('Polymarket market ID, slug, or question (e.g. "Heat vs. Thunder" or slug)'),
+      outcome: z
+        .string()
+        .default('YES')
+        .describe('Chosen side or outcome contender: "YES", "NO", or multi-outcome label'),
+      amountUsd: z
+        .number()
+        .min(1)
+        .max(100_000)
+        .describe('Total gross stake in USD paid from the user’s iWallet vault (includes iWallet fee cut)'),
+      fundingChain: z
+        .enum(['auto', 'sui', 'stellar'])
+        .default('auto')
+        .describe('Vault rail to pay from ("auto" picks the best funded vault automatically)'),
+      fundingAsset: z
+        .string()
+        .optional()
+        .describe('Optional preferred funding token (e.g. "USDC", "SUI", "XLM", "LOFI")'),
+      polygonAddress: z
+        .string()
+        .optional()
+        .describe('Optional 0x... Polygon address override for Polymarket settlement'),
+      slippageBps: z.number().int().min(50).max(300).default(100).optional(),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const prepared = await preparePolymarketBet({
+          user,
+          marketRef: args.marketRef,
+          outcome: args.outcome,
+          amountUsd: args.amountUsd,
+          fundingChain: args.fundingChain,
+          fundingAsset: args.fundingAsset,
+          polygonAddress: args.polygonAddress,
+          slippageBps: args.slippageBps,
+        });
+        return asText(prepared);
+      } catch (err) {
+        return asStructuredError(
+          { server: SERVER, tool: 'place_polymarket_bet', startedAtMs },
+          'Error preparing Polymarket bet',
+          err
+        );
       }
     },
   }),
