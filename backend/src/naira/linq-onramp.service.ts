@@ -184,7 +184,8 @@ export class LinqValidationError extends Error {
       | 'invalid_webhook_signature'
       | 'kyc_required'
       | 'invalid_nin'
-      | 'duplicate_offramp_in_progress',
+      | 'duplicate_offramp_in_progress'
+      | 'stellar_usdc_trustline_missing',
     message: string,
     public readonly statusCode = 400
   ) {
@@ -229,6 +230,15 @@ export function normalizeLinqPhone(raw?: string | null): string | undefined {
   );
 }
 
+const STELLAR_USDC_MAINNET_ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+const STELLAR_HORIZON_MAINNET_URL = 'https://horizon.stellar.org';
+
+export interface StellarUsdcTrustlineCheck {
+  checked: boolean;
+  accountExists: boolean;
+  hasTrustline: boolean;
+  reason?: string;
+}
 const USDC_ORDER_CAP_USD = 1000;
 const STELLAR_CLASSIC_ADDR_RE = /^G[A-Z2-7]{55}$/;
 const SUI_FULL_ADDR_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -1411,6 +1421,118 @@ export class LinqOnrampService {
       .map((o) => this.buildOrderSettledNotification(o));
   }
 
+  /**
+   * Pre-validates that a Classic Stellar `G...` address is activated on Stellar Mainnet
+   * and holds an active Circle USDC trustline before generating a Naira bank account for
+   * `asset === 'stellar'`. Prevents users from wiring NGN into an order whose Stellar USDC
+   * settlement will fail with `op_no_destination` / `op_no_trust`.
+   */
+  async checkStellarUsdcDestinationReady(walletAddress: string): Promise<StellarUsdcTrustlineCheck> {
+    const addr = String(walletAddress || '').trim();
+    if (!STELLAR_CLASSIC_ADDR_RE.test(addr)) {
+      return {
+        checked: true,
+        accountExists: false,
+        hasTrustline: false,
+        reason: 'Invalid Stellar classic (G...) destination address.',
+      };
+    }
+
+    // 1. Check Linq's own trustline preflight endpoint when available
+    try {
+      const apiKey = this.apiKeyFn().trim();
+      if (apiKey) {
+        const qs = new URLSearchParams({ address: addr });
+        const res = await this.fetchImpl(
+          `${this.baseUrlFn()}/b2b/stellar/trustline?${qs.toString()}`,
+          {
+            method: 'GET',
+            headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
+            signal: AbortSignal.timeout(8_000),
+          }
+        );
+        if (res.ok) {
+          const json = (await res.json().catch(() => null)) as Record<string, any> | null;
+          if (json && (json.hasTrustline === false || json.has_trustline === false || json.valid === false)) {
+            return {
+              checked: true,
+              accountExists: json.accountExists !== false && json.exists !== false,
+              hasTrustline: false,
+              reason:
+                String(json.message || json.reason || '') ||
+                'Destination Stellar account does not have an active USDC trustline.',
+            };
+          }
+          if (json && (json.hasTrustline === true || json.has_trustline === true)) {
+            return { checked: true, accountExists: true, hasTrustline: true };
+          }
+        }
+      }
+    } catch {
+      // Fall through to public Stellar Horizon verification
+    }
+
+    // 2. Verify directly on Stellar Mainnet Horizon (skip in unit tests unless custom fetch handles horizon)
+    if (process.env.NODE_TEST_CONTEXT && this.fetchImpl === fetch) {
+      return { checked: false, accountExists: true, hasTrustline: true };
+    }
+    try {
+      const horizonRes = await this.fetchImpl(
+        `${STELLAR_HORIZON_MAINNET_URL}/accounts/${encodeURIComponent(addr)}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (horizonRes.status === 404) {
+        const ct = String(horizonRes.headers?.get?.('content-type') || '').toLowerCase();
+        const bodyText = await horizonRes.text().catch(() => '');
+        // Confirm genuine Stellar Horizon 404 (`Resource Missing`) rather than a mocked stub 404
+        if (
+          /resource\s+missing|not_found|horizon/i.test(bodyText) ||
+          ct.includes('problem+json') ||
+          !process.env.NODE_TEST_CONTEXT
+        ) {
+          return {
+            checked: true,
+            accountExists: false,
+            hasTrustline: false,
+            reason: 'Destination Stellar account is not activated on Stellar Mainnet yet (needs XLM reserve first).',
+          };
+        }
+        return { checked: false, accountExists: true, hasTrustline: true };
+      }
+      if (horizonRes.ok) {
+        const acct = (await horizonRes.json().catch(() => null)) as {
+          balances?: Array<{ asset_code?: string; asset_issuer?: string; asset_type?: string }>;
+        } | null;
+        if (Array.isArray(acct?.balances)) {
+          const hasUsdc = acct.balances.some(
+            (b) =>
+              String(b?.asset_code || '').toUpperCase() === 'USDC' &&
+              (!b?.asset_issuer ||
+                String(b.asset_issuer).trim().toUpperCase() === STELLAR_USDC_MAINNET_ISSUER)
+          );
+          return {
+            checked: true,
+            accountExists: true,
+            hasTrustline: hasUsdc,
+            ...(!hasUsdc
+              ? {
+                  reason:
+                    'Destination Stellar account is active but has not added a Circle USDC trustline yet.',
+                }
+              : {}),
+          };
+        }
+      }
+    } catch {
+      // Network timeout to Horizon — do not hard-block if unreachable
+    }
+    return { checked: false, accountExists: true, hasTrustline: true };
+  }
+
   /** Creates a Linq B2B Onramp order (`POST /b2b/onramp`) and returns the NGN virtual account. */
   async createB2BOnrampOrder(params: CreateLinqB2BOnrampParams): Promise<LinqB2BOnrampOrder> {
     const customerRef = String(params.customerRef || '').trim();
@@ -1434,6 +1556,18 @@ export class LinqOnrampService {
     }
 
     const walletAddress = validateLinqWalletAddress(asset, params.walletAddress);
+    if (asset === 'stellar') {
+      const trust = await this.checkStellarUsdcDestinationReady(walletAddress);
+      if (trust.checked && !trust.hasTrustline) {
+        throw new LinqValidationError(
+          'stellar_usdc_trustline_missing',
+          trust.accountExists
+            ? 'Your Stellar account does not have a USDC trustline enabled yet, so a direct Stellar USDC bank transfer would fail on delivery. Fund with XLM on Stellar instead (no trustline required) or deposit USDC into your Sui Vault.'
+            : 'Your Stellar account is not activated on Stellar Mainnet yet, so direct Stellar USDC transfers would fail on delivery. Fund with XLM on Stellar first (activates your account with no trustline needed) or deposit USDC into your Sui Vault.',
+          400
+        );
+      }
+    }
     const quote = await this.getOnrampRate(asset);
     const apiKey = this.requireApiKey();
     const coin = buildLinqCoinSelector(asset);

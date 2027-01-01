@@ -194,7 +194,11 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const expIso = String(parsed.expiresAt || '');
     const expLabel =
       expIso && Number.isFinite(Date.parse(expIso))
-        ? new Date(expIso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        ? `${new Date(expIso).toLocaleTimeString('en-NG', {
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZone: 'Africa/Lagos',
+          })} WAT`
         : 'Limited window';
     const progFee = parsed.platformFee as
       | { ratePct?: number; tierId?: string; feeNgn?: number }

@@ -1119,6 +1119,15 @@ export async function executeNairaOnrampCreate(
           'One-time Identity & KYC verification (via Linq / Smile ID, no OTP) is required before using ₦ Naira onramping. Go to Settings → Identity & KYC (/settings?tab=kyc) to complete your one-time Nigerian NIN verification.',
       });
     }
+    if (err instanceof LinqValidationError && err.code === 'stellar_usdc_trustline_missing') {
+      return asText({
+        ok: false,
+        errorCode: 'VALIDATION_ERROR',
+        code: err.code,
+        guidedReply: err.message,
+        error: err.message,
+      });
+    }
     if (err instanceof LinqValidationError) {
       return asText({
         ok: false,
@@ -1284,45 +1293,108 @@ export const NAIRA_ONRAMP_TOOLS: McpToolDefinition<any>[] = [
           return asText({ ok: false, error: 'Sign in first to view your Naira deposit status.' });
         }
         const customerRef = deriveLinqCustomerRef(user.gmail || user.sub || user.address || '');
-        const explicitId = String(args.orderId || '').trim();
-        if (explicitId) {
+        const orders = await linqOnrampServiceSingleton.listOrdersForCustomer(customerRef);
+        const rawQuery = String(args.orderId || '').trim();
+
+        const formatSingleOrderSummary = (
+          live: {
+            orderId: string;
+            status: string;
+            completed: boolean;
+            failed: boolean;
+            amount: number;
+            amountNgn: number;
+            bankName?: string;
+            accountNumber?: string;
+          },
+          fallbackOrder?: {
+            bankName?: string;
+            accountNumber?: string;
+            asset?: string;
+            amountStableCoin?: number;
+          } | null
+        ): string => {
+          const ngn = `₦${live.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
+          const bank = live.bankName || fallbackOrder?.bankName || 'bank';
+          const nuban = live.accountNumber || fallbackOrder?.accountNumber || '';
+          const acctDesc = nuban ? `${bank} (${nuban})` : bank;
+          const shortRef =
+            live.orderId.length > 16
+              ? `${live.orderId.slice(0, 10)}…${live.orderId.slice(-6)}`
+              : live.orderId;
+          const stLower = String(live.status || '').toLowerCase();
+
+          if (live.completed) {
+            const sym = fallbackOrder?.asset === 'xlm' ? 'XLM' : 'USDC';
+            return `Completed! Your ${ngn} transfer to ${acctDesc} settled ${live.amount || fallbackOrder?.amountStableCoin || ''} ${sym} into your vault (Ref ${shortRef}).`;
+          }
+          if (stLower === 'fiat refunded') {
+            return `Your ${ngn} deposit to ${acctDesc} (Ref ${shortRef}) has been refunded back to your bank account ("fiat refunded").`;
+          }
+          if (stLower.includes('refund')) {
+            return `Your ${ngn} deposit to ${acctDesc} (Ref ${shortRef}) is currently "${live.status}" — your bank refund is being processed.`;
+          }
+          if (live.failed) {
+            return `Your ${ngn} deposit to ${acctDesc} (Ref ${shortRef}) has status "${live.status}". If you already sent the funds from your bank, failed transfers are queued for an automatic Naira refund back to your sending bank (check again shortly or share Ref ${live.orderId} with support).`;
+          }
+          return `Your ${ngn} deposit to ${acctDesc} (Ref ${shortRef}) is currently "${live.status}".`;
+        };
+
+        if (rawQuery) {
+          // Allow matching by full orderId, partial ref prefix/suffix, or 10-digit NUBAN account number
+          const matchedOrder =
+            orders.find(
+              (o) =>
+                o.orderId === rawQuery ||
+                o.accountNumber === rawQuery ||
+                o.orderId.toLowerCase().startsWith(rawQuery.toLowerCase()) ||
+                o.orderId.toLowerCase().endsWith(rawQuery.toLowerCase())
+            ) || null;
+          const targetId = matchedOrder?.orderId || rawQuery;
           const live = await linqOnrampServiceSingleton.getB2BOnrampStatus({
             customerRef,
-            orderId: explicitId,
+            orderId: targetId,
           });
-          const summary = live.completed
-            ? `Completed! Your ₦${live.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} bank transfer settled ${live.amount} into your vault.`
-            : live.failed
-              ? `That Naira deposit order ended with status "${live.status}". You can start a fresh bank transfer anytime.`
-              : `Your ₦${live.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} deposit to ${live.bankName || 'Linq'} (${live.accountNumber || explicitId}) currently has status "${live.status}".`;
-          return asText({ ok: true, mode: 'single', summary, ...live });
+          const summary = formatSingleOrderSummary(live, matchedOrder);
+          return asText({ ok: true, mode: 'single', summary, guidedReply: summary, ...live });
         }
-        const orders = await linqOnrampServiceSingleton.listOrdersForCustomer(customerRef);
-        const latestActive = orders.find((o) => !o.terminal);
+
+        // CRITICAL: Always inspect & live-poll the MOST RECENT order (`orders[0]`) first —
+        // NEVER silently skip a failed/expired latest order to report an older unpaid NUBAN!
+        const latestOrder = orders[0] || null;
         let latestLive = null;
-        if (latestActive) {
+        if (latestOrder) {
           latestLive = await linqOnrampServiceSingleton
-            .getB2BOnrampStatus({ customerRef, orderId: latestActive.orderId })
+            .getB2BOnrampStatus({ customerRef, orderId: latestOrder.orderId })
             .catch(() => null);
         }
-        const latestAny = orders[0] || null;
+
         const summary = latestLive
-          ? latestLive.completed
-            ? `Completed! Your ₦${latestLive.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} Naira deposit settled ${latestLive.amount} into your vault.`
-            : latestLive.failed
-              ? `Your latest Naira deposit ended with status "${latestLive.status}". You can start a fresh Naira deposit anytime.`
-              : `Your ₦${latestLive.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} deposit to ${latestLive.bankName || latestActive?.bankName || 'Linq'} (${latestLive.accountNumber || latestActive?.accountNumber || ''}) is currently "${latestLive.status}".`
-          : latestAny
-            ? latestAny.completed
-              ? `Your latest Naira deposit of ₦${latestAny.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} (${latestAny.amountStableCoin} ${latestAny.asset === 'xlm' ? 'XLM' : 'USDC'}) is completed.`
-              : `Your latest Naira deposit of ₦${latestAny.amountNgn.toLocaleString('en-NG', { maximumFractionDigits: 2 })} currently has status "${latestAny.status}".`
-            : 'No ₦ Naira deposit orders found yet. Tell me how much Naira you want to deposit and whether to send it to your Sui or Stellar vault.';
+          ? formatSingleOrderSummary(latestLive, latestOrder)
+          : latestOrder
+            ? formatSingleOrderSummary(
+                {
+                  orderId: latestOrder.orderId,
+                  status: latestOrder.status,
+                  completed: latestOrder.completed,
+                  failed: ['failed', 'expired', 'fiat refunded'].includes(
+                    String(latestOrder.status || '').toLowerCase()
+                  ),
+                  amount: latestOrder.amountStableCoin,
+                  amountNgn: latestOrder.amountNgn,
+                  bankName: latestOrder.bankName,
+                  accountNumber: latestOrder.accountNumber,
+                },
+                latestOrder
+              )
+            : 'No ₦ Naira deposit orders found yet. Tell me how much Naira (or USDC/XLM) you want to deposit and whether to send it to your Sui or Stellar vault.';
         return asText({
           ok: true,
           mode: 'list',
           totalOrders: orders.length,
           latestLiveStatus: latestLive,
           summary,
+          guidedReply: summary,
           recentOrders: orders.slice(0, 10).map((o) => ({
             orderId: o.orderId,
             asset: o.asset,

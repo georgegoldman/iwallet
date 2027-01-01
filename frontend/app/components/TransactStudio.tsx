@@ -952,6 +952,26 @@ const NairaBankTransferCard = React.memo(function NairaBankTransferCard({
         <div style={{ fontSize: 11.5, color: isDark ? '#f87171' : '#b91c1c' }}>{statusError}</div>
       )}
 
+      {!isOfframp && liveFailed && (
+        <div
+          style={{
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            color: isDark ? '#fca5a5' : '#991b1b',
+            background: isDark ? 'rgba(239, 68, 68, 0.12)' : '#fef2f2',
+            border: `1px solid ${isDark ? 'rgba(248, 113, 113, 0.28)' : '#fecaca'}`,
+            borderRadius: 10,
+            padding: '8px 10px',
+          }}
+        >
+          {(liveStatus || '').toLowerCase() === 'fiat refunded'
+            ? 'Your Naira transfer has been refunded back to your bank account.'
+            : (liveStatus || '').toLowerCase().includes('refund')
+              ? 'Your Naira refund back to your sending bank is currently in progress.'
+              : 'If you already sent funds from your bank, failed transfers are queued for an automatic Naira refund back to your bank. Tap Check Payment Status again shortly or share the Ref ID below with support.'}
+        </div>
+      )}
+
       {orderId && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <span

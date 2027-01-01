@@ -834,11 +834,211 @@ test('Auto-calculates Naira cost and generates NUBAN directly for crypto/USD Ste
         (m) => m.label === 'Virtual Account (NUBAN)' && m.value === '8012345678'
       )
     );
+    assert.ok(
+      res.receipts?.[0]?.metrics?.some(
+        (m) => m.label === 'Expires' && /\bWAT\b/.test(m.value)
+      ),
+      'Expected Nigeria WAT timezone on expiry label'
+    );
   } finally {
     (linqOnrampServiceSingleton as any).getOnrampRate = origGetRate;
     (linqOnrampServiceSingleton as any).createB2BOnrampOrder = origCreateOrder;
     if (prevBindingsPath === undefined) delete process.env.STELLAR_OWNER_BINDINGS_PATH;
     else process.env.STELLAR_OWNER_BINDINGS_PATH = prevBindingsPath;
     rmSync(tmpBindingsDir, { recursive: true, force: true });
+  }
+});
+
+test('LinqOnrampService blocks Stellar USDC orders when destination lacks USDC trustline or is unactivated, while allowing XLM', async () => {
+  const stellarG = 'GBUO4RL4RTGRFSUDUMRFMC75EWYCRTX5OE3PBIXJVDCZULOXQ2TKDR4Z';
+  let horizonMode: 'no_trustline' | 'unactivated' | 'has_trustline' = 'no_trustline';
+
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/b2b/stellar/trustline')) {
+      return new Response('{}', { status: 404 });
+    }
+    if (url.includes('horizon.stellar.org/accounts/')) {
+      if (horizonMode === 'unactivated') {
+        return new Response(
+          JSON.stringify({ type: 'https://stellar.org/horizon-errors/not_found', title: 'Resource Missing' }),
+          { status: 404, headers: { 'content-type': 'application/problem+json' } }
+        );
+      }
+      if (horizonMode === 'no_trustline') {
+        return new Response(
+          JSON.stringify({ balances: [{ asset_type: 'native', balance: '2.0000000' }] }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          balances: [
+            { asset_type: 'native', balance: '2.0000000' },
+            {
+              asset_code: 'USDC',
+              asset_issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+              balance: '0.0000000',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.endsWith('/onramprate')) {
+      return new Response(JSON.stringify({ rate: 1516.96 }), { status: 200 });
+    }
+    if (url.endsWith('/b2b/onramp')) {
+      return new Response(
+        JSON.stringify({
+          orderId: 'ok-order-1',
+          customerRef: 'cust-1',
+          accountNumber: '9756383341',
+          bankName: 'Flutterwave MFB',
+          accountName: 'Linq Onramp Payment',
+          amountNgn: 3148,
+          amountStableCoin: 2,
+          fee: 50,
+          expiresAt: '2027-01-01T16:33:00Z',
+          status: 'awaiting payment',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const svc = new LinqOnrampService({
+    fetchFn: fakeFetch,
+    getApiKey: () => 'test-key',
+    getBaseUrl: () => 'https://linq.test',
+    getXlmUsdPrice: async () => 0.25,
+    disablePersistence: true,
+  });
+
+  // 1. Active G... without USDC trustline -> blocked BEFORE creating NUBAN!
+  horizonMode = 'no_trustline';
+  await assert.rejects(
+    () =>
+      svc.createB2BOnrampOrder({
+        customerRef: 'cust-1',
+        asset: 'stellar',
+        amountStableCoin: 2,
+        walletAddress: stellarG,
+      }),
+    (err: unknown) => err instanceof LinqValidationError && err.code === 'stellar_usdc_trustline_missing'
+  );
+
+  // 2. Unactivated G... -> blocked BEFORE creating NUBAN!
+  horizonMode = 'unactivated';
+  await assert.rejects(
+    () =>
+      svc.createB2BOnrampOrder({
+        customerRef: 'cust-1',
+        asset: 'stellar',
+        amountStableCoin: 2,
+        walletAddress: stellarG,
+      }),
+    (err: unknown) => err instanceof LinqValidationError && err.code === 'stellar_usdc_trustline_missing'
+  );
+
+  // 3. Native XLM on Stellar -> succeeds even without USDC trustline!
+  const xlmOrder = await svc.createB2BOnrampOrder({
+    customerRef: 'cust-1',
+    asset: 'xlm',
+    amountStableCoin: 10,
+    walletAddress: stellarG,
+  });
+  assert.equal(xlmOrder.orderId, 'ok-order-1');
+
+  // 4. Stellar USDC with valid Circle USDC trustline -> succeeds!
+  horizonMode = 'has_trustline';
+  const usdcOrder = await svc.createB2BOnrampOrder({
+    customerRef: 'cust-1',
+    asset: 'stellar',
+    amountStableCoin: 2,
+    walletAddress: stellarG,
+  });
+  assert.equal(usdcOrder.orderId, 'ok-order-1');
+});
+
+test('naira_onramp_status always live-polls the newest order even when failed instead of falling back to an older unpaid order', async () => {
+  const { linqOnrampServiceSingleton } = await import('./linq-onramp.service.js');
+  const { NAIRA_ONRAMP_TOOLS } = await import('../mcp/tools/naira.tool.js');
+  const { createExecutionContext, runWithExecutionContext } = await import(
+    '../auth/user-context.js'
+  );
+  const statusTool = NAIRA_ONRAMP_TOOLS.find((t) => t.name === 'naira_onramp_status')!;
+  const origList = linqOnrampServiceSingleton.listOrdersForCustomer.bind(linqOnrampServiceSingleton);
+  const origPoll = linqOnrampServiceSingleton.getB2BOnrampStatus.bind(linqOnrampServiceSingleton);
+  const polledOrderIds: string[] = [];
+
+  (linqOnrampServiceSingleton as any).listOrdersForCustomer = async () => [
+    {
+      orderId: '99de4aca-2222-4444-8888-ccccccce731b',
+      customerRef: 'cust-test',
+      asset: 'stellar',
+      accountNumber: '9756383341',
+      bankName: 'Flutterwave MFB',
+      amountNgn: 3148,
+      amountStableCoin: 2,
+      status: 'failed',
+      terminal: true,
+      completed: false,
+      expiresAt: '2027-01-01T16:33:00Z',
+      createdAt: '2027-01-01T15:33:00Z',
+    },
+    {
+      orderId: 'older-unpaid-order',
+      customerRef: 'cust-test',
+      asset: 'stellar',
+      accountNumber: '9250996450',
+      bankName: 'Flutterwave MFB',
+      amountNgn: 3115,
+      amountStableCoin: 2,
+      status: 'awaiting payment',
+      terminal: false,
+      completed: false,
+      expiresAt: '2027-01-01T16:20:00Z',
+      createdAt: '2027-01-01T15:20:00Z',
+    },
+  ];
+  (linqOnrampServiceSingleton as any).getB2BOnrampStatus = async (p: { orderId: string }) => {
+    polledOrderIds.push(p.orderId);
+    return {
+      orderId: p.orderId,
+      customerRef: 'cust-test',
+      status: 'failed',
+      terminal: true,
+      completed: false,
+      failed: true,
+      amount: 2,
+      amountNgn: 3148,
+      bankName: 'Flutterwave MFB',
+      accountNumber: '9756383341',
+      accountName: 'Linq Onramp Payment',
+    };
+  };
+
+  try {
+    const execCtx = createExecutionContext({
+      user: {
+        gmail: 'user@iwallet.sui',
+        sub: 'sub-status-test',
+        address: '0x' + '1'.repeat(64),
+        agentId: '0x' + '1'.repeat(64),
+      } as any,
+      sessionId: 'sess-status-test',
+    });
+    const out = await runWithExecutionContext(execCtx, () => statusTool.handler({}, execCtx.user));
+    const parsed = JSON.parse(out.content[0]!.text);
+    assert.deepEqual(polledOrderIds, ['99de4aca-2222-4444-8888-ccccccce731b']);
+    assert.match(parsed.summary, /9756383341/);
+    assert.match(parsed.summary, /3,148/);
+    assert.match(parsed.summary, /failed/i);
+    assert.doesNotMatch(parsed.summary, /9250996450/);
+  } finally {
+    (linqOnrampServiceSingleton as any).listOrdersForCustomer = origList;
+    (linqOnrampServiceSingleton as any).getB2BOnrampStatus = origPoll;
   }
 });
