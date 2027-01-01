@@ -1630,7 +1630,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('stellar_rail')
       ? [
-          '- Stellar Transfers & Auto-Bridge: For ANY Stellar/XLM send request (e.g. "send 1 xlm to @david"), ALWAYS call stellar_prepare_zk_transfer immediately — even if Stellar is not activated yet. On Mainnet it automatically inspects Sui USDC/SUI balances and runs a NEAR Intents auto-bridge into the user Stellar ZK Vault followed by a 0-gas ZK transfer to the destination vault. NEVER tell the user to open Settings first, NEVER write a long upfront breakdown before executing, and NEVER ask for Passkey approval for on-platform @username sends (Passkey is strictly for spending limit changes or external off-platform payouts).',
+          '- Stellar Transfers & Auto-Bridge: For ANY Stellar/XLM send request (e.g. "send 1 xlm to @david"), ALWAYS call stellar_prepare_zk_transfer immediately — even if Stellar is not activated yet. On Mainnet it automatically inspects Sui USDC/SUI balances and runs a NEAR Intents auto-bridge into the user Stellar ZK Vault followed by a 0-gas ZK transfer to the destination vault. For dollar-denominated sends ("send 1 USDC worth of XLM", "$2 of XLM"), pass amountUsd (NOT amount) with asset="XLM" — the USDC is only a unit of value, so NEVER ask which USDC or which vault to use; funding is auto-selected across the user Stellar and Sui vaults. NEVER tell the user to open Settings first, NEVER write a long upfront breakdown before executing, and NEVER ask for Passkey approval for on-platform @username sends (Passkey is strictly for spending limit changes or external off-platform payouts).',
         ]
       : []),
     ...(input.domains.has('market_intel')

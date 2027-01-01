@@ -13,6 +13,7 @@ import { prepareOrExecuteAtomicPtbBundle } from '../orchestrator/ptb-assembler.j
 import { NearIntentsService } from '../near-intents/near-intents.service.js';
 import { normalizeVoiceAsrTranscript } from '../live-voice/live-voice.service.js';
 import { classifyTurnDomains } from '../agent/context-engine.js';
+import { parseUsdDenominatedAssetSend } from '../agent/cross-chain-intent.js';
 import { classifyMcpError } from '../mcp/tools/envelope.js';
 import { unwrapUserActionableToolError } from '../agent/user-error-sanitizer.js';
 import {
@@ -682,5 +683,29 @@ describe('Single-PTB Sui Vault Shortfall Auto-TopUp (LOFI / USDC -> SUI + Pay)',
     });
     assert.equal(quotedRawSeen, exactLofiRaw);
     assert.equal(q.bestRoute.inputAmountBase, exactLofiRaw);
+  });
+
+  it('routes "send 1 USDC worth of XLM to G..." as a dollar-denominated Stellar send (no which-USDC question)', () => {
+    const G = 'GC7HHEO2TX65AQ4COZKB36AYS6FGANYLCU43XLHQCS2MQ2WZZ7JMRMYB';
+    for (const prompt of [
+      `send 1 usdc worth of xlm to ${G}`,
+      `send $1 of XLM to ${G}`,
+      `transfer 1 dollar in xlm to ${G}`,
+    ]) {
+      const parsed = parseUsdDenominatedAssetSend(prompt);
+      assert.equal(parsed?.amountUsd, 1, prompt);
+      assert.equal(parsed?.recipient, G, prompt);
+      assert.deepEqual([...classifyTurnDomains(prompt)], ['stellar_rail'], prompt);
+      const fast = detectDirectSingleCommitFastLane(prompt);
+      assert.equal(fast?.capability, 'stellar_prepare_zk_transfer', prompt);
+      assert.equal(fast?.inputs.amountUsd, 1, prompt);
+      assert.equal(fast?.inputs.asset, 'XLM', prompt);
+    }
+
+    // Explicitly pinned source chain keeps the user's choice (NEAR Intents from Sui USDC)
+    const pinned = detectDirectSingleCommitFastLane(`send 1 sui usdc worth of xlm to ${G}`);
+    assert.equal(parseUsdDenominatedAssetSend(`send 1 sui usdc worth of xlm to ${G}`), null);
+    assert.equal(pinned?.capability, 'near_intents_prepare_swap');
+    assert.equal(pinned?.inputs.originChain, 'sui');
   });
 });

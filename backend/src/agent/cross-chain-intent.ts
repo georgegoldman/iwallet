@@ -448,6 +448,10 @@ export function groundCrossChainIntent(
     };
   }
 
+  // Dollar-denominated native-asset sends ("send 1 USDC worth of XLM to G...") are NOT cross-chain
+  // bridges; they route to the Stellar send tool which auto-picks/bridges the funding vault.
+  if (parseUsdDenominatedAssetSend(clean)) return null;
+
   const recipientHit = extractRecipientCandidate(clean, opts?.groundedAliases);
   const simpleUtterance = isSimpleCleanUtterance(clean);
 
@@ -707,7 +711,51 @@ export function groundCrossChainIntent(
  * number yet (e.g. "send the SUI equivalent of my XLM to @test"), ensuring domain classification
  * routes to `near_intents` rather than single-chain `stellar_rail`.
  */
+export interface UsdDenominatedAssetSend {
+  amountUsd: number;
+  asset: 'XLM';
+  chain: 'stellar';
+  recipient: string | null;
+}
+
+/**
+ * Detects dollar-denominated sends of a native asset where the stablecoin is only a unit of
+ * value, NOT a chosen funding source: "send 1 USDC worth of XLM to G...", "send $2 of XLM to @david",
+ * "transfer 5 dollars in XLM to ...". The user's Sui + Stellar vaults are auto-selected/aggregated
+ * downstream, so we must never ask "which USDC" for these.
+ * Returns null when the user explicitly pinned a source chain ("from my Sui USDC", "Stellar USDC").
+ */
+export function parseUsdDenominatedAssetSend(userInput: string): UsdDenominatedAssetSend | null {
+  const clean = normalizeCrossChainUtterance(userInput);
+  if (!clean) return null;
+  const text = clean.replace(/\b[a-z0-9-]+\.iwallet\.sui\b/gi, ' __HANDLE__ ');
+  if (!/\b(?:send|transfer|pay|tip|wire)\b/i.test(text)) return null;
+  if (
+    /\b(?:sui|stellar)\s+(?:usdc|usdt)\b|\b(?:usdc|usdt)\s+(?:on|from)\s+(?:sui|stellar)\b|\b(?:from|using|with)\s+(?:my\s+)?(?:sui|stellar)\b/i.test(
+      text
+    )
+  ) {
+    return null;
+  }
+  const m = text.match(
+    /\b(?:send|transfer|pay|tip|wire)\s+(?:(?:about|around|roughly)\s+)?(?:\$\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*(?:usdc|usdt|usd|dollars?|bucks?))\s+(?:worth\s+of|worth\s+in|in|of)\s+(?:xlm|lumens?|stellar)\b/i
+  );
+  if (!m) return null;
+  const amountUsd = Number(m[1] ?? m[2]);
+  if (!Number.isFinite(amountUsd) || amountUsd <= 0) return null;
+  const tail = text.slice((m.index ?? 0) + m[0].length);
+  const recipientHit = extractRecipientCandidate(tail);
+  return {
+    amountUsd,
+    asset: 'XLM',
+    chain: 'stellar',
+    recipient: recipientHit?.recipient ?? null,
+  };
+}
+
 export function hasCrossChainEquivalentSendCue(userInput: string): boolean {
+  // Dollar-denominated XLM sends are plain Stellar sends (funding vault auto-selected), not bridges.
+  if (parseUsdDenominatedAssetSend(userInput)) return false;
   const clean = normalizeCrossChainUtterance(userInput).replace(/\b[a-z0-9-]+\.iwallet\.sui\b/gi, '');
   if (!/\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(clean)) return false;
   if (

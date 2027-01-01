@@ -22,6 +22,7 @@ import {
 } from '../../cross-chain/cross-chain-directory.js';
 import { nearIntentsServiceSingleton } from '../../near-intents/near-intents.service.js';
 import { getIWalletVaultPortfolio } from '../../iwallet_zk.js';
+import { resolveTokenUnitPriceUsdLive } from '../../fees/platform-fee.js';
 import { asError, asText, defineTool, type McpToolDefinition } from './types.js';
 
 function isValidStellarOwnerAddress(addr?: string | null): boolean {
@@ -74,7 +75,9 @@ function getStellarService(): StellarVaultService {
 
 export interface StellarPrepareZkTransferArgs {
   recipientAddress: string;
-  amount: number;
+  amount?: number;
+  /** Dollar-denominated amount ("1 USDC worth of XLM"): converted to the asset at the live USD price. */
+  amountUsd?: number;
   asset?: string;
   network?: 'testnet' | 'mainnet';
 }
@@ -151,7 +154,28 @@ export async function executeStellarPrepareZkTransfer(args: StellarPrepareZkTran
 
     const deviceOwnerG = await resolveActiveUserStellarDeviceGAsync(network);
     const owner = (await resolveActiveUserStellarOwnerAsync(network)) || deviceOwnerG;
-    const amountUi = Number(args.amount);
+    let amountUi = Number(args.amount);
+    if (!(Number.isFinite(amountUi) && amountUi > 0)) {
+      const usd = Number(args.amountUsd);
+      if (!(Number.isFinite(usd) && usd > 0)) {
+        return asError(
+          'Missing Stellar transfer amount',
+          'Provide either amount (in the asset) or amountUsd (dollar value to send).'
+        );
+      }
+      if (symbol === 'USDC') {
+        amountUi = usd;
+      } else {
+        const unitPx = await resolveTokenUnitPriceUsdLive({ symbol }).catch(() => null);
+        if (!unitPx || !Number.isFinite(unitPx) || unitPx <= 0) {
+          return asError(
+            `Could not fetch a live ${symbol} price`,
+            `Live ${symbol}/USD price is unavailable right now, so I can't convert $${usd} to ${symbol}. Please try again in a moment or specify the ${symbol} amount directly.`
+          );
+        }
+        amountUi = Number((usd / unitPx).toFixed(7));
+      }
+    }
     const amountBaseUnits = BigInt(Math.max(1, Math.round(amountUi * STELLAR_STROOPS_PER_XLM)));
 
     const svc = getStellarService();
@@ -464,7 +488,18 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
         .describe(
           'Destination @username (e.g. @david or david.iwallet.sui), saved contact alias, Stellar G... account, or C... contract address'
         ),
-      amount: z.number().positive().describe('Amount to send in human units (e.g. 1.5 for 1.5 XLM)'),
+      amount: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Amount to send in human units of the asset (e.g. 1.5 for 1.5 XLM). Omit when amountUsd is given.'),
+      amountUsd: z
+        .number()
+        .positive()
+        .optional()
+        .describe(
+          'Dollar value to send, converted to the asset at the live price. Use for "1 USDC worth of XLM" / "$2 of XLM" — the USDC here is only a unit of value, NOT a funding source; never ask which USDC or which vault (funding is auto-selected from the Stellar vault, Stellar account, or Sui vault via auto-bridge).'
+        ),
       asset: z
         .string()
         .default('XLM')

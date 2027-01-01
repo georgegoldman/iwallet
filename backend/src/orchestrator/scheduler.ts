@@ -13,6 +13,7 @@ import {
   type TurnDomain,
 } from '../agent/context-engine.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
+import { parseUsdDenominatedAssetSend } from '../agent/cross-chain-intent.js';
 import type { AgentId } from '../mcp/tools/types.js';
 import type { OrchestratorBlackboard } from './blackboard.js';
 import { MAX_REPLAN_ITERATIONS, MAX_TASKS_PER_RUN } from './capability-cards.js';
@@ -559,6 +560,25 @@ export function detectDirectSingleCommitFastLane(
   if (preDomains.size === 1 && preDomains.has('stellar_rail')) {
     const pickedStellar = selectStellarSubIntentTools(clean);
     const capability = pickedStellar[0] || 'stellar_get_zk_vault';
+    const usdSend = parseUsdDenominatedAssetSend(clean);
+    if (usdSend && usdSend.recipient) {
+      // "send 1 USDC worth of XLM to G..." -> USDC is only the unit of value; the Stellar send tool
+      // converts dollars -> XLM and auto-selects/bridges the funding vault (Stellar vault, Stellar
+      // account, or Sui vault). Never ask which USDC/vault to use.
+      return {
+        id: 'fast_stellar_1',
+        specialist: 'stellar',
+        capability: 'stellar_prepare_zk_transfer',
+        goal: `Send $${usdSend.amountUsd} worth of XLM to ${usdSend.recipient} (stellar_prepare_zk_transfer amountUsd=${usdSend.amountUsd}, asset=XLM; funding vault is auto-selected, do not ask which USDC or vault)`,
+        inputs: {
+          recipientAddress: usdSend.recipient,
+          amountUsd: usdSend.amountUsd,
+          asset: 'XLM',
+        },
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
     if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
       return {
         id: 'fast_stellar_1',
