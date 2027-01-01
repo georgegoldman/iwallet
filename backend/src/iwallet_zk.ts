@@ -2259,6 +2259,164 @@ export async function isTrustedRecipientOnChain(
   }
 }
 
+export function formatExceedsVaultUsdcCapMessage(params: {
+  symbol: string;
+  decimals: number;
+  amountBase: bigint;
+  txUsdValue: number;
+  usdcCapHuman: number;
+  needsOnChainSync?: boolean;
+}): string {
+  const { symbol, decimals, amountBase, txUsdValue, usdcCapHuman, needsOnChainSync } = params;
+  const reqHuman = formatPolicyAmountHuman(amountBase, decimals);
+  const usdFmt = txUsdValue.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const capFmt = usdcCapHuman.toLocaleString('en-US', {
+    minimumFractionDigits: usdcCapHuman >= 100 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  if (needsOnChainSync) {
+    return (
+      `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} (~$${usdFmt} USD) is within your ${capFmt} USDC vault spending cap, ` +
+      `but your vault needs a 1-tap Passkey refresh of your ${capFmt} USDC Spending Budget to activate all-token coverage on-chain. ` +
+      `Tap Authorize with Passkey right here, or open your Profile to refresh your USDC Spending Budget.`
+    );
+  }
+  return (
+    `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} (~$${usdFmt} USD) exceeds your ${capFmt} USDC vault spending cap. ` +
+    `You can raise your Vault USDC Spending Cap right here with Passkey, or open your Profile to raise your USDC Spending Budget with Passkey.`
+  );
+}
+
+/**
+ * Cryptographic per-transaction (non-cumulative) Vault-Wide USDC Spending Cap check.
+ *
+ * When a vault has an on-chain Passkey-signed `CoinPolicyCap<USDC>`, ANY token held in that
+ * vault (BTC, SUI, LOFI, DEEP, WAL, USDC, etc.) is checked against that single USDC cap by its
+ * live USD value:
+ * - `txUsdValue > usdcCapHuman` -> HARD BLOCK (`EXCEEDS_POLICY_BUDGET`), transaction will not fly.
+ * - `txUsdValue <= usdcCapHuman` -> ALLOWED (if `isTrusted` on-chain for self-vault swaps, runs
+ *   immediately; if untrusted recipient whose raw on-chain cap is too low, surfaces a 1-tap
+ *   Passkey sync prompt).
+ * - `txUsdValue === null` (fail-closed) -> returns `'fallback_per_coin'` so unpriced tokens never
+ *   bypass guardrails as `$0`.
+ */
+export function evaluateVaultUsdcPolicyGate(params: {
+  symbol: string;
+  decimals: number;
+  amountBase: bigint;
+  txUsdValue: number | null;
+  usdcPolicy: { budgetCapHuman: number; isExpired: boolean } | null;
+  isTrustedOnChain: boolean;
+  isSelfVaultSwap: boolean;
+  isGasStationRecipient: boolean;
+  isGasStationSuiTopUp: boolean;
+  coinPolicy?: { budgetCapRaw: string; amountSpentRaw: string; isExpired: boolean } | null;
+  masterPolicy?: { budgetCapMist: string; amountSpentMist: string; isExpired: boolean } | null;
+}): { decision: 'allow' | 'fallback_per_coin' | 'deny'; errorMessage?: string } {
+  const {
+    symbol,
+    decimals,
+    amountBase,
+    txUsdValue,
+    usdcPolicy,
+    isTrustedOnChain,
+    isSelfVaultSwap,
+    isGasStationRecipient,
+    isGasStationSuiTopUp,
+    coinPolicy,
+    masterPolicy,
+  } = params;
+
+  // Tiny internal gas-station SUI reimbursement (<= 0.1 SUI) and explicitly trusted personal
+  // recipients (non-self, non-gas-station) remain cap-exempt as designed.
+  if (isGasStationSuiTopUp && amountBase <= 100_000_000n) {
+    return { decision: 'allow' };
+  }
+  if (isTrustedOnChain && !isSelfVaultSwap && !isGasStationRecipient) {
+    return { decision: 'allow' };
+  }
+
+  if (!usdcPolicy || !(usdcPolicy.budgetCapHuman > 0)) {
+    return { decision: 'fallback_per_coin' };
+  }
+
+  if (usdcPolicy.isExpired) {
+    return {
+      decision: 'deny',
+      errorMessage:
+        'POLICY_EXPIRED: Your Vault USDC spending cap has expired. You can renew your Vault USDC Spending Cap right here with Passkey, or open your Profile to renew your USDC Spending Budget with Passkey.',
+    };
+  }
+
+  // Fail-closed: if live USD valuation is unavailable for an obscure/unlisted coin, fall back to per-coin cap.
+  if (txUsdValue === null || !Number.isFinite(txUsdValue) || txUsdValue < 0) {
+    return { decision: 'fallback_per_coin' };
+  }
+
+  // Strict per-transaction (non-cumulative) USD-value assertion against the on-chain Passkey-signed USDC cap.
+  if (txUsdValue > usdcPolicy.budgetCapHuman + 1e-6) {
+    return {
+      decision: 'deny',
+      errorMessage: formatExceedsVaultUsdcCapMessage({
+        symbol,
+        decimals,
+        amountBase,
+        txUsdValue,
+        usdcCapHuman: usdcPolicy.budgetCapHuman,
+      }),
+    };
+  }
+
+  // Value is within the Vault USDC Cap!
+  // If on-chain recipient is trusted (e.g. self-vault swap after 1-tap Vault USDC Cap setup),
+  // Move skips raw-unit comparison while still enforcing Groth16 ZK proof + nonce + !paused + !expired.
+  if (isTrustedOnChain) {
+    return { decision: 'allow' };
+  }
+
+  // Non-trusted recipient: verify existing v1 on-chain Move raw-unit cap won't abort unexpectedly.
+  if (coinPolicy && !coinPolicy.isExpired) {
+    const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');
+    const spentRaw = BigInt(coinPolicy.amountSpentRaw || '0');
+    if (spentRaw + amountBase <= capRaw) {
+      return { decision: 'allow' };
+    }
+    return {
+      decision: 'deny',
+      errorMessage: formatExceedsVaultUsdcCapMessage({
+        symbol,
+        decimals,
+        amountBase,
+        txUsdValue,
+        usdcCapHuman: usdcPolicy.budgetCapHuman,
+        needsOnChainSync: true,
+      }),
+    };
+  }
+  if (masterPolicy && !masterPolicy.isExpired) {
+    const capMist = BigInt(masterPolicy.budgetCapMist || '0');
+    const spentMist = BigInt(masterPolicy.amountSpentMist || '0');
+    if (spentMist + amountBase <= capMist) {
+      return { decision: 'allow' };
+    }
+  }
+
+  return {
+    decision: 'deny',
+    errorMessage: formatExceedsVaultUsdcCapMessage({
+      symbol,
+      decimals,
+      amountBase,
+      txUsdValue,
+      usdcCapHuman: usdcPolicy.budgetCapHuman,
+      needsOnChainSync: true,
+    }),
+  };
+}
+
 export function formatExceedsPolicyBudgetMessage(params: {
   symbol: string;
   decimals: number;
@@ -4199,6 +4357,7 @@ async function resolveZkWithdrawalContext(params: {
   recipientAddress?: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  notionalUsdHint?: number | null;
   prefetchedContext?: ZkWithdrawalPrefetchContext;
 }) {
   const prefetch = params.prefetchedContext;
@@ -4355,73 +4514,159 @@ async function resolveZkWithdrawalContext(params: {
       throw new Error('POLICY_REVOKED: The active iWallet AgentPolicy has been revoked by the Passkey owner.');
     }
     const recLower = recipient.toLowerCase();
+    const isSelfVaultSwap = recLower === agent.identity_id!.toLowerCase();
+    const isGasStationRecipient = recLower === agentAddress.toLowerCase();
+    const isSuiAsset = canonicalCoinTypeKey(resolvedAsset.coinType) === canonicalCoinTypeKey(SUI_COIN_TYPE);
+    const isGasStationSuiTopUp = isGasStationRecipient && isSuiAsset;
+
     let isTrusted = prefetch?.trustedRecipients.get(recLower);
     if (isTrusted === undefined) {
       isTrusted = await isTrustedRecipientOnChain(agent.identity_id!, recipient, packageId);
       prefetch?.trustedRecipients.set(recLower, isTrusted);
     }
-    if (isTrusted) {
-      if (policy.isExpired) {
-        throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
-      }
-      // V8 Trusted Recipient Allowlist: bypasses agent spending cap & restrictive allow_recipients
-      // so the AI executes autonomously via BN254 Groth16 ZK proof with zero Passkey validation.
-    } else {
-      const ctKey = resolvedAsset.coinType.toLowerCase();
-      let coinPolicy = prefetch?.coinPolicies.has(ctKey)
-        ? prefetch.coinPolicies.get(ctKey)
-        : undefined;
-      if (!prefetch?.coinPolicies.has(ctKey)) {
-        coinPolicy = await readCoinPolicyOnChain(agent.identity_id!, resolvedAsset.coinType, packageId);
-        prefetch?.coinPolicies.set(ctKey, coinPolicy);
-      }
-      if (coinPolicy) {
-        if (coinPolicy.isExpired) {
-          throw new Error(
-            `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. You can renew your ${resolvedAsset.symbol} Spending Budget right here with Passkey, or open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
-          );
-        }
-        const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');
-        const spentRaw = BigInt(coinPolicy.amountSpentRaw || '0');
-        if (spentRaw + amountBase > capRaw) {
-          throw new Error(
-            formatExceedsPolicyBudgetMessage({
-              symbol: resolvedAsset.symbol,
-              decimals: resolvedAsset.decimals,
-              amountBase,
-              budgetCapRaw: capRaw,
-              amountSpentRaw: spentRaw,
-              hasDedicatedPolicy: true,
-            })
-          );
-        }
-      } else {
-        if (policy.isExpired) {
-          throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
-        }
-        const capMist = BigInt(policy.budgetCapMist || '0');
-        const spentMist = BigInt(policy.amountSpentMist || '0');
-        if (spentMist + amountBase > capMist) {
-          throw new Error(
-            formatExceedsPolicyBudgetMessage({
-              symbol: resolvedAsset.symbol,
-              decimals: resolvedAsset.decimals,
-              amountBase,
-              budgetCapRaw: capMist,
-              amountSpentRaw: spentMist,
-              hasDedicatedPolicy: false,
-            })
-          );
-        }
-      }
+
+    if (policy.isExpired) {
+      throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
+    }
+
+    // Read vault-wide on-chain USDC spending cap (`CoinPolicyCap<USDC>`) + asset's own coin policy
+    const ctKey = resolvedAsset.coinType.toLowerCase();
+    const usdcCtKey = ACTIVE_USDC_TYPE.toLowerCase();
+    const isUsdcAsset = canonicalCoinTypeKey(resolvedAsset.coinType) === canonicalCoinTypeKey(ACTIVE_USDC_TYPE);
+
+    let coinPolicy = prefetch?.coinPolicies.has(ctKey)
+      ? prefetch.coinPolicies.get(ctKey)
+      : undefined;
+    let usdcPolicy = prefetch?.coinPolicies.has(usdcCtKey)
+      ? prefetch.coinPolicies.get(usdcCtKey)
+      : undefined;
+
+    const policyFetches: Array<Promise<void>> = [];
+    if (!prefetch?.coinPolicies.has(ctKey)) {
+      policyFetches.push(
+        readCoinPolicyOnChain(agent.identity_id!, resolvedAsset.coinType, packageId).then((cp) => {
+          coinPolicy = cp;
+          prefetch?.coinPolicies.set(ctKey, cp);
+        })
+      );
+    }
+    if (!isUsdcAsset && !prefetch?.coinPolicies.has(usdcCtKey)) {
+      policyFetches.push(
+        readCoinPolicyOnChain(agent.identity_id!, ACTIVE_USDC_TYPE, packageId).then((cp) => {
+          usdcPolicy = cp;
+          prefetch?.coinPolicies.set(usdcCtKey, cp);
+        })
+      );
+    }
+    if (policyFetches.length > 0) {
+      await Promise.all(policyFetches);
+    }
+    if (isUsdcAsset) {
+      usdcPolicy = coinPolicy;
+    }
+
+    // Evaluate Unified Vault-Wide USDC Spending Cap (per-transaction cryptographic USD check)
+    let txUsdValue: number | null = null;
+    if (
+      usdcPolicy &&
+      !usdcPolicy.isExpired &&
+      !(isGasStationSuiTopUp && amountBase <= 100_000_000n) &&
+      !(isTrusted && !isSelfVaultSwap && !isGasStationRecipient)
+    ) {
       if (
-        policy.allowRecipients.length > 0 &&
-        !policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())
+        params.notionalUsdHint !== undefined &&
+        params.notionalUsdHint !== null &&
+        Number.isFinite(params.notionalUsdHint) &&
+        params.notionalUsdHint > 0
       ) {
-        throw new Error(
-          `RECIPIENT_NOT_ALLOWLISTED: Recipient ${recipient} is not in the Passkey owner's allowlist.`
-        );
+        txUsdValue = params.notionalUsdHint;
+      } else {
+        txUsdValue = await resolveAssetNotionalUsd({
+          symbol: resolvedAsset.symbol,
+          coinType: resolvedAsset.coinType,
+          amount: Number(amountBase) / divisor,
+        }).catch(() => null);
       }
+    }
+
+    const usdcGate = evaluateVaultUsdcPolicyGate({
+      symbol: resolvedAsset.symbol,
+      decimals: resolvedAsset.decimals,
+      amountBase,
+      txUsdValue,
+      usdcPolicy: usdcPolicy
+        ? { budgetCapHuman: usdcPolicy.budgetCapHuman, isExpired: usdcPolicy.isExpired }
+        : null,
+      isTrustedOnChain: Boolean(isTrusted),
+      isSelfVaultSwap,
+      isGasStationRecipient,
+      isGasStationSuiTopUp,
+      coinPolicy,
+      masterPolicy: policy,
+    });
+
+    if (usdcGate.decision === 'deny') {
+      throw new Error(usdcGate.errorMessage || 'EXCEEDS_POLICY_BUDGET: Transaction exceeds vault USDC spending cap.');
+    }
+
+    if (usdcGate.decision === 'fallback_per_coin') {
+      if (isTrusted) {
+        // V8 Trusted Recipient Allowlist: bypasses agent spending cap & restrictive allow_recipients
+        // so the AI executes autonomously via BN254 Groth16 ZK proof with zero Passkey validation.
+      } else {
+        if (coinPolicy) {
+          if (coinPolicy.isExpired) {
+            throw new Error(
+              `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. You can renew your ${resolvedAsset.symbol} Spending Budget right here with Passkey, or open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
+            );
+          }
+          const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');
+          const spentRaw = BigInt(coinPolicy.amountSpentRaw || '0');
+          if (spentRaw + amountBase > capRaw) {
+            throw new Error(
+              formatExceedsPolicyBudgetMessage({
+                symbol: resolvedAsset.symbol,
+                decimals: resolvedAsset.decimals,
+                amountBase,
+                budgetCapRaw: capRaw,
+                amountSpentRaw: spentRaw,
+                hasDedicatedPolicy: true,
+              })
+            );
+          }
+        } else {
+          const capMist = BigInt(policy.budgetCapMist || '0');
+          const spentMist = BigInt(policy.amountSpentMist || '0');
+          if (spentMist + amountBase > capMist) {
+            throw new Error(
+              formatExceedsPolicyBudgetMessage({
+                symbol: resolvedAsset.symbol,
+                decimals: resolvedAsset.decimals,
+                amountBase,
+                budgetCapRaw: capMist,
+                amountSpentRaw: spentMist,
+                hasDedicatedPolicy: false,
+              })
+            );
+          }
+        }
+        if (
+          policy.allowRecipients.length > 0 &&
+          !policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())
+        ) {
+          throw new Error(
+            `RECIPIENT_NOT_ALLOWLISTED: Recipient ${recipient} is not in the Passkey owner's allowlist.`
+          );
+        }
+      }
+    } else if (
+      !isTrusted &&
+      policy.allowRecipients.length > 0 &&
+      !policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())
+    ) {
+      throw new Error(
+        `RECIPIENT_NOT_ALLOWLISTED: Recipient ${recipient} is not in the Passkey owner's allowlist.`
+      );
     }
   }
 
@@ -4742,6 +4987,7 @@ export async function prepareIWalletZkWithdrawalIntent(params: {
   recipientAddress?: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  notionalUsdHint?: number | null;
   prefetchedContext?: ZkWithdrawalPrefetchContext;
 }) {
   const ctx = await resolveZkWithdrawalContext(params);
@@ -4773,6 +5019,7 @@ export async function assembleIWalletZkWithdrawalWithClientProof(
     amountInBaseUnits?: number | string | bigint;
     recipientAddress?: string;
     autoAllowlist?: boolean;
+    notionalUsdHint?: number | null;
     skipStaging?: boolean;
     deferUnstage?: boolean;
     prefetchedContext?: ZkWithdrawalPrefetchContext;
@@ -4832,6 +5079,7 @@ export async function buildIWalletZkWithdrawalInTx(
     amountInBaseUnits?: number | string | bigint;
     recipientAddress?: string;
     autoAllowlist?: boolean;
+    notionalUsdHint?: number | null;
     skipStaging?: boolean;
     deferUnstage?: boolean;
     prefetchedContext?: ZkWithdrawalPrefetchContext;
@@ -5008,6 +5256,7 @@ export async function tryProveIntentViaLocalMachineSigner(params: {
   recipientAddress?: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  notionalUsdHint?: number | null;
   signerUrlOverride?: string;
   prefetchedContext?: ZkWithdrawalPrefetchContext;
 }): Promise<LocalMachineDirectProof | null> {
@@ -5030,6 +5279,7 @@ export async function tryProveIntentViaLocalMachineSigner(params: {
     recipientAddress: params.recipientAddress,
     recipientSuinsName: params.recipientSuinsName,
     autoAllowlist: params.autoAllowlist,
+    notionalUsdHint: params.notionalUsdHint,
     prefetchedContext: params.prefetchedContext,
   });
   return requestProofFromLoopbackMachineSigner(
@@ -5054,6 +5304,7 @@ export async function prepareZkIntentForAction(params: {
   recipientAddress?: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  notionalUsdHint?: number | null;
   actionPayload?: Record<string, any>;
 }): Promise<{
   status: 'REQUIRES_CLIENT_ZK_PROOF';
@@ -5069,6 +5320,7 @@ export async function prepareZkIntentForAction(params: {
     recipientAddress: params.recipientAddress,
     recipientSuinsName: params.recipientSuinsName,
     autoAllowlist: params.autoAllowlist,
+    notionalUsdHint: params.notionalUsdHint,
   });
 
   const caller = currentUser();

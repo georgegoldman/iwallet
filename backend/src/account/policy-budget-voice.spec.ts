@@ -5,6 +5,7 @@ import {
   computeSmartSuggestedPolicyCap,
   resolvePolicyCoinMetadata,
 } from './account-lifecycle.js';
+import { evaluateVaultUsdcPolicyGate } from '../iwallet_zk.js';
 import {
   executePreparePolicyBudgetUpdate,
   parseExceededPolicyBudgetDetails,
@@ -111,6 +112,9 @@ describe('Voice & Chat Token Spending Budget Cap Adjustment', () => {
             symbol: 'LOFI',
             decimals: 9,
             isSui: false,
+            isVaultWideUsdc: false,
+            syncedTokenSymbols: ['LOFI'],
+            selfVaultTrustedAdded: false,
             budgetCapRaw: '500000000000',
             budgetCapHuman: 500,
             budgetCapMist: '500000000000',
@@ -136,6 +140,7 @@ describe('Voice & Chat Token Spending Budget Cap Adjustment', () => {
     assert.equal(seenParams?.symbol, 'LOFI');
     assert.equal(seenParams?.budgetCapAmount, 500);
     assert.equal(seenParams?.allowDecrease, true);
+    assert.equal(seenParams?.vaultWide, false);
 
     const parsed = JSON.parse(rawRes.content[0]!.text);
     assert.equal(parsed.status, 'REQUIRES_PASSKEY_POLICY_BUDGET');
@@ -271,10 +276,171 @@ describe('Voice & Chat Token Spending Budget Cap Adjustment', () => {
     );
 
     assert.ok(out.pendingPolicyBudget, 'Expected pendingPolicyBudget card to be auto-attached');
-    assert.equal(out.pendingPolicyBudget.symbol, 'LOFI');
-    assert.equal(out.pendingPolicyBudget.requestedAmountHuman, 200);
-    assert.ok(out.pendingPolicyBudget.budgetCapHuman >= 200);
+    assert.equal(out.pendingPolicyBudget.symbol, 'USDC');
+    assert.equal(out.pendingPolicyBudget.isVaultWideUsdc, true);
+    assert.equal(out.pendingPolicyBudget.blockedAssetSymbol, 'LOFI');
+    assert.equal(out.pendingPolicyBudget.blockedAssetAmount, 200);
+    assert.ok(out.pendingPolicyBudget.budgetCapHuman >= 100);
     assert.equal(out.pendingPolicyBudget.resumeRequest, 'Swap 200 LOFI to USDC');
+  });
+
+  it('enforces Vault-Wide USDC spending cap across ALL tokens (BTC, LOFI, SUI) as a non-cumulative per-tx USD check', () => {
+    const usdcCap1000 = { budgetCapHuman: 1000, isExpired: false };
+
+    // 1. BTC tx worth $450 <= $1,000 USDC cap -> ALLOWED
+    const btcUnder = evaluateVaultUsdcPolicyGate({
+      symbol: 'BTC',
+      decimals: 8,
+      amountBase: 500_000n, // 0.005 BTC
+      txUsdValue: 450,
+      usdcPolicy: usdcCap1000,
+      isTrustedOnChain: true,
+      isSelfVaultSwap: true,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(btcUnder.decision, 'allow');
+
+    // 2. Second BTC tx worth $750 <= $1,000 USDC cap -> STILL ALLOWED (non-cumulative per-tx check!)
+    const btcSecondUnder = evaluateVaultUsdcPolicyGate({
+      symbol: 'BTC',
+      decimals: 8,
+      amountBase: 800_000n, // 0.008 BTC
+      txUsdValue: 750,
+      usdcPolicy: usdcCap1000,
+      isTrustedOnChain: true,
+      isSelfVaultSwap: true,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(btcSecondUnder.decision, 'allow');
+
+    // 3. 200 LOFI worth $1.20 <= $1,000 USDC cap -> ALLOWED (even though 200e9 raw >> 0.5 SUI mist)
+    const lofiUnder = evaluateVaultUsdcPolicyGate({
+      symbol: 'LOFI',
+      decimals: 9,
+      amountBase: 200_000_000_000n,
+      txUsdValue: 1.2,
+      usdcPolicy: usdcCap1000,
+      isTrustedOnChain: true,
+      isSelfVaultSwap: true,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(lofiUnder.decision, 'allow');
+
+    // 4. 0.02 BTC worth $1,800 > $1,000 USDC cap -> DENIED even on trusted self-vault swap!
+    const btcOver = evaluateVaultUsdcPolicyGate({
+      symbol: 'BTC',
+      decimals: 8,
+      amountBase: 2_000_000n,
+      txUsdValue: 1800,
+      usdcPolicy: usdcCap1000,
+      isTrustedOnChain: true,
+      isSelfVaultSwap: true,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(btcOver.decision, 'deny');
+    assert.match(btcOver.errorMessage || '', /EXCEEDS_POLICY_BUDGET/i);
+    assert.match(btcOver.errorMessage || '', /1,800\.00 USD/i);
+    assert.match(btcOver.errorMessage || '', /1,000 USDC vault spending cap/i);
+
+    // 5. Fail-closed: unpriced obscure token (txUsdValue = null) never bypasses as $0
+    const unpriced = evaluateVaultUsdcPolicyGate({
+      symbol: 'MYSTERY',
+      decimals: 9,
+      amountBase: 100_000_000_000n,
+      txUsdValue: null,
+      usdcPolicy: usdcCap1000,
+      isTrustedOnChain: false,
+      isSelfVaultSwap: false,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(unpriced.decision, 'fallback_per_coin');
+
+    // 6. Expired USDC cap -> POLICY_EXPIRED
+    const expired = evaluateVaultUsdcPolicyGate({
+      symbol: 'BTC',
+      decimals: 8,
+      amountBase: 100_000n,
+      txUsdValue: 90,
+      usdcPolicy: { budgetCapHuman: 1000, isExpired: true },
+      isTrustedOnChain: true,
+      isSelfVaultSwap: true,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(expired.decision, 'deny');
+    assert.match(expired.errorMessage || '', /POLICY_EXPIRED/i);
+
+    // 7. Personal trusted beneficiary (non-self, non-gas-station) stays cap-exempt
+    const trustedFriend = evaluateVaultUsdcPolicyGate({
+      symbol: 'BTC',
+      decimals: 8,
+      amountBase: 2_000_000n,
+      txUsdValue: 1800,
+      usdcPolicy: usdcCap1000,
+      isTrustedOnChain: true,
+      isSelfVaultSwap: false,
+      isGasStationRecipient: false,
+      isGasStationSuiTopUp: false,
+    });
+    assert.equal(trustedFriend.decision, 'allow');
+  });
+
+  it('defaults prepare_policy_budget_update to Vault-Wide USDC cap when asset is omitted', async () => {
+    let seenParams: any = null;
+    const rawRes = await executePreparePolicyBudgetUpdate(
+      {
+        action: 'update',
+        asset: 'USDC',
+        budgetCapAmount: 1000,
+      },
+      TEST_USER,
+      {
+        preparePolicyBudgetFn: async (params) => {
+          seenParams = params;
+          return {
+            identityId: TEST_USER.agentId!,
+            passkeyAddress: TEST_USER.address,
+            coinType: '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC',
+            symbol: 'USDC',
+            decimals: 6,
+            isSui: false,
+            isVaultWideUsdc: true,
+            syncedTokenSymbols: ['USDC', 'SUI', 'LOFI'],
+            selfVaultTrustedAdded: true,
+            budgetCapRaw: '1000000000',
+            budgetCapHuman: 1000,
+            budgetCapMist: '1000000000',
+            budgetCapSui: 1000,
+            previousBudgetCapRaw: '0',
+            previousAmountSpentRaw: '0',
+            previousBudgetCapHuman: 0,
+            previousAmountSpentHuman: 0,
+            previousBudgetCapMist: '0',
+            previousAmountSpentMist: '0',
+            hasDedicatedPolicy: false,
+            vaultBalanceHuman: 500,
+            requestedAmountHuman: null,
+            allowDecrease: true,
+            expirationMs: Date.now() + 86_400_000 * 30,
+            policyTicket: 'policy-ticket-vault-usdc-1000',
+            txBytesBase64: 'AQIDBA==',
+          };
+        },
+      }
+    );
+
+    assert.equal(seenParams?.symbol, 'USDC');
+    assert.equal(seenParams?.vaultWide, true);
+    assert.equal(seenParams?.allowDecrease, true);
+    const parsed = JSON.parse(rawRes.content[0]!.text);
+    assert.equal(parsed.status, 'REQUIRES_PASSKEY_POLICY_BUDGET');
+    assert.equal(parsed.pendingPolicyBudget.isVaultWideUsdc, true);
+    assert.equal(parsed.pendingPolicyBudget.budgetCapHuman, 1000);
   });
 
   it('matches awaiting_device tasks by policyTicket on passkey_policy_budget settlement events', () => {

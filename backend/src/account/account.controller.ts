@@ -1927,6 +1927,7 @@ export class AccountController {
       const expirationDays = body?.expirationDays ? Number(body.expirationDays) : undefined;
       const allowDecrease = Boolean(body?.allowDecrease);
       const requestedAmount = body?.requestedAmount;
+      const vaultWide = Boolean(body?.vaultWide);
       const res = await prepareIWalletPolicyBudgetUpdate({
         budgetCapSui,
         budgetCapAmount,
@@ -1935,6 +1936,7 @@ export class AccountController {
         expirationDays,
         allowDecrease,
         requestedAmount,
+        vaultWide,
       });
       return { ok: true, ...res };
     } catch (err) {
@@ -1964,28 +1966,45 @@ export class AccountController {
       });
 
       const coinSym = res.symbol || 'SUI';
+      const isVaultUsdc = Boolean(res.isVaultWideUsdc);
       const capNum = Number(res.budgetCapHuman ?? res.budgetCapSui ?? 0);
       const capFormatted = capNum.toLocaleString('en-US', {
         minimumFractionDigits: capNum >= 100 ? 0 : 2,
         maximumFractionDigits: 4,
       });
-      const fnLabel = res.isSui === false ? 'prototype::set_coin_policy_v3' : 'prototype::set_policy_v2';
+      const fnLabel = res.isSui === false ? 'set_coin_policy' : 'set_policy';
       const receipt: ExecutionReceipt = {
         type: 'POLICY',
-        title: `${coinSym} Spending Budget Updated — ${capFormatted} ${coinSym}`,
+        title: isVaultUsdc
+          ? `Vault USDC Spending Cap Updated — ${capFormatted} USDC (All Tokens)`
+          : `${coinSym} Spending Budget Updated — ${capFormatted} ${coinSym}`,
         subtitle: `Passkey Signed • Gas-Station Sponsored • ${fnLabel}`,
         status: 'CONFIRMED',
         timestamp: new Date().toISOString(),
         summarySteps: [
-          `Authorized ${coinSym} spending cap (${capFormatted} ${coinSym}) via Passkey owner`,
-          `Gas Station sponsored transaction gas and submitted on Sui Testnet`,
-          res.isSui === false
-            ? `Updated CoinPolicyCap<${coinSym}> on IIdentityV2 (${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)})`
-            : `Updated active_policy on IIdentityV2 (${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)})`,
+          isVaultUsdc
+            ? `Authorized ${capFormatted} USDC vault-wide per-transaction spending cap via Passkey owner`
+            : `Authorized ${coinSym} spending cap (${capFormatted} ${coinSym}) via Passkey owner`,
+          `Gas Station sponsored transaction gas and confirmed on-chain`,
+          isVaultUsdc
+            ? `Active across ALL tokens held in your vault by live USD value${
+                Array.isArray(res.syncedTokenSymbols) && res.syncedTokenSymbols.length > 1
+                  ? ` (synced: ${res.syncedTokenSymbols.join(', ')})`
+                  : ''
+              }`
+            : res.isSui === false
+              ? `Updated CoinPolicyCap<${coinSym}> on IIdentityV2 (${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)})`
+              : `Updated active_policy on IIdentityV2 (${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)})`,
         ],
         metrics: [
-          { label: `${coinSym} Budget Cap`, value: `${capFormatted} ${coinSym}` },
-          { label: 'Remaining Allowance', value: `${capFormatted} ${coinSym}` },
+          {
+            label: isVaultUsdc ? 'Vault Spending Cap (All Tokens)' : `${coinSym} Budget Cap`,
+            value: `${capFormatted} ${coinSym}`,
+          },
+          {
+            label: isVaultUsdc ? 'Scope' : 'Remaining Allowance',
+            value: isVaultUsdc ? 'Per-Tx USD Value (All Tokens)' : `${capFormatted} ${coinSym}`,
+          },
           { label: 'Passkey Signer', value: `${res.passkeyAddress.slice(0, 8)}...${res.passkeyAddress.slice(-4)}` },
         ],
         transactions: [

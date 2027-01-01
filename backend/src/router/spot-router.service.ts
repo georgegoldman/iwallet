@@ -1392,11 +1392,22 @@ export class SpotProtocolRouterService {
     const returnCoinType = toAggregatorCoinType(quoted.toToken.coinType);
 
     let effectiveClientProof = params.clientProof;
+    const preSwapNotionalUsd = isUsdStableAssetSymbol(quoted.fromToken.symbol)
+      ? quoted.inputAmount
+      : isUsdStableAssetSymbol(quoted.toToken.symbol) && targetRoute.estimatedOutput > 0
+        ? targetRoute.estimatedOutput
+        : await resolveAssetNotionalUsd({
+            symbol: quoted.fromToken.symbol,
+            coinType: quoted.fromToken.coinType,
+            amount: quoted.inputAmount,
+          });
+
     if (!effectiveClientProof && getAgentCustodyMode(agent) === 'user-machine') {
       const localMachineProof = await tryProveIntentViaLocalMachineSigner({
         agentName: agent.name,
         asset: withdrawCoinType,
         amountInBaseUnits: amountBaseUnits,
+        notionalUsdHint: preSwapNotionalUsd,
       });
       if (localMachineProof) {
         effectiveClientProof = localMachineProof;
@@ -1406,6 +1417,7 @@ export class SpotProtocolRouterService {
           agentName: agent.name,
           asset: withdrawCoinType,
           amountInBaseUnits: amountBaseUnits,
+          notionalUsdHint: preSwapNotionalUsd,
           actionPayload: {
             fromAsset: params.fromAsset,
             toAsset: params.toAsset,
@@ -1480,14 +1492,17 @@ export class SpotProtocolRouterService {
       let zkAuthorizedGmail = agent.authorized_gmail || null;
       let recommendedBudgetMist: bigint | undefined;
 
-      const swapNotionalUsd = isUsdStableAssetSymbol(quoted.fromToken.symbol)
-        ? quoted.inputAmount
-        : isUsdStableAssetSymbol(quoted.toToken.symbol) && quoted.bestRoute.estimatedOutput > 0
-          ? quoted.bestRoute.estimatedOutput
-          : await resolveAssetNotionalUsd({
-              symbol: quoted.fromToken.symbol,
-              amount: quoted.inputAmount,
-            });
+      const swapNotionalUsd =
+        preSwapNotionalUsd ??
+        (isUsdStableAssetSymbol(quoted.fromToken.symbol)
+          ? quoted.inputAmount
+          : isUsdStableAssetSymbol(quoted.toToken.symbol) && quoted.bestRoute.estimatedOutput > 0
+            ? quoted.bestRoute.estimatedOutput
+            : await resolveAssetNotionalUsd({
+                symbol: quoted.fromToken.symbol,
+                coinType: quoted.fromToken.coinType,
+                amount: quoted.inputAmount,
+              }));
 
       for (const candidate of executableCandidates) {
         try {
@@ -1496,12 +1511,14 @@ export class SpotProtocolRouterService {
             ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
                 asset: withdrawCoinType,
                 amountInBaseUnits: amountBaseUnits,
+                notionalUsdHint: swapNotionalUsd,
                 deferUnstage: isSuiInput,
                 ...effectiveClientProof,
               })
             : await buildIWalletZkWithdrawalInTx(tx, {
                 asset: withdrawCoinType,
                 amountInBaseUnits: amountBaseUnits,
+                notionalUsdHint: swapNotionalUsd,
                 deferUnstage: isSuiInput,
               });
 

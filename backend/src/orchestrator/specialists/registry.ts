@@ -843,6 +843,7 @@ export class SpecialistRegistry {
                 const pendingPolicyBudget = await buildPendingPolicyBudgetOffer({
                   symbol: details.symbol || swapReq.fromAsset,
                   requestedAmount: details.requestedAmount ?? swapReq.amount,
+                  usdValue: details.usdValue,
                   resumeRequest: ctx.task.goal,
                 });
                 const preparedCardNote =

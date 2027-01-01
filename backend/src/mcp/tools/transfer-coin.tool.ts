@@ -15,6 +15,7 @@ import {
   allowlistIWalletRecipient,
   findIWalletAgentStrict,
 } from '../../index.js';
+import { resolveAssetNotionalUsd } from '../../fees/platform-fee.js';
 import {
   computeSmartSuggestedPolicyCap,
   getIWalletPolicyBudgetOverview,
@@ -125,26 +126,26 @@ export const policyBudgetUpdateSchema = {
     .optional()
     .default('update')
     .describe(
-      '"update" (default) prepares a Gas-Station-sponsored Passkey spending budget cap update card on screen; "status" inspects current on-chain master SUI and per-coin spending caps.'
+      '"update" (default) prepares a Gas-Station-sponsored Passkey Vault Spending Cap card on screen; "status" inspects current on-chain USDC vault cap and token caps.'
     ),
   asset: z
     .string()
     .optional()
-    .default('SUI')
+    .default('USDC')
     .describe(
-      'Token symbol (e.g. "LOFI", "SUI", "USDC", "DEEP", "WAL", "$GOLDMAN") or full Move Coin<T> type tag whose spending budget cap to adjust or inspect.'
+      'Asset whose spending cap to set/inspect. Default is "USDC" (Vault-Wide Spending Cap covering ALL tokens held in the vault — BTC, SUI, LOFI, DEEP, WAL, etc. — by live per-transaction USD value). Pass another ticker ONLY if the user explicitly asks for a single-token cap.'
     ),
   budgetCapAmount: z
     .union([z.number(), z.string()])
     .optional()
     .describe(
-      'Desired new human-readable spending budget cap in units of `asset` (e.g. 500 for 500 LOFI, 10 for 10 SUI). If omitted, automatically suggests a cap covering requestedAmount or vault balance and lets the user fine-tune it directly on the Passkey card.'
+      'Desired new human-readable spending budget cap (e.g. 1000 for 1,000 USDC vault-wide cap covering all tokens). If omitted, automatically suggests a clean cap and lets the user adjust it directly on the Passkey card.'
     ),
   requestedAmount: z
     .union([z.number(), z.string()])
     .optional()
     .describe(
-      'Optional blocked swap/send amount (e.g. 200 when a 200 LOFI swap exceeded the cap) so the prepared cap automatically covers it.'
+      'Optional blocked transaction USD value or amount so the prepared cap automatically covers it.'
     ),
   expirationDays: z
     .number()
@@ -168,6 +169,10 @@ export interface PendingPolicyBudgetPayload {
   symbol: string;
   decimals?: number;
   isSui?: boolean;
+  isVaultWideUsdc?: boolean;
+  syncedTokenSymbols?: string[];
+  blockedAssetSymbol?: string | null;
+  blockedAssetAmount?: number | null;
   budgetCapRaw?: string;
   budgetCapHuman: number;
   budgetCapMist?: string;
@@ -187,19 +192,26 @@ export interface PendingPolicyBudgetPayload {
 }
 
 /**
- * Extracts `{ symbol, requestedAmount, isExpired }` from an `EXCEEDS_POLICY_BUDGET` or
+ * Extracts `{ symbol, requestedAmount, usdValue, isExpired }` from an `EXCEEDS_POLICY_BUDGET` or
  * `POLICY_EXPIRED` error text and/or tool arguments so chat/voice can auto-open an inline
- * Passkey Spending Budget adjustment card.
+ * Passkey Vault USDC Spending Cap adjustment card.
  */
 export function parseExceededPolicyBudgetDetails(
   rawText?: string | null,
   fallbackArgs?: Record<string, any> | null
-): { symbol: string; requestedAmount: number | null; isExpired: boolean } {
+): { symbol: string; requestedAmount: number | null; usdValue: number | null; isExpired: boolean } {
   const text = String(rawText || '');
-  const isExpired = /POLICY_EXPIRED|spending policy has expired/i.test(text);
+  const isExpired = /POLICY_EXPIRED|spending policy has expired|spending cap has expired/i.test(text);
 
   let symbol = '';
   let requestedAmount: number | null = null;
+  let usdValue: number | null = null;
+
+  const usdMatch = text.match(/~?\$?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*USD(?:C)?\b/i);
+  if (usdMatch) {
+    const parsedUsd = Number(usdMatch[1]!.replace(/,/g, ''));
+    if (Number.isFinite(parsedUsd) && parsedUsd > 0) usdValue = parsedUsd;
+  }
 
   const reqMatch = text.match(/Requested\s+([0-9][0-9,]*(?:\.[0-9]+)?)\s+\$?([A-Za-z0-9_]{2,16})\b/i);
   if (reqMatch) {
@@ -229,7 +241,7 @@ export function parseExceededPolicyBudgetDetails(
     const cleanArg = String(argSym || '').trim();
     if (cleanArg) {
       symbol = cleanArg.includes('::')
-        ? (cleanArg.split('::').pop() || 'SUI').toUpperCase()
+        ? (cleanArg.split('::').pop() || 'USDC').toUpperCase()
         : cleanArg.replace(/^\$/, '').toUpperCase();
     }
   }
@@ -243,15 +255,16 @@ export function parseExceededPolicyBudgetDetails(
   }
 
   return {
-    symbol: symbol || 'SUI',
+    symbol: symbol || 'USDC',
     requestedAmount,
+    usdValue,
     isExpired,
   };
 }
 
 /**
- * Attempts to pre-prepare a Gas-Station-sponsored Passkey Spending Budget PTB covering a
- * blocked action (`mode: 'prepared'`), falling back cleanly to an interactive `'offer'`
+ * Attempts to pre-prepare a Gas-Station-sponsored Passkey Vault-Wide USDC Spending Cap PTB
+ * covering a blocked action (`mode: 'prepared'`), falling back cleanly to an interactive `'offer'`
  * card payload if preparation cannot run synchronously (e.g. unit test / transient RPC issue).
  */
 export async function buildPendingPolicyBudgetOffer(
@@ -259,11 +272,13 @@ export async function buildPendingPolicyBudgetOffer(
     symbol: string;
     coinType?: string;
     requestedAmount?: number | null;
+    usdValue?: number | null;
     resumeRequest?: string | null;
+    preferVaultUsdc?: boolean;
   },
   deps?: PolicyBudgetToolDeps
 ): Promise<PendingPolicyBudgetPayload> {
-  const cleanSym = String(params.symbol || 'SUI').trim().replace(/^\$/, '').toUpperCase() || 'SUI';
+  const blockedSym = String(params.symbol || 'USDC').trim().replace(/^\$/, '').toUpperCase() || 'USDC';
   const reqAmt =
     typeof params.requestedAmount === 'number' &&
     Number.isFinite(params.requestedAmount) &&
@@ -271,33 +286,60 @@ export async function buildPendingPolicyBudgetOffer(
       ? params.requestedAmount
       : null;
 
+  // Unified Vault-Wide USDC Cap (default): setting ONE USDC cap covers every token in the vault!
+  const useVaultUsdc = params.preferVaultUsdc !== false;
+  let targetUsd =
+    typeof params.usdValue === 'number' && Number.isFinite(params.usdValue) && params.usdValue > 0
+      ? params.usdValue
+      : null;
+  if (useVaultUsdc && targetUsd === null && reqAmt !== null) {
+    targetUsd = await resolveAssetNotionalUsd({
+      symbol: blockedSym,
+      coinType: params.coinType,
+      amount: reqAmt,
+    }).catch(() => null);
+  }
+  const effectiveRequestedForTarget = useVaultUsdc
+    ? targetUsd !== null
+      ? Math.max(100, Math.ceil(targetUsd / 50) * 50)
+      : 100
+    : reqAmt;
+
+  const targetSym = useVaultUsdc ? 'USDC' : blockedSym;
   const prepareFn = deps?.preparePolicyBudgetFn ?? prepareIWalletPolicyBudgetUpdate;
   try {
     const prepared = await prepareFn({
-      symbol: cleanSym,
-      coinType: params.coinType,
-      requestedAmount: reqAmt ?? undefined,
+      symbol: targetSym,
+      coinType: useVaultUsdc ? undefined : params.coinType,
+      requestedAmount: effectiveRequestedForTarget ?? undefined,
       allowDecrease: true,
+      vaultWide: useVaultUsdc,
     });
     return {
       mode: 'prepared',
       ...prepared,
+      isVaultWideUsdc: useVaultUsdc || Boolean((prepared as any).isVaultWideUsdc),
+      blockedAssetSymbol: blockedSym,
+      blockedAssetAmount: reqAmt,
       resumeRequest: params.resumeRequest ? String(params.resumeRequest).trim() : null,
     };
   } catch {
     const suggested = computeSmartSuggestedPolicyCap({
-      symbol: cleanSym,
-      requestedAmountHuman: reqAmt,
-      hasDedicatedPolicy: cleanSym === 'SUI',
+      symbol: targetSym,
+      requestedAmountHuman: effectiveRequestedForTarget,
+      hasDedicatedPolicy: targetSym === 'SUI',
     });
     return {
       mode: 'offer',
-      symbol: cleanSym,
-      coinType: params.coinType,
-      isSui: cleanSym === 'SUI',
+      symbol: targetSym,
+      coinType: useVaultUsdc ? undefined : params.coinType,
+      isSui: targetSym === 'SUI',
+      isVaultWideUsdc: useVaultUsdc,
+      blockedAssetSymbol: blockedSym,
+      blockedAssetAmount: reqAmt,
       budgetCapHuman: suggested,
-      requestedAmountHuman: reqAmt,
-      hasDedicatedPolicy: cleanSym === 'SUI',
+      requestedAmountHuman: targetUsd ?? effectiveRequestedForTarget,
+      hasDedicatedPolicy: targetSym === 'SUI',
       allowDecrease: true,
       resumeRequest: params.resumeRequest ? String(params.resumeRequest).trim() : null,
     };
@@ -317,12 +359,14 @@ export async function executePreparePolicyBudgetUpdate(
 ) {
   try {
     const mode = action || 'update';
-    const rawAsset = String(asset || 'SUI').trim();
-    const assetClean = rawAsset || 'SUI';
+    const rawAsset = String(asset || 'USDC').trim();
+    const normSym = rawAsset.replace(/^\$/, '').toUpperCase();
+    const isUsdcVaultWide = !rawAsset || normSym === 'USDC' || normSym === 'USD';
+    const assetClean = isUsdcVaultWide ? 'USDC' : rawAsset;
 
     if (mode === 'status') {
       const overviewFn = deps?.getPolicyOverviewFn ?? getIWalletPolicyBudgetOverview;
-      const overview = await overviewFn(rawAsset ? assetClean : undefined);
+      const overview = await overviewFn(assetClean);
       return asText({
         status: 'ok',
         ...overview,
@@ -340,8 +384,10 @@ export async function executePreparePolicyBudgetUpdate(
         : {}),
       expirationDays,
       allowDecrease: true,
+      vaultWide: isUsdcVaultWide,
     });
 
+    const isVaultWide = Boolean((prepared as any).isVaultWideUsdc) || isUsdcVaultWide;
     const capLabel = `${prepared.budgetCapHuman} ${prepared.symbol}`;
     return asText({
       status: 'REQUIRES_PASSKEY_POLICY_BUDGET',
@@ -349,8 +395,11 @@ export async function executePreparePolicyBudgetUpdate(
       pendingPolicyBudget: {
         mode: 'prepared',
         ...prepared,
+        isVaultWideUsdc: isVaultWide,
       },
-      instruction: `Do NOT claim the spending budget is updated on-chain yet. Tell the user in 1 concise sentence that you prepared a Passkey spending budget update to ${capLabel} right on screen (they can also adjust the amount directly on the card) and ask them to tap "Authorize with Passkey".`,
+      instruction: isVaultWide
+        ? `Do NOT claim the spending budget is updated on-chain yet. Tell the user in 1 concise sentence that you prepared a ${capLabel} Vault-Wide Spending Cap covering ALL tokens held in their vault (BTC, SUI, LOFI, etc.) by live per-transaction USD value, and ask them to tap "Authorize with Passkey" on screen.`
+        : `Do NOT claim the spending budget is updated on-chain yet. Tell the user in 1 concise sentence that you prepared a Passkey spending budget update to ${capLabel} right on screen (they can also adjust the amount directly on the card) and ask them to tap "Authorize with Passkey".`,
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

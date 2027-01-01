@@ -1779,6 +1779,7 @@ export class AgentService {
         pendingPolicyBudget = await buildPendingPolicyBudgetOffer({
           symbol: details.symbol,
           requestedAmount: details.requestedAmount,
+          usdValue: details.usdValue,
           resumeRequest: params.userInput,
         });
       }

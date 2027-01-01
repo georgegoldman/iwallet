@@ -43,6 +43,7 @@ import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 import {
   appendSuiPlatformFeeSplit,
   resolveAssetNotionalUsd,
+  resolveTokenUnitPriceUsdLive,
 } from '../fees/platform-fee.js';
 import {
   clearUserRecordAgentFieldsInDb,
@@ -54,6 +55,7 @@ import {
   type UserRecord,
 } from '../user_data.js';
 import {
+  ACTIVE_USDC_TYPE,
   IWALLET_PACKAGE_ID,
   PLATFORM_SUINS_PARENT_DOMAIN,
   SUI_COIN_TYPE,
@@ -69,6 +71,7 @@ import {
   inspectSuiNSRecordOnChainStrict,
   isIWalletV4PackageConfigured,
   isPasskeyManagedCustodyMode,
+  isTrustedRecipientOnChain,
   isVerifiedPasskeyBinding,
   listAllCoinPoliciesOnChain,
   listAllOwnerIncomingBalances,
@@ -851,13 +854,20 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
   expirationDays?: number;
   allowDecrease?: boolean;
   requestedAmount?: number | string;
+  vaultWide?: boolean;
 }) {
   const ctx = await requireVerifiedOwnedAccount();
-  const coinMeta = await resolvePolicyCoinMetadata(params.coinType || params.symbol || 'SUI', {
+  const targetCoinInput = params.vaultWide
+    ? ACTIVE_USDC_TYPE
+    : params.coinType || params.symbol || 'SUI';
+  const coinMeta = await resolvePolicyCoinMetadata(targetCoinInput, {
     identityId: ctx.identityId,
     stagedBagId: ctx.onChain.stagedBagId,
   });
   const isSui = canonicalCoinTypeKey(coinMeta.coinType) === canonicalCoinTypeKey(SUI_COIN_TYPE);
+  const isVaultWideUsdc =
+    Boolean(params.vaultWide) ||
+    canonicalCoinTypeKey(coinMeta.coinType) === canonicalCoinTypeKey(ACTIVE_USDC_TYPE);
   const allowDecrease = Boolean(params.allowDecrease);
   const requestedAmountNum =
     params.requestedAmount !== undefined && String(params.requestedAmount).trim() !== ''
@@ -875,6 +885,8 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
   let hasDedicatedPolicy = isSui;
   let budgetCapHuman = 0;
   let budgetCapRaw = 0n;
+  const syncedTokenSymbols: string[] = [];
+  let selfVaultTrustedAdded = false;
 
   if (isSui) {
     const onChainPolicy = ctx.onChain.activePolicy;
@@ -956,6 +968,10 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
     hasDedicatedPolicy = Boolean(existingCoinPolicy);
     const isCoinExpired = Boolean(existingCoinPolicy?.isExpired);
 
+    const selfVaultAlreadyTrusted = isVaultWideUsdc
+      ? await isTrustedRecipientOnChain(ctx.identityId, ctx.identityId).catch(() => false)
+      : true;
+
     const rawInput =
       params.budgetCapAmount ??
       params.budgetCapSui ??
@@ -976,11 +992,13 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
         `BUDGET_DECREASE_NOT_ALLOWED: Set the ${coinMeta.symbol} budget bar to at least ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol} to increase your ${coinMeta.symbol} limit.`
       );
     }
+    // Allow re-signing the same USDC cap if self-vault all-token trust is not yet activated on-chain
     if (
       existingCoinPolicy &&
       !isCoinExpired &&
       budgetCapRaw === previousBudgetCapRaw &&
-      previousAmountSpentRaw === 0n
+      previousAmountSpentRaw === 0n &&
+      (!isVaultWideUsdc || selfVaultAlreadyTrusted)
     ) {
       throw new Error(
         `BUDGET_UNCHANGED: Your on-chain ${coinMeta.symbol} spending budget cap is already ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol}. Choose a different limit to update it.`
@@ -1009,9 +1027,151 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
         ],
       });
     }
+    syncedTokenSymbols.push(coinMeta.symbol);
+
+    // Unified Vault-Wide USDC Cap (ZERO Move upgrade required):
+    // 1. Add vault's own address (`identityId`) to `trusted_recipients` so ALL token swaps/DeFi
+    //    execute on-chain without raw-MIST mismatches while backend strictly asserts live
+    //    `txUsdValue <= usdcCap` per transaction.
+    // 2. Sync SUI master policy + every currently held vault token's per-coin cap to the live USD
+    //    equivalent of `budgetCapHuman` inside the SAME 1-tap Passkey PTB so direct sends of BTC,
+    //    LOFI, SUI, DEEP, WAL, etc. up to `$budgetCapHuman` also pass on-chain immediately.
+    if (isVaultWideUsdc) {
+      if (!selfVaultAlreadyTrusted) {
+        if (isCleanVaultAbi()) {
+          tx.moveCall({
+            target: `${IWALLET_PACKAGE_ID}::vault::add_trusted_recipient`,
+            arguments: [
+              tx.object(ctx.identityId),
+              tx.pure.address(ctx.identityId),
+              tx.pure.u64(expirationMs),
+            ],
+          });
+        } else {
+          tx.moveCall({
+            target: `${IWALLET_PACKAGE_ID}::prototype::add_trusted_recipient_v8`,
+            arguments: [
+              tx.object(ctx.identityId),
+              tx.pure.address(ctx.identityId),
+              tx.pure.u64(expirationMs),
+            ],
+          });
+        }
+        selfVaultTrustedAdded = true;
+      }
+
+      // Best-effort sync of SUI + held non-USDC vault tokens inside the same PTB
+      try {
+        const [portfolio, suiPriceUsd] = await Promise.all([
+          getIWalletVaultPortfolio(ctx.identityId).catch(() => null),
+          resolveTokenUnitPriceUsdLive({ symbol: 'SUI', coinType: SUI_COIN_TYPE }).catch(() => null),
+        ]);
+
+        if (suiPriceUsd && suiPriceUsd > 0) {
+          const suiEquivHuman = Math.min(
+            POLICY_BUDGET_MAX_SUI,
+            Math.max(POLICY_BUDGET_MIN_SUI, Number((budgetCapHuman / suiPriceUsd).toFixed(4)))
+          );
+          const suiParsed = parsePolicyBudgetAmountToRaw(suiEquivHuman, 9, 'SUI');
+          const allowRecipients = Array.isArray(ctx.onChain.activePolicy?.allowRecipients)
+            ? ctx.onChain.activePolicy!.allowRecipients
+            : [];
+          if (isCleanVaultAbi()) {
+            tx.moveCall({
+              target: `${IWALLET_PACKAGE_ID}::vault::set_policy`,
+              arguments: [
+                tx.object(ctx.identityId),
+                tx.pure.u64(suiParsed.budgetCapRaw),
+                tx.pure.u64(suiParsed.budgetCapRaw),
+                tx.pure.vector('address', allowRecipients),
+                tx.pure.u64(expirationMs),
+              ],
+            });
+          } else {
+            tx.moveCall({
+              target: `${IWALLET_PACKAGE_ID}::prototype::set_policy_v2`,
+              arguments: [
+                tx.object(ctx.identityId),
+                tx.pure.u64(suiParsed.budgetCapRaw),
+                tx.pure.vector('address', allowRecipients),
+                tx.pure.u64(expirationMs),
+              ],
+            });
+          }
+          syncedTokenSymbols.push('SUI');
+        }
+
+        const heldOthers = (portfolio?.tokens || [])
+          .filter((t: any) => {
+            const ct = String(t?.coinType || '').trim();
+            if (!ct || !ct.includes('::')) return false;
+            const ck = canonicalCoinTypeKey(ct);
+            return (
+              ck !== canonicalCoinTypeKey(SUI_COIN_TYPE) &&
+              ck !== canonicalCoinTypeKey(ACTIVE_USDC_TYPE)
+            );
+          })
+          .slice(0, 10);
+
+        if (heldOthers.length > 0) {
+          const pricedOthers = await Promise.all(
+            heldOthers.map(async (tok: any) => {
+              const sym = String(tok.symbol || '').trim().toUpperCase();
+              const ct = String(tok.coinType || '').trim();
+              const dec = Number(tok.decimals ?? 9);
+              const px = await resolveTokenUnitPriceUsdLive({ symbol: sym, coinType: ct }).catch(
+                () => null
+              );
+              return { sym, ct, dec, px };
+            })
+          );
+          for (const item of pricedOthers) {
+            if (!item.px || item.px <= 0) continue;
+            try {
+              const equivHuman = Math.min(
+                POLICY_BUDGET_MAX_TOKEN,
+                Math.max(POLICY_BUDGET_MIN_SUI, Number((budgetCapHuman / item.px).toFixed(4)))
+              );
+              const tokParsed = parsePolicyBudgetAmountToRaw(equivHuman, item.dec, item.sym);
+              if (isCleanVaultAbi()) {
+                tx.moveCall({
+                  target: `${IWALLET_PACKAGE_ID}::vault::set_coin_policy`,
+                  typeArguments: [item.ct],
+                  arguments: [
+                    tx.object(ctx.identityId),
+                    tx.pure.u64(tokParsed.budgetCapRaw),
+                    tx.pure.u64(tokParsed.budgetCapRaw),
+                    tx.pure.u64(expirationMs),
+                  ],
+                });
+              } else {
+                tx.moveCall({
+                  target: `${IWALLET_PACKAGE_ID}::prototype::set_coin_policy_v3`,
+                  typeArguments: [item.ct],
+                  arguments: [
+                    tx.object(ctx.identityId),
+                    tx.pure.u64(tokParsed.budgetCapRaw),
+                    tx.pure.u64(expirationMs),
+                  ],
+                });
+              }
+              if (item.sym && !syncedTokenSymbols.includes(item.sym)) {
+                syncedTokenSymbols.push(item.sym);
+              }
+            } catch {
+              // Skip coin if conversion exceeds u64 bounds
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: primary USDC cap + self-vault trust are already included in PTB
+      }
+    }
   }
 
-  const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, DEFAULT_GAS_BUDGET_MIST);
+  const gasBudget =
+    isVaultWideUsdc && syncedTokenSymbols.length > 2 ? 80_000_000n : DEFAULT_GAS_BUDGET_MIST;
+  const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, gasBudget);
   const policyTicket = await signSponsoredTxTicket({
     purpose: 'account_policy_budget',
     ctx,
@@ -1021,6 +1181,8 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
       symbol: coinMeta.symbol,
       decimals: coinMeta.decimals,
       isSui,
+      isVaultWideUsdc,
+      syncedTokenSymbols,
       budgetCapRaw: budgetCapRaw.toString(),
       budgetCapHuman,
       budgetCapMist: budgetCapRaw.toString(),
@@ -1036,6 +1198,9 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
     symbol: coinMeta.symbol,
     decimals: coinMeta.decimals,
     isSui,
+    isVaultWideUsdc,
+    syncedTokenSymbols,
+    selfVaultTrustedAdded,
     budgetCapRaw: budgetCapRaw.toString(),
     budgetCapHuman,
     budgetCapMist: budgetCapRaw.toString(),
@@ -1088,6 +1253,10 @@ export async function executeIWalletPolicyBudgetUpdate(params: {
   const digest = res.Transaction.digest;
 
   const isSui = p.isSui !== false;
+  const isVaultWideUsdc = Boolean(p.isVaultWideUsdc);
+  const syncedTokenSymbols = Array.isArray(p.syncedTokenSymbols)
+    ? (p.syncedTokenSymbols as string[])
+    : [];
   const coinType = String(p.coinType || SUI_COIN_TYPE);
   const symbol = String(p.symbol || 'SUI');
   const decimals = Number(p.decimals ?? 9);
@@ -1127,8 +1296,10 @@ export async function executeIWalletPolicyBudgetUpdate(params: {
     coinType,
     amountRaw: budgetCapRaw,
     amountFormatted: `${budgetCapHuman} ${symbol}`,
-    summary: `Updated ${symbol} spending budget cap to ${budgetCapHuman} ${symbol}`,
-    metadata: { isSui, expirationMs: Number(p.expirationMs || 0) },
+    summary: isVaultWideUsdc
+      ? `Updated Vault-Wide USDC spending cap to ${budgetCapHuman} USDC (applies to all tokens in vault)`
+      : `Updated ${symbol} spending budget cap to ${budgetCapHuman} ${symbol}`,
+    metadata: { isSui, isVaultWideUsdc, syncedTokenSymbols, expirationMs: Number(p.expirationMs || 0) },
   });
 
   return {
@@ -1140,6 +1311,8 @@ export async function executeIWalletPolicyBudgetUpdate(params: {
     symbol,
     decimals,
     isSui,
+    isVaultWideUsdc,
+    syncedTokenSymbols,
     budgetCapRaw,
     budgetCapHuman,
     budgetCapMist: budgetCapRaw,

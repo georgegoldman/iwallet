@@ -3396,7 +3396,7 @@ export default function TransactStudio({
     () => (initialSettingsSnap?.cachedCoinPolicies as CoinPolicySummary[]) || []
   );
   const [selectedPolicyCoinType, setSelectedPolicyCoinType] = useState<string>(
-    () => initialSettingsSnap?.selectedPolicyCoinType || '0x2::sui::SUI'
+    () => initialSettingsSnap?.selectedPolicyCoinType || PROFILE_USDC_COIN_TYPE
   );
   const [budgetDraftSui, setBudgetDraftSui] = useState<number>(() =>
     typeof initialSettingsSnap?.budgetDraftSui === 'number' &&
@@ -3549,6 +3549,17 @@ export default function TransactStudio({
       });
     };
 
+    const usdcBal = Number(BigInt(agentPortfolio?.usdc?.balanceRaw || '0')) / 1_000_000;
+    addCoin({
+      symbol: 'USDC',
+      name: 'USD Coin (All Tokens)',
+      coinType: agentPortfolio?.usdc?.coinType || PROFILE_USDC_COIN_TYPE,
+      decimals: 6,
+      numericBalance: usdcBal,
+      formattedBalance: agentPortfolio?.usdc?.formattedBalance || '0.00 USDC',
+      hasHolding: true,
+    });
+
     addCoin({
       symbol: 'SUI',
       name: 'Sui Native',
@@ -3558,17 +3569,6 @@ export default function TransactStudio({
       formattedBalance:
         agentPortfolio?.sui?.formattedBalance || `${Number(vaultSuiNum || 0).toFixed(4)} SUI`,
       hasHolding: true,
-    });
-
-    const usdcBal = Number(BigInt(agentPortfolio?.usdc?.balanceRaw || '0')) / 1_000_000;
-    addCoin({
-      symbol: 'USDC',
-      name: 'USD Coin',
-      coinType: agentPortfolio?.usdc?.coinType || PROFILE_USDC_COIN_TYPE,
-      decimals: 6,
-      numericBalance: usdcBal,
-      formattedBalance: agentPortfolio?.usdc?.formattedBalance || '0.00 USDC',
-      hasHolding: usdcBal > 0,
     });
 
     addCoin({
@@ -3654,6 +3654,9 @@ export default function TransactStudio({
     selectablePolicyCoins[0];
   const isSelectedCoinSui =
     normalizeCoinTypeKey(selectedPolicyCoin?.coinType) === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
+  const isSelectedCoinUsdc =
+    (selectedPolicyCoin?.symbol || '').trim().toUpperCase() === 'USDC' ||
+    normalizeCoinTypeKey(selectedPolicyCoin?.coinType) === normalizeCoinTypeKey(PROFILE_USDC_COIN_TYPE);
   const selectedDedicatedPolicy = isSelectedCoinSui
     ? null
     : coinPolicyByKey.get(normalizeCoinTypeKey(selectedPolicyCoin?.coinType)) || null;
@@ -3680,16 +3683,18 @@ export default function TransactStudio({
   const budgetCalibrationScale = React.useMemo(
     () =>
       buildCoinCalibrationScale({
-        symbol: selectedPolicyCoin?.symbol || 'SUI',
+        symbol: selectedPolicyCoin?.symbol || 'USDC',
         currentCap: currentPolicyCapSui,
         hasDedicatedPolicy: hasSelectedCoinDedicatedPolicy,
         vaultBalance: selectedCoinVaultBalance,
+        allowDecrease: isSelectedCoinUsdc,
       }),
     [
       selectedPolicyCoin?.symbol,
       currentPolicyCapSui,
       hasSelectedCoinDedicatedPolicy,
       selectedCoinVaultBalance,
+      isSelectedCoinUsdc,
     ]
   );
 
@@ -3701,10 +3706,16 @@ export default function TransactStudio({
           currentPolicySpentSui > 0 ||
           isPolicyExpired ||
           !activePolicyInfo
-        : !hasSelectedCoinDedicatedPolicy ||
-          budgetDraftSui > currentPolicyCapSui + 0.0001 ||
-          currentPolicySpentSui > 0 ||
-          isPolicyExpired)
+        : isSelectedCoinUsdc
+          ? budgetDraftSui > 0 &&
+            (!hasSelectedCoinDedicatedPolicy ||
+              Math.abs(budgetDraftSui - currentPolicyCapSui) > 0.0001 ||
+              currentPolicySpentSui > 0 ||
+              isPolicyExpired)
+          : !hasSelectedCoinDedicatedPolicy ||
+            budgetDraftSui > currentPolicyCapSui + 0.0001 ||
+            currentPolicySpentSui > 0 ||
+            isPolicyExpired)
   );
   const [selectedTokenSymbol, setSelectedTokenSymbol] = useState<string>(
     () => initialStudioSnap?.selectedTokenSymbol || ''
@@ -8059,6 +8070,8 @@ export default function TransactStudio({
         budgetCapAmount: budgetDraftSui,
         coinType: targetCoinType,
         symbol: targetSymbol,
+        allowDecrease: isSelectedCoinUsdc,
+        vaultWide: isSelectedCoinUsdc,
       })
         .then((res) => {
           if (!cancelled) {
@@ -8119,6 +8132,8 @@ export default function TransactStudio({
           budgetCapAmount: budgetDraftSui,
           coinType: targetCoinType,
           symbol: targetSymbol,
+          allowDecrease: isSelectedCoinUsdc,
+          vaultWide: isSelectedCoinUsdc,
         });
         prepared = {
           coinType: freshPrep.coinType,
@@ -13189,7 +13204,9 @@ export default function TransactStudio({
     setChatPolicyBudgetPreparing(true);
     setChatPolicyBudgetError(null);
     const targetCoinType = pendingPolicyBudget.coinType;
-    const targetSymbol = pendingPolicyBudget.symbol || 'SUI';
+    const targetSymbol = pendingPolicyBudget.symbol || 'USDC';
+    const isVaultWide =
+      Boolean(pendingPolicyBudget.isVaultWideUsdc) || targetSymbol.toUpperCase() === 'USDC';
     const resumeRequest = pendingPolicyBudget.resumeRequest ?? null;
     const requestedAmountHuman = pendingPolicyBudget.requestedAmountHuman ?? null;
 
@@ -13199,6 +13216,7 @@ export default function TransactStudio({
         coinType: targetCoinType,
         symbol: targetSymbol,
         allowDecrease: true,
+        vaultWide: isVaultWide,
         ...(requestedAmountHuman ? { requestedAmount: requestedAmountHuman } : {}),
       })
         .then((res) => {
@@ -13278,11 +13296,15 @@ export default function TransactStudio({
         Math.abs(Number(pendingPolicyBudget.budgetCapHuman) - desiredNum) < 0.0001;
 
       if (!matchesDraft) {
+        const isVaultWide =
+          Boolean(pendingPolicyBudget.isVaultWideUsdc) ||
+          (pendingPolicyBudget.symbol || '').toUpperCase() === 'USDC';
         const fresh = await preparePolicyBudgetUpdate({
           budgetCapAmount: desiredNum,
           coinType: pendingPolicyBudget.coinType,
           symbol: pendingPolicyBudget.symbol,
           allowDecrease: true,
+          vaultWide: isVaultWide,
         });
         preparedTicket = fresh.policyTicket;
         preparedTxBytes = fresh.txBytesBase64;
@@ -13339,9 +13361,17 @@ export default function TransactStudio({
         setLatestReceipt(res.receipt);
       }
 
-      const confirmText = `Updated your ${updatedSym} spending budget cap to ${capFormatted} ${updatedSym} on-chain.${
-        resumeReq ? ' You can retry your previous transaction now.' : ''
-      }`;
+      const isVaultWideDone =
+        Boolean((res as any).isVaultWideUsdc) ||
+        Boolean(pendingPolicyBudget.isVaultWideUsdc) ||
+        updatedSym.toUpperCase() === 'USDC';
+      const confirmText = isVaultWideDone
+        ? `Updated your Vault-Wide USDC spending cap to ${capFormatted} USDC on-chain (applies to every token held in this vault by live USD value per transaction).${
+            resumeReq ? ' You can retry your previous transaction now.' : ''
+          }`
+        : `Updated your ${updatedSym} spending budget cap to ${capFormatted} ${updatedSym} on-chain.${
+            resumeReq ? ' You can retry your previous transaction now.' : ''
+          }`;
       updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
         return [
@@ -13372,21 +13402,19 @@ export default function TransactStudio({
 
   const handlePreparePolicyBudgetFromOwnerSend = useCallback(async () => {
     if (!pendingOwnerSend) return;
-    const sym = (pendingOwnerSend.symbol || 'SUI').trim().toUpperCase();
-    const reqNum = Number(String(pendingOwnerSend.amount || '').replace(/,/g, '').trim());
     setOwnerSendBusy(true);
     setOwnerSendError(null);
     try {
       const prepared = await preparePolicyBudgetUpdate({
-        symbol: sym,
-        coinType: pendingOwnerSend.coinType,
+        symbol: 'USDC',
         allowDecrease: true,
-        ...(Number.isFinite(reqNum) && reqNum > 0 ? { requestedAmount: reqNum } : {}),
+        vaultWide: true,
       });
       setPendingOwnerSend(null);
       setPendingPolicyBudget({
         mode: 'prepared',
         ...prepared,
+        isVaultWideUsdc: true,
       });
       setChatPolicyBudgetInput(String(prepared.budgetCapHuman));
       setChatPolicyBudgetError(null);
@@ -15097,7 +15125,7 @@ export default function TransactStudio({
                     cursor: ownerSendBusy ? 'wait' : 'pointer',
                   }}
                 >
-                  <span>↑ Raise {pendingOwnerSend.symbol || 'SUI'} Budget Cap</span>
+                  <span>↑ Adjust Vault USDC Cap</span>
                 </button>
               )}
               <button
@@ -15127,9 +15155,11 @@ export default function TransactStudio({
           </div>
         )}
 
-        {/* Inline Passkey Spending Budget Cap Card (Adjust Any Token Cap Directly in Voice/Text Chat) */}
+        {/* Inline Passkey Spending Budget Cap Card (Vault-Wide USDC Cap or Single-Token Cap in Voice/Text Chat) */}
         {pendingPolicyBudget && (() => {
-          const sym = pendingPolicyBudget.symbol || 'SUI';
+          const sym = pendingPolicyBudget.symbol || 'USDC';
+          const isVaultWideUsdc =
+            Boolean(pendingPolicyBudget.isVaultWideUsdc) || sym.toUpperCase() === 'USDC';
           const draftNum = Number(String(chatPolicyBudgetInput || '').replace(/,/g, '').trim());
           const hasValidDraft = Number.isFinite(draftNum) && draftNum > 0;
           const isReadyForSyncPasskey =
@@ -15153,19 +15183,28 @@ export default function TransactStudio({
             return Math.ceil(v / 1000) * 1000;
           };
           const rawPresets: Array<{ value: number; label: string }> = [];
-          if (reqAmt > 0) {
-            rawPresets.push({ value: reqAmt, label: `${formatBudgetCoinNum(reqAmt)} ${sym}` });
-          }
-          for (const mult of [2.5, 5, 10]) {
-            const val = roundPreset(baseRef * mult);
-            if (val > 0) rawPresets.push({ value: val, label: `${formatBudgetCoinNum(val)} ${sym}` });
-          }
-          if (vaultBal > 0 && vaultBal >= (reqAmt || 0)) {
-            const cleanBal = Number(vaultBal.toFixed(4));
-            rawPresets.push({
-              value: cleanBal,
-              label: `${formatBudgetCoinNum(cleanBal)} ${sym} (Vault)`,
-            });
+          if (isVaultWideUsdc) {
+            const usdcDefaults = reqAmt > 500
+              ? [roundPreset(reqAmt), roundPreset(reqAmt * 2), roundPreset(reqAmt * 5), roundPreset(reqAmt * 10)]
+              : [100, 500, 1000, 5000];
+            for (const val of usdcDefaults) {
+              if (val > 0) rawPresets.push({ value: val, label: `$${formatBudgetCoinNum(val)} USDC` });
+            }
+          } else {
+            if (reqAmt > 0) {
+              rawPresets.push({ value: reqAmt, label: `${formatBudgetCoinNum(reqAmt)} ${sym}` });
+            }
+            for (const mult of [2.5, 5, 10]) {
+              const val = roundPreset(baseRef * mult);
+              if (val > 0) rawPresets.push({ value: val, label: `${formatBudgetCoinNum(val)} ${sym}` });
+            }
+            if (vaultBal > 0 && vaultBal >= (reqAmt || 0)) {
+              const cleanBal = Number(vaultBal.toFixed(4));
+              rawPresets.push({
+                value: cleanBal,
+                label: `${formatBudgetCoinNum(cleanBal)} ${sym} (Vault)`,
+              });
+            }
           }
           const seenPresets = new Set<string>();
           const presetChips = rawPresets
@@ -15178,8 +15217,11 @@ export default function TransactStudio({
             .sort((a, b) => a.value - b.value)
             .slice(0, 4);
 
-          const statusPillText =
-            !pendingPolicyBudget.hasDedicatedPolicy && !pendingPolicyBudget.isSui
+          const statusPillText = isVaultWideUsdc
+            ? pendingPolicyBudget.hasDedicatedPolicy && curCap > 0
+              ? `Current: $${formatBudgetCoinNum(curCap)} USDC / tx`
+              : 'All tokens · Per-tx USD check'
+            : !pendingPolicyBudget.hasDedicatedPolicy && !pendingPolicyBudget.isSui
               ? `Fallback cap active · No ${sym} cap yet`
               : `Current: ${formatBudgetCoinNum(curCap)} ${sym}`;
 
@@ -15209,9 +15251,11 @@ export default function TransactStudio({
                 }}
               >
                 <span style={{ fontWeight: 700 }}>
-                  {!pendingPolicyBudget.hasDedicatedPolicy && !pendingPolicyBudget.isSui
-                    ? `Set Dedicated ${sym} Spending Budget (Passkey)`
-                    : `Adjust ${sym} Spending Budget Cap (Passkey)`}
+                  {isVaultWideUsdc
+                    ? 'Vault Spending Cap (USDC · All Tokens)'
+                    : !pendingPolicyBudget.hasDedicatedPolicy && !pendingPolicyBudget.isSui
+                      ? `Set Dedicated ${sym} Spending Budget (Passkey)`
+                      : `Adjust ${sym} Spending Budget Cap (Passkey)`}
                 </span>
                 <span
                   style={{
@@ -15226,6 +15270,17 @@ export default function TransactStudio({
                   {statusPillText}
                 </span>
               </div>
+              {isVaultWideUsdc && (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--hig-label-secondary)',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  Applies to every token held in this vault (BTC, SUI, LOFI, etc.) — any transaction whose live USD value is within this cap goes through automatically.
+                </div>
+              )}
 
               <div
                 style={{
@@ -21178,10 +21233,27 @@ export default function TransactStudio({
                         );
                       })()}
 
+                      {isSelectedCoinUsdc && (
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: 'var(--hig-label-secondary)',
+                            lineHeight: 1.45,
+                            padding: '7px 11px',
+                            borderRadius: 10,
+                            background: 'var(--hig-fill-tertiary)',
+                            border: '1px solid var(--hig-separator)',
+                          }}
+                        >
+                          <strong>Vault-Wide Cap (All Tokens):</strong> Your USDC limit applies to every token held in this vault (BTC, SUI, LOFI, DEEP, WAL, etc.) by live per-transaction USD value.
+                        </div>
+                      )}
+
                       <BudgetCalibrationFader
                         value={budgetDraftSui}
-                        unitLabel={selectedPolicyCoin?.symbol || 'SUI'}
+                        unitLabel={selectedPolicyCoin?.symbol || 'USDC'}
                         hasDedicatedPolicy={hasSelectedCoinDedicatedPolicy}
+                        allowDecrease={isSelectedCoinUsdc}
                         currentCapSui={currentPolicyCapSui}
                         amountSpentSui={currentPolicySpentSui}
                         remainingSui={currentPolicyRemainingSui}
@@ -21240,15 +21312,25 @@ export default function TransactStudio({
                           : !authSession.passkeyPublicKey
                           ? 'Verify your device first to update limit'
                           : canSubmitPolicyBudget
-                          ? `Update ${selectedPolicyCoin?.symbol || 'SUI'} Limit to ${formatBudgetCoinNum(
-                              clampBudgetIncrease(
-                                budgetDraftSui,
-                                budgetCalibrationScale.floorSui,
-                                budgetCalibrationScale.maxSui
-                              )
-                            )} ${selectedPolicyCoin?.symbol || 'SUI'}`
+                          ? isSelectedCoinUsdc
+                            ? `Update Vault Cap to ${formatBudgetCoinNum(
+                                clampBudgetIncrease(
+                                  budgetDraftSui,
+                                  budgetCalibrationScale.floorSui,
+                                  budgetCalibrationScale.maxSui
+                                )
+                              )} USDC (All Tokens)`
+                            : `Update ${selectedPolicyCoin?.symbol || 'SUI'} Limit to ${formatBudgetCoinNum(
+                                clampBudgetIncrease(
+                                  budgetDraftSui,
+                                  budgetCalibrationScale.floorSui,
+                                  budgetCalibrationScale.maxSui
+                                )
+                              )} ${selectedPolicyCoin?.symbol || 'SUI'}`
                           : preparingPolicyBudget
                           ? 'Preparing update…'
+                          : isSelectedCoinUsdc
+                          ? 'Adjust the bar to set your Vault USDC Cap (All Tokens)'
                           : `Slide the bar up to raise your ${selectedPolicyCoin?.symbol || 'SUI'} limit`}
                       </button>
                     </div>

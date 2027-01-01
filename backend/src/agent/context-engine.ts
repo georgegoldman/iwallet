@@ -1561,7 +1561,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('policy_budget') || input.domains.has('deepbook_trade')
       ? [
-          '- Spending Budget Caps: You CAN adjust, raise, lower, set, renew, or inspect the on-chain spending budget cap for SUI or ANY token (LOFI, USDC, DEEP, WAL, BLUE, custom coins) directly in chat/voice by calling prepare_policy_budget_update! NEVER say you cannot access Passkey or tell the user to manually open Profile settings — calling prepare_policy_budget_update puts a 1-tap "Authorize with Passkey" card right on screen where they can also adjust the cap and confirm immediately. If the user asks to update a token cap right after hitting an exceeded limit without naming an exact number, pass the token as asset (and the previously requested amount as requestedAmount) to prepare_policy_budget_update immediately.',
+          '- Vault Spending Budget (Unified USDC Cap): Setting a single Vault-Wide USDC Spending Cap (e.g. 1,000 USDC via prepare_policy_budget_update with asset="USDC") governs EVERY token held in that vault (BTC, SUI, LOFI, DEEP, WAL, USDC, etc.) via a cryptographic per-transaction USD-value check — any transaction whose live USD value does not exceed the USDC cap goes through automatically without needing separate caps for each token! NEVER say you cannot access Passkey or tell the user to open Profile manually — call prepare_policy_budget_update (default asset="USDC") to display a 1-tap Passkey card right on screen.',
         ]
       : []),
     ...(input.domains.has('bulk_transfer')
@@ -1969,18 +1969,22 @@ export function shapeToolObservationForLlm(
   if (toolName === 'prepare_policy_budget_update') {
     if (parsed.status === 'REQUIRES_PASSKEY_POLICY_BUDGET' && parsed.pendingPolicyBudget) {
       const p = parsed.pendingPolicyBudget;
+      const isVaultWide = Boolean(p.isVaultWideUsdc) || String(p.symbol || '').toUpperCase() === 'USDC';
       return JSON.stringify({
         status: 'REQUIRES_PASSKEY_POLICY_BUDGET',
         completedOnChain: false,
         asset: p.symbol,
+        scope: isVaultWide ? 'vault_wide_all_tokens_per_tx_usd' : 'single_token',
         newBudgetCap: `${p.budgetCapHuman} ${p.symbol}`,
         previousBudgetCap:
           p.hasDedicatedPolicy && typeof p.previousBudgetCapHuman === 'number'
             ? `${p.previousBudgetCapHuman} ${p.symbol}`
-            : 'default fallback cap',
+            : 'not set yet',
         instruction:
           parsed.instruction ||
-          `The ${p.symbol} spending budget update has NOT executed yet. Tell the user in 1 concise sentence that you prepared a Passkey budget update to ${p.budgetCapHuman} ${p.symbol} right on screen (adjustable on the card) and ask them to tap "Authorize with Passkey".`,
+          (isVaultWide
+            ? `The Vault-Wide USDC spending cap has NOT executed yet. Tell the user in 1 concise sentence that you prepared a ${p.budgetCapHuman} USDC Vault Spending Cap covering all tokens in their vault by per-transaction USD value, and ask them to tap "Authorize with Passkey" on screen.`
+            : `The ${p.symbol} spending budget update has NOT executed yet. Tell the user in 1 concise sentence that you prepared a Passkey budget update to ${p.budgetCapHuman} ${p.symbol} right on screen (adjustable on the card) and ask them to tap "Authorize with Passkey".`),
       });
     }
     if (parsed.status === 'ALREADY_SET') {
@@ -3545,8 +3549,11 @@ export function tryDeterministicToolReply(
   if (step.tool === 'prepare_policy_budget_update') {
     if (parsed.status === 'REQUIRES_PASSKEY_POLICY_BUDGET' && parsed.pendingPolicyBudget) {
       const prep = parsed.pendingPolicyBudget;
-      const sym = prep.symbol || 'SUI';
-      return `I prepared a ${prep.budgetCapHuman} ${sym} spending budget update right on screen — you can adjust the cap directly on the card if you'd like and tap Authorize with Passkey.`;
+      const sym = prep.symbol || 'USDC';
+      const isVaultWide = Boolean(prep.isVaultWideUsdc) || sym.toUpperCase() === 'USDC';
+      return isVaultWide
+        ? `I prepared your ${prep.budgetCapHuman} USDC Vault Spending Cap on screen — it applies to every token you hold in this vault by per-transaction USD value. Adjust it if you'd like and tap Authorize with Passkey.`
+        : `I prepared a ${prep.budgetCapHuman} ${sym} spending budget update right on screen — you can adjust the cap directly on the card if you'd like and tap Authorize with Passkey.`;
     }
     if (parsed.status === 'ALREADY_SET' && parsed.message) {
       return String(parsed.message);

@@ -103,7 +103,10 @@ const PPM_DENOMINATOR = 1_000_000n;
 const USD_STABLE_SYMBOLS = new Set([
   'USD',
   'USDC',
+  'DBUSDC',
   'USDT',
+  'DBUSDT',
+  'SUIUSDT',
   'BUCK',
   'AUSD',
   'FDUSD',
@@ -130,10 +133,21 @@ const COINGECKO_SYMBOL_IDS: Record<string, string> = {
   AFSUI: 'aftermath-staked-sui',
   HASUI: 'haedal-staked-sui',
   VSUI: 'volo-staked-sui',
+  LOFI: 'lofi-2',
+  BLUB: 'blub',
+  HIPPO: 'sudeng',
+  FUD: 'fud-the-pug',
+  TURBOS: 'turbos-finance',
+  FLOWX: 'flowx-finance',
   ETH: 'ethereum',
   WETH: 'ethereum',
   BTC: 'bitcoin',
   WBTC: 'bitcoin',
+  LBTC: 'bitcoin',
+  SBTC: 'bitcoin',
+  XBTC: 'bitcoin',
+  TBTC: 'bitcoin',
+  DBTC: 'bitcoin',
   JUP: 'jupiter-exchange-solana',
   BONK: 'bonk',
   WIF: 'dogwifcoin',
@@ -172,12 +186,127 @@ export function estimateAssetNotionalUsdSync(
 }
 
 /**
+ * Resolves the live USD unit price for ANY Sui token (stablecoins, majors like BTC/ETH/SUI,
+ * Sui ecosystem tokens like LOFI/DEEP/WAL/CETUS, or arbitrary Sui DEX tokens via DexScreener).
+ * Returns `null` (fail-closed) when no verified live USD price can be retrieved.
+ */
+export async function resolveTokenUnitPriceUsdLive(params: {
+  symbol: string;
+  coinType?: string | null;
+  priceUsdHint?: number | null;
+  timeoutMs?: number;
+}): Promise<number | null> {
+  if (
+    params.priceUsdHint !== undefined &&
+    params.priceUsdHint !== null &&
+    Number.isFinite(params.priceUsdHint) &&
+    params.priceUsdHint > 0
+  ) {
+    return params.priceUsdHint;
+  }
+  const cleanSym = String(params.symbol || '').trim().replace(/^\$/, '').toUpperCase();
+  if (isUsdStableAssetSymbol(cleanSym)) {
+    return 1;
+  }
+
+  const coinTypeClean = String(params.coinType || '').trim();
+  const cacheKeys = [
+    coinTypeClean ? `ct:${coinTypeClean.toLowerCase()}` : '',
+    cleanSym ? `sym:${cleanSym}` : '',
+  ].filter(Boolean);
+  for (const key of cacheKeys) {
+    const cached = notionalPriceCache.get(key);
+    if (cached && Date.now() - cached.fetchedAtMs < NOTIONAL_PRICE_CACHE_TTL_MS) {
+      return cached.priceUsd;
+    }
+  }
+  if (cleanSym) {
+    const legacyCached = notionalPriceCache.get(cleanSym);
+    if (legacyCached && Date.now() - legacyCached.fetchedAtMs < NOTIONAL_PRICE_CACHE_TTL_MS) {
+      return legacyCached.priceUsd;
+    }
+  }
+
+  if (process.env.NODE_TEST_CONTEXT) return null;
+
+  const timeoutMs = Math.max(500, Math.min(3_500, params.timeoutMs ?? 2_000));
+  const remember = (px: number) => {
+    const entry = { priceUsd: px, fetchedAtMs: Date.now() };
+    if (cleanSym) {
+      notionalPriceCache.set(cleanSym, entry);
+      notionalPriceCache.set(`sym:${cleanSym}`, entry);
+    }
+    if (coinTypeClean) {
+      notionalPriceCache.set(`ct:${coinTypeClean.toLowerCase()}`, entry);
+    }
+  };
+
+  // 1. CoinGecko Simple Price API for known major & Sui ecosystem tokens
+  const cgId = COINGECKO_SYMBOL_IDS[cleanSym];
+  if (cgId) {
+    try {
+      const res = await fetch(
+        `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgId)}&vs_currencies=usd`,
+        { signal: AbortSignal.timeout(timeoutMs) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as Record<string, { usd?: number }>;
+        const px = Number(json?.[cgId]?.usd ?? NaN);
+        if (Number.isFinite(px) && px > 0) {
+          remember(px);
+          return px;
+        }
+      }
+    } catch {
+      // Fall through to DexScreener
+    }
+  }
+
+  // 2. DexScreener live Sui pool USD price by exact Move Coin<T> type (covers LOFI, meme coins, wrapped BTC, etc.)
+  if (coinTypeClean && coinTypeClean.includes('::')) {
+    try {
+      const res = await fetch(
+        `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(coinTypeClean)}`,
+        { signal: AbortSignal.timeout(timeoutMs) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          pairs?: Array<{
+            chainId?: string;
+            priceUsd?: string | number;
+            liquidity?: { usd?: number };
+          }>;
+        };
+        const suiPairs = (Array.isArray(json?.pairs) ? json.pairs : [])
+          .filter(
+            (p) =>
+              String(p?.chainId || '').toLowerCase() === 'sui' &&
+              Number.isFinite(Number(p?.priceUsd)) &&
+              Number(p?.priceUsd) > 0
+          )
+          .sort((a, b) => Number(b?.liquidity?.usd ?? 0) - Number(a?.liquidity?.usd ?? 0));
+        const bestPx = Number(suiPairs[0]?.priceUsd ?? NaN);
+        if (Number.isFinite(bestPx) && bestPx > 0) {
+          remember(bestPx);
+          return bestPx;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return null;
+}
+
+/**
  * Best-effort, fast-timeout cached USD notional lookup for non-stablecoin assets.
  * Never throws and skips external network fetches under `NODE_TEST_CONTEXT` so unit tests
- * stay deterministic and fast; falls back to `null` (Tier 1 base rate) if unavailable.
+ * stay deterministic and fast; falls back to `null` if unavailable.
  */
 export async function resolveAssetNotionalUsd(params: {
   symbol: string;
+  coinType?: string | null;
   amount: number;
   priceUsdHint?: number | null;
   timeoutMs?: number;
@@ -189,27 +318,15 @@ export async function resolveAssetNotionalUsd(params: {
   );
   if (syncEstimate !== null) return syncEstimate;
   if (!Number.isFinite(params.amount) || params.amount <= 0) return null;
-  if (process.env.NODE_TEST_CONTEXT) return null;
 
-  const clean = String(params.symbol || '').trim().toUpperCase();
-  const cgId = COINGECKO_SYMBOL_IDS[clean];
-  if (!cgId) return null;
-
-  const timeoutMs = Math.max(400, Math.min(2_500, params.timeoutMs ?? 1_200));
-  try {
-    const res = await fetch(
-      `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgId)}&vs_currencies=usd`,
-      { signal: AbortSignal.timeout(timeoutMs) }
-    );
-    if (!res.ok) return null;
-    const json = (await res.json()) as Record<string, { usd?: number }>;
-    const px = Number(json?.[cgId]?.usd ?? NaN);
-    if (!Number.isFinite(px) || px <= 0) return null;
-    notionalPriceCache.set(clean, { priceUsd: px, fetchedAtMs: Date.now() });
-    return Number((params.amount * px).toFixed(6));
-  } catch {
-    return null;
-  }
+  const unitPx = await resolveTokenUnitPriceUsdLive({
+    symbol: params.symbol,
+    coinType: params.coinType,
+    priceUsdHint: params.priceUsdHint,
+    timeoutMs: params.timeoutMs,
+  });
+  if (unitPx === null || !Number.isFinite(unitPx) || unitPx <= 0) return null;
+  return Number((params.amount * unitPx).toFixed(6));
 }
 
 interface StoredFeeLedger {

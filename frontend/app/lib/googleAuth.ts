@@ -1920,6 +1920,10 @@ export interface PendingPolicyBudgetState {
   symbol: string;
   decimals?: number;
   isSui?: boolean;
+  isVaultWideUsdc?: boolean;
+  syncedTokenSymbols?: string[];
+  blockedAssetSymbol?: string | null;
+  blockedAssetAmount?: number | null;
   budgetCapRaw?: string;
   budgetCapHuman: number;
   budgetCapMist?: string;
@@ -2081,6 +2085,7 @@ export async function preparePolicyBudgetUpdate(
         expirationDays?: number;
         allowDecrease?: boolean;
         requestedAmount?: number | string;
+        vaultWide?: boolean;
       }
 ): Promise<{
   identityId: string;
@@ -2089,6 +2094,9 @@ export async function preparePolicyBudgetUpdate(
   symbol: string;
   decimals: number;
   isSui: boolean;
+  isVaultWideUsdc?: boolean;
+  syncedTokenSymbols?: string[];
+  selfVaultTrustedAdded?: boolean;
   budgetCapRaw: string;
   budgetCapHuman: number;
   budgetCapMist: string;
