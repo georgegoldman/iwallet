@@ -440,7 +440,9 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bli\s+mit\b/gi, 'limit')
     .replace(/\bpass\s+key\b/gi, 'passkey')
     .replace(/\bap\s+prove\b/gi, 'approve')
-    .replace(/\b(?:lo\s+fi|low\s+fi|lo\s+fee)\b/gi, 'LOFI')
+    .replace(/\b(?:lo\s+fi|low\s+fi|lo\s+fee|lit\s*tle\s+fi\s*ve|low\s+five)\b/gi, 'LOFI')
+    .replace(/\bLOFI\s+loo\s*king\b/gi, 'LOFI token')
+    .replace(/\bad\s+dress\b/gi, 'address')
     .replace(/\b(?:bit\s+coin|bi\s+t\s*coin)\b/gi, 'BTC')
     .replace(/\bequi\s*vale\s*nt\b/gi, 'equivalent')
     .replace(/\bwha\s+tever\b/gi, 'whatever')
@@ -492,10 +494,10 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bb\s+t\s+c\b/gi, 'BTC')
     .replace(/\be\s+t\s+h\b/gi, 'ETH')
     .replace(/\b(?:sle\s*eve|su\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
-    // Repair common swap/transfer ASR garbles like "swa p 2 00 of that token two years you see" -> "swap 200 of that token to USDC"
+    // Repair split-digit ASR fragments ("2 00" -> "200", "5 00" -> "500", "1 000" -> "1000") even at start of a split voice bubble
     .replace(
-      /\b(swap|swapping|convert|converting|exchange|send|transfer|pay|buy|sell|budget|cap|limit|to|for|raise|set)\s+(\d{1,3})\s+(00|000)\b(?!\s*bad\s+quote\b)/gi,
-      (_m, verb: string, head: string, zeros: string) => `${verb} ${head}${zeros}`
+      /\b([1-9]\d{0,2})\s+(00|000)\b(?!\s*bad\s+quote\b)/gi,
+      (_m, head: string, zeros: string) => `${head}${zeros}`
     )
     .replace(
       /\b(?:two|to|in\s+to|into)\s+(?:years?\s+you\s+see|you\s+s\s+d\s+c|usd\s+see|u\s+s\s+d\s+see)\b/gi,

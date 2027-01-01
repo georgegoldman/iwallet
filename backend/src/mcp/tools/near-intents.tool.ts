@@ -315,7 +315,9 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
         // Handles ALL phrasings & tool-call patterns when delivering XLM/USDC to a Stellar @username or C... vault:
         // 1. Explicit EXACT_OUTPUT (e.g. origin=USDC on sui, dest=XLM on stellar, amount=1, recipient=@test2)
         // 2. LLM mistakenly passed originAsset="XLM" on originChain="sui" (auto-selects user's Sui USDC/SUI!)
-        // 3. LLM passed originAsset="USDC"/"SUI" on sui -> dest="XLM" on stellar to an @username/C... vault without swapType
+        // 3. LLM passed originAsset="USDC"/"SUI" on sui -> dest="XLM" on stellar to an @username/C... vault
+        // IMPORTANT: Do NOT trap Sui DEX origin tokens (LOFI, DEEP, WAL, CETUS, etc.) under EXACT_INPUT —
+        // let them flow straight into `quoteOrPrepareUnifiedSwap` (Mode 3: 1 atomic PTB LOFI -> USDC -> XLM -> recipient)!
         const mistakenlyPutXlmOnSui =
           originSymUpper === 'XLM' &&
           (normOriginChain === 'sui' || destSymUpper === 'XLM') &&
@@ -326,7 +328,10 @@ export const NEAR_INTENTS_TOOLS: McpToolDefinition<any>[] = [
           (mistakenlyPutXlmOnSui ||
             (normOriginChain === 'sui' &&
               normDestChain === 'stellar' &&
-              (destSymUpper === 'XLM' || destSymUpper === 'USDC')));
+              (destSymUpper === 'XLM' || destSymUpper === 'USDC') &&
+              (args.swapType === 'EXACT_OUTPUT' ||
+                originSymUpper === 'USDC' ||
+                originSymUpper === 'SUI')));
 
         if (isSuiToStellarVaultDelivery) {
           const targetDestSymbol: 'XLM' | 'USDC' = destSymUpper === 'USDC' ? 'USDC' : 'XLM';

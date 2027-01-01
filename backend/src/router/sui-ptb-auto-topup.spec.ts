@@ -12,6 +12,9 @@ import {
 import { prepareOrExecuteAtomicPtbBundle } from '../orchestrator/ptb-assembler.js';
 import { NearIntentsService } from '../near-intents/near-intents.service.js';
 import { normalizeVoiceAsrTranscript } from '../live-voice/live-voice.service.js';
+import { classifyTurnDomains } from '../agent/context-engine.js';
+import { classifyMcpError } from '../mcp/tools/envelope.js';
+import { unwrapUserActionableToolError } from '../agent/user-error-sanitizer.js';
 import { SUI_USDC_MAINNET_TYPE } from '../utils/constants.js';
 import { runAsUser, type AuthUser } from '../auth/user-context.js';
 import type { BestSpotQuoteResult } from './spot-router.service.js';
@@ -451,11 +454,52 @@ describe('Single-PTB Sui Vault Shortfall Auto-TopUp (LOFI / USDC -> SUI + Pay)',
     }
   });
 
-  it('repairs voice ASR garbles for "ex cellen t ac count" -> "XLM account"', () => {
-    const fixed = normalizeVoiceAsrTranscript(
+  it('repairs voice ASR garbles for "ex cellen t ac count" and split-bubble "2 00 lit tle fi ve loo king to X L M"', () => {
+    const fixed1 = normalizeVoiceAsrTranscript(
       "I want to swa p 2 00 LOFI to XLM and I'm going to pro vide you the ex cellen t ac count so you ju st send it to it."
     );
-    assert.match(fixed, /swap 200 LOFI to XLM/i);
-    assert.match(fixed, /provide you the XLM account so you just send it/i);
+    assert.match(fixed1, /swap 200 LOFI to XLM/i);
+    assert.match(fixed1, /provide you the XLM account so you just send it/i);
+
+    const fixed2 = normalizeVoiceAsrTranscript(
+      "2 00 lit tle fi ve loo king to X L M and I'm going to pro vide the ad dress of the X L M where you need it."
+    );
+    assert.match(fixed2, /^200 LOFI token to XLM/i);
+    assert.match(fixed2, /provide the address of the XLM/i);
+  });
+
+  it('keeps bare pasted Stellar G... address follow-up on near_intents and surfaces actionable bridge errors clearly', () => {
+    const history = [
+      { role: 'user' as const, content: 'So I want to swap 200 LOFI to XLM' },
+      {
+        role: 'assistant' as const,
+        content:
+          'The address "200littlefive" was not found on iWallet; please provide the Stellar address directly for the swap.',
+      },
+    ];
+    const domains = classifyTurnDomains(
+      'GC7HHEO2TX65AQ4COZKB36AYS6FGANYLCU43XLHQCS2MQ2WZZ7JMRMYB',
+      history
+    );
+    assert.deepEqual(Array.from(domains), ['near_intents']);
+
+    // Actionable bridge errors classify as VALIDATION_ERROR and are NEVER masked as generic problem text
+    const minErr = classifyMcpError(
+      new Error('Amount is too low for bridge, try at least 1.50 USDC')
+    );
+    assert.equal(minErr.code, 'VALIDATION_ERROR');
+    const unwrapped = unwrapUserActionableToolError({
+      tool: 'near_intents_prepare_swap',
+      result: JSON.stringify({
+        ok: false,
+        errorCode: minErr.code,
+        error: minErr.message,
+        _mcp: { tool: 'near_intents_prepare_swap', server: 'wallet-kiosk-launch' },
+      }),
+    });
+    assert.equal(unwrapped.handled, true);
+    assert.equal(unwrapped.isInternal, false);
+    assert.match(unwrapped.reply || '', /too low for bridge/i);
+    assert.doesNotMatch(unwrapped.reply || '', /There was a problem completing your request/i);
   });
 });

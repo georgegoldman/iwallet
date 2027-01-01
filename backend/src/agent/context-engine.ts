@@ -654,12 +654,23 @@ export function classifyTurnDomains(
     isSendVerb &&
     /(?:(?<![a-z])xlm\b|\bx\s+l\s+m\b|\blumens?\b|\b[GC][A-Z2-7]{55}\b)/i.test(text);
   const isCrossChainClarificationReply = isCrossChainClarificationFollowup(text, recentHistory);
+  const isBareStellarAddressFollowupToSwap =
+    /^\s*[GC][A-Z2-7]{55}\s*$/.test(text) &&
+    Array.isArray(recentHistory) &&
+    recentHistory
+      .slice(-6)
+      .some((m) =>
+        /\b(?:swap|swapping|convert|converting|bridge|bridging|near\s*intents?|lofi|sui|usdc|deep|wal|cetus)\b/i.test(
+          String(m?.content || '')
+        )
+      );
   const currentTurnExplicitNearIntents =
     DOMAIN_PATTERNS.near_intents.test(text) ||
     currentTurnMentionedSwapChains.size >= 2 ||
     currentTurnIsStellarSdexSwap ||
     isCrossChainMultiRailSend ||
-    isCrossChainClarificationReply;
+    isCrossChainClarificationReply ||
+    isBareStellarAddressFollowupToSwap;
   const currentTurnIsStandaloneStellar =
     (hasExplicitStellarCue && !hasExplicitSuiCue && !currentTurnExplicitNearIntents) ||
     currentTurnIsExplicitStellarSend;

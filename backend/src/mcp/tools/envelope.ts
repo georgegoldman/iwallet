@@ -66,7 +66,7 @@ export function classifyMcpError(error: unknown): {
   ) {
     return { code: 'GAS_STATION_UNAVAILABLE', message, retryable: false };
   }
-  if (/INSUFFICIENT_IWALLET_BALANCE|insufficient/i.test(message)) {
+  if (/INSUFFICIENT_IWALLET_BALANCE|INSUFFICIENT_SUI_BALANCE|INSUFFICIENT_STELLAR_BALANCE|insufficient|currently\s+has\s+0\b|holds\s+[\d.]+\s+[A-Z]{2,10},\s+which\s+is\s+below/i.test(message)) {
     return { code: 'INSUFFICIENT_IWALLET_BALANCE', message, retryable: false };
   }
   if (/EXCEEDS_POLICY_BUDGET|spending cap/i.test(message)) {
@@ -84,7 +84,15 @@ export function classifyMcpError(error: unknown): {
   if (/was not found|not[\s_]+found/i.test(message)) {
     return { code: 'NOT_FOUND', message, retryable: false };
   }
-  if (/required|must be|invalid|zod/i.test(message)) {
+  // User-actionable cross-chain / swap / vault rules (minimum bridge amount, Stellar activation
+  // reserve, missing trustline, unbound vault, no route) must surface clearly as VALIDATION_ERROR
+  // instead of being masked as generic INTERNAL_ERROR.
+  if (
+    /required|must be|invalid|zod|too\s+low|at\s+least|minimum\s+(?:bridge|swap|amount|transfer)|below\s+(?:the\s+)?(?:minimum|[\d.]+\s+[A-Z]{2,10})|activation\s+reserve|trustline|not\s+activated|no\s+(?:quote|route|liquidity)|could\s+not\s+(?:auto-)?bridge|could\s+not\s+quote|not\s+bound|slippage/i.test(
+      message
+    ) &&
+    !/ECONNREFUSED|ETIMEDOUT|D1_ERROR|SQLITE_|TypeError:|ReferenceError:|MCP error/i.test(message)
+  ) {
     return { code: 'VALIDATION_ERROR', message, retryable: false };
   }
   return {

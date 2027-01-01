@@ -846,7 +846,7 @@ function isAssistantCrossChainClarificationMessage(content: string): boolean {
   }
   const looksLikeQuestion =
     clean.includes('?') ||
-    /\b(?:which|how\s+much|what\s+(?:amount|token|asset|vault)|would\s+you\s+(?:like|prefer)|do\s+you\s+prefer|let\s+me\s+know)\b/i.test(
+    /\b(?:which|how\s+much|what\s+(?:amount|token|asset|vault)|would\s+you\s+(?:like|prefer)|do\s+you\s+prefer|let\s+me\s+know|please\s+(?:provide|enter|share|specify|give))\b/i.test(
       clean
     );
   if (!looksLikeQuestion) return false;
@@ -859,6 +859,10 @@ function isAssistantCrossChainClarificationMessage(content: string): boolean {
     /\b(?:how\s+much|what\s+amount|which\s+(?:token|asset|coin|chain)|what\s+(?:token|asset|coin))\b/i.test(
       clean
     );
+  const asksAboutSwapAddress =
+    /\b(?:stellar\s+address|destination\s+address|recipient\s+address|wallet\s+address|xlm\s+address|solana\s+address|evm\s+address)\b/i.test(
+      clean
+    ) && /\b(?:swap|bridge|cross[- ]?chain|near\s*intents?|convert|exchange)\b/i.test(clean);
   const mentionsExternalOrCrossChain =
     /\b(?:ethereum|eth\b|bnb|bsc|bitcoin|btc\b|cardano|ada\b|base\b|arbitrum|polygon|optimism|avalanche|solana|near\s*intents?|cross[- ]?chain|external\s+chain)\b/i.test(
       clean
@@ -873,6 +877,7 @@ function isAssistantCrossChainClarificationMessage(content: string): boolean {
   }
 
   return (
+    asksAboutSwapAddress ||
     (asksAboutVaultChoice && (mentionsExternalOrCrossChain || asksAboutAmountOrToken)) ||
     (asksAboutAmountOrToken && mentionsExternalOrCrossChain)
   );
@@ -940,7 +945,7 @@ export function isCrossChainClarificationFollowup(
     return false;
   }
 
-  // Must supply at least one relevant answer piece (amount, token, vault, chain, or @recipient)
+  // Must supply at least one relevant answer piece (amount, token, vault, chain, @recipient, or pasted address)
   return (
     /\d/.test(clean) ||
     /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|hundred|thousand)\b/i.test(
@@ -949,7 +954,9 @@ export function isCrossChainClarificationFollowup(
     /\b(?:sui|stellar|xlm|lumens?|usdc|usdt|eth|ethereum|bnb|bsc|btc|bitcoin|ada|cardano|sol|solana|base|arbitrum|polygon|optimism|vault|wallet)\b/i.test(
       clean
     ) ||
-    /@[a-z0-9_-]{2,}/i.test(clean)
+    /@[a-z0-9_-]{2,}/i.test(clean) ||
+    /\b[GC][A-Z2-7]{55}\b/.test(clean) ||
+    /\b0x[a-f0-9]{16,64}\b/i.test(clean)
   );
 }
 
