@@ -2014,7 +2014,7 @@ export class AgentService {
       const postSui = pendingNearIntentsSwap.postBridgeSuiSend;
       const pmBet = pendingNearIntentsSwap.polymarketBet;
       reply = pmBet
-        ? `Prepared your $${Number(pmBet.grossStakeUsd || 0).toFixed(2)} ${pmBet.outcome} Polymarket bet on "${pmBet.question}" ($${Number(pmBet.netStakeUsd || 0).toFixed(2)} net to Polymarket + $${Number(pmBet.platformFeeUsd || 0).toFixed(2)} iWallet fee) — tap Pay & Place Bet on screen.`
+        ? `Prepared your $${Number(pmBet.grossStakeUsd || 0).toFixed(2)} ${pmBet.outcome} bet on "${pmBet.question}" ($${Number(pmBet.netStakeUsd || 0).toFixed(2)} net stake + $${Number(pmBet.platformFeeUsd || 0).toFixed(2)} iWallet fee) — tap Pay & Place Bet on screen.`
         : pendingNearIntentsSwap.autoExecute
           ? postStellar
             ? `Sending ${postStellar.transferAmountUi} ${postStellar.symbol} to ${postStellar.finalRecipientHandle || postStellar.finalRecipientDisplay} now — bridging from your Sui ${pendingNearIntentsSwap.originSymbol} via NEAR Intents…`
@@ -3196,7 +3196,7 @@ export class AgentService {
       } else if (parsed?.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP' || parsed?.pendingNearIntentsSwap) {
         initialReply =
           String(parsed?.guidedReply || '').trim() ||
-          'Prepared your Polymarket bet payment — tap Pay & Place Bet on screen to confirm.';
+          'Prepared your bet ticket — tap Pay & Place Bet on screen to confirm.';
       } else if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' || parsed?.pendingZkIntent) {
         initialReply = describePendingZkIntentConversational(
           parsed?.pendingZkIntent || parsed

@@ -73,7 +73,8 @@ export type TurnDomain =
   | 'stellar_rail'
   | 'near_intents'
   | 'naira_onramp'
-  | 'naira_offramp';
+  | 'naira_offramp'
+  | 'bill_payment';
 
 export interface GroundedAlias {
   alias: string;
@@ -142,6 +143,8 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /(?:\b(?:on[- ]?ramp(?:ing)?|nuban|virtual\s+(?:bank\s+)?account|linq\s+(?:on[- ]?ramp|deposit|bank|account|rate))|(?:deposit|fund|top\s*up|add|load|buy|purchase|pay|send|put|receive)\b[^.?!]{0,90}\b(?:with|via|from|in|using)\s+(?:my\s+)?(?:(?:₦\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:k\s*)?)\s*)?(?:nigerian\s+bank|bank\s+(?:transfer|account)|ngn\b|naira(?:\s+(?:cash|bank|account))?\b|nair\s+(?:bank\s+)?account\b|₦)|(?:deposit|fund|top\s*up|add|load|put)\s+(?:(?:my\s+)?(?:wallet|vault|account|sui(?:\s+(?:wallet|vault))?|stellar(?:\s+(?:wallet|vault))?|xlm(?:\s+(?:wallet|vault))?)\s+(?:with\s+)?)?(?:₦\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:k\s*)?(?:ngn|naira)\b)|(?:pay|send)\s+(?:@\w+\s+)?(?:₦\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?\s*(?:k\s*)?(?:ngn|naira)(?:\s+cash)?\b)(?:\s+to\s+@\w+)?|\b(?:naira|ngn)\s+(?:on[- ]?ramp|deposit|bank\s+transfer|top\s*up|funding|virtual\s+account|deposit\s+status|rate|exchange\s+rate|to\s+(?:sui|stellar|usdc|xlm|crypto|wallet|vault))\b|\bcheck\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:deposit|on[- ]?ramp|payment)\b)/i,
   naira_offramp:
     /\b(?:off[- ]?ramp(?:ing)?|cash\s*out|nigerian\s+bank\s+(?:account|payout)|opay|o\s*pay|palmpay|kuda|moniepoint|gtbank|gt\s*bank|gtb|uba|zenith\s*bank|access\s*bank|first\s*bank|fcmb|wema\s*bank|stanbic|fidelity\s*bank|(?:withdraw|cash\s*out)\s+(?:₦\s*[\d,]+|\$\s*[\d.,]+|[\d.,]+\s*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui))|(?:withdraw|sell|convert|cash\s*out|send)\s+(?:[\d,₦$.\s]*(?:ngn|naira|usd|dollars?|usdc|usdt|xlm|sui|all(?:\s+my\s+\w+)?)\s+)?(?:to|into)\s+(?:my\s+)?(?:nigerian\s+bank|bank\s+account|bank|ngn|naira|₦|gtb|gtbank|uba|opay|palmpay|kuda|moniepoint|access\s*bank|zenith|first\s*bank|fcmb|wema|fidelity|stanbic)|(?:naira|ngn)\s+(?:off[- ]?ramp|cash\s*out|withdraw(?:al)?|payout)|check\s+(?:my\s+)?(?:naira|ngn|linq)\s+(?:off[- ]?ramp|cash\s*out|payout|withdrawal))\b/i,
+  bill_payment:
+    /\b(?:vtu(?:\.ng)?|airtime|recharge\s+(?:card|pin|my\s+phone|0[789][01]\d{8}|\+?234\d{10})|mobile\s+data|data\s+(?:plan|plans|bundle|bundles|sub(?:scription)?)|(?:mtn|airtel|glo|globacom|9mobile|etisalat)\b|(?:ikedc|ekedc|aedc|ibedc|eedc|phed|phedc|kedco|kaedco|jed|jedc|yedc|bedc|ikeja\s+electric|eko\s+electric|abuja\s+electric|ibadan\s+electric|enugu\s+electric|port\s+harcourt\s+electric|kano\s+electric|kaduna\s+electric|jos\s+electric|yola\s+electric|benin\s+electric|aba\s+power|nepa|phcn|prepaid\s+meter|postpaid\s+meter|meter\s+number|electricity\s+(?:token|unit|units|bill|meter))|(?:dstv|gotv|startimes|showmax|smartcard|iuc\s+number|cable\s+tv)|(?:bet9ja|sportybet|1xbet|betking|betway|msport|nairabet|bangbet|merrybet)|(?:waec|neco|jamb)\s*(?:pin|epin|e-pin|token|card)?|epins?|e-pins?|vtu-(?:air|dat|pwr|tv|bet|pin)-[a-z0-9-]+)\b/i,
 };
 
 const CROSS_CHAIN_SWAP_VERB_RE =
@@ -438,11 +441,11 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   recall_autopilot_session:
     'Owner kill switch: close Autopilot positions and recall 100% of funds to IIdentityV2.',
   list_prediction_markets:
-    'Scan & grade live Polymarket prediction markets (S/A/B/C/D grade, risk, chances, Half-Kelly, platform fee).',
+    'Scan & grade live bets across Sports, Stocks, Tech, Meme, Trending, Crypto & Politics (S/A/B/C/D grade, risk, chances, Half-Kelly).',
   analyze_prediction_market:
-    '[Prediction Bets ONLY] Deep risk, implied chances, 6-factor grade, Kelly sizing & context-matched ECharts chart for an active Polymarket bet. NEVER call for general breaking-news or exploit headlines — use monitor_sui_market, predict_market_outlook, and get_agent_wallet_assets instead.',
+    '[Live Bets ONLY] Deep risk, implied chances, 6-factor grade, Kelly sizing & context-matched ECharts chart for an active bet. NEVER call for general breaking-news or exploit headlines — use monitor_sui_market, predict_market_outlook, and get_agent_wallet_assets instead.',
   place_polymarket_bet:
-    'Place a Polymarket bet paid right away from the user Sui or Stellar vault via NEAR Intents Polygon USDC settlement, taking iWallet’s transparent platform fee cut on-chain.',
+    'Place a live bet paid right away from the user balance, transparently calculating iWallet platform fee and opening 1-tap bet confirmation.',
   get_market_odds:
     'Inspect odds and estimated shares out for a Sui prediction market.',
   get_my_prediction_positions:
@@ -537,6 +540,20 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Autonomously cash out crypto from the user Sui and/or Stellar vault (auto-aggregating across both vaults via NEAR Intents if split) straight into a Nigerian bank via Linq. NEVER ask the user for their name or ask them to make a manual transfer — only amount, bank name, and 10-digit NUBAN are needed.',
   naira_offramp_status:
     'Check live payout status (`GET /b2b/status`) for a Linq ₦ Naira bank cash-out order or list the user recent Naira offramp payouts.',
+  vtu_list_catalog:
+    'List cached data plans (MTN/Airtel/Glo/9mobile), Cable TV bouquets (DStv/GOtv/StarTimes), DisCos, or ePINs.',
+  vtu_verify_customer:
+    'Verify electricity meter number, Cable TV smartcard/IUC, or betting user ID before payment.',
+  vtu_buy_airtime:
+    'Buy instant Nigerian airtime (MTN/Airtel/Glo/9mobile; carrier auto-inferred from phone prefix).',
+  vtu_buy_data:
+    'Buy a Nigerian mobile data bundle using exact planCode or natural planQuery (e.g. "1gb sme").',
+  vtu_pay_utility_bill:
+    'Pay Electricity (returns prepaid token), Cable TV (DStv/GOtv/StarTimes), Betting wallet, or ePINs (WAEC/NECO/JAMB).',
+  vtu_transaction_status:
+    'Requery bill payment status/electricity token/ePINs by reference or list recent bill orders.',
+  vtu_wallet_balance:
+    'Check live NGN bill payment float balance.',
 };
 
 function shortHex(val?: string | null): string {
@@ -823,11 +840,41 @@ export function classifyTurnDomains(
     domains.add('naira_onramp');
   }
 
+  // (f0) Dedicated Bill Payment Agent (`bill_payment` via VTU.ng) isolation:
+  // Airtime, Nigerian mobile data, DisCo electricity meters/tokens, DStv/GOtv/StarTimes,
+  // Nigerian sportsbook wallet top-ups (Bet9ja/SportyBet/1xBet), and WAEC/NECO/JAMB ePINs
+  // stay strictly isolated on `bill_payment` (unless explicitly scheduled for a future/recurring date).
+  const explicitBillPayNow =
+    DOMAIN_PATTERNS.bill_payment.test(text) &&
+    !/\bpolymarket\b/i.test(text) &&
+    !/\b(?:every\s+(?:day|week|month)|tomorrow|next\s+(?:week|month)|remind\s+me|schedule[ds]?)\b/i.test(
+      text
+    );
+  const recentMentionsBillPay =
+    isFollowupOrConfirm &&
+    /\b(?:vtu\.ng|airtime|mtn|airtel|glo|9mobile|ikedc|ekedc|aedc|ibedc|eedc|phed|kedco|dstv|gotv|startimes|smartcard|iuc|prepaid\s+meter|meter\s+number|bet9ja|sportybet|waec|neco|jamb)\b/i.test(
+      recentTailText
+    );
+  const nonBillPayPivot =
+    DOMAIN_PATTERNS.nft.test(text) ||
+    DOMAIN_PATTERNS.deepbook_trade.test(text) ||
+    DOMAIN_PATTERNS.launchpad_curve.test(text) ||
+    DOMAIN_PATTERNS.yield_autopilot.test(text) ||
+    DOMAIN_PATTERNS.naira_onramp.test(text) ||
+    DOMAIN_PATTERNS.naira_offramp.test(text) ||
+    /\bpolymarket\b/i.test(text);
+
+  if (explicitBillPayNow || (recentMentionsBillPay && !nonBillPayPivot)) {
+    domains.clear();
+    domains.add('bill_payment');
+  }
+
   // (f) Dedicated Scheduled Payments Agent (`scheduled_payments`) isolation:
   // Any scheduling, recurring bill/allowance/payroll, future-dated transfer ("send 10 USDC to @david tomorrow"),
   // incoming-funds promise/debt/to-get reserve, or follow-up answering a scheduler clarification
   // routes strictly to the dedicated Scheduled Payments Agent (`scheduler`) — NEVER immediate `transfer`.
-  const explicitScheduledNow = DOMAIN_PATTERNS.scheduled_payments.test(text);
+  const explicitScheduledNow =
+    DOMAIN_PATTERNS.scheduled_payments.test(text) && !explicitBillPayNow;
   const recentMentionsScheduler =
     isFollowupOrConfirm &&
     /\b(?:schedule[ds]?|recurring|monthly\s+bill|weekly\s+bill|allowance|auto[- ]?draft|to[- ]?get|when\s+money\s+(?:enters|lands|drops)|scheduled\s+(?:payment|transaction)|transaction\s+reminder|payment\s+reminder|remind\s+you|due\s+date|when\s+should\s+(?:it|this\s+(?:payment|reminder|transaction))\s+(?:run|remind))\b/i.test(
@@ -996,6 +1043,59 @@ export function selectSuiGuardSubIntentTools(userInput?: string): readonly strin
       'sui_manage_alerts',
       'sui_treasury_audit',
       'sui_multisig_treasury',
+    ];
+  }
+  return Array.from(picked);
+}
+
+export function selectBillPaymentSubIntentTools(userInput?: string): readonly string[] {
+  const clean = String(userInput || '').trim();
+  if (!clean) {
+    return [
+      'vtu_list_catalog',
+      'vtu_verify_customer',
+      'vtu_buy_airtime',
+      'vtu_buy_data',
+      'vtu_pay_utility_bill',
+      'vtu_transaction_status',
+      'vtu_wallet_balance',
+    ];
+  }
+  const picked = new Set<string>();
+  if (/\bvtu(?:\.ng)?\s+(?:wallet\s+)?balance\b/i.test(clean)) {
+    picked.add('vtu_wallet_balance');
+  }
+  if (/\b(?:status|requery|track|receipt|history|vtu-(?:air|dat|pwr|tv|bet|pin)-)\b/i.test(clean)) {
+    picked.add('vtu_transaction_status');
+  }
+  if (/\b(?:list|show|available|plans?|packages?|bouquets?|discos?|prices?)\b/i.test(clean)) {
+    picked.add('vtu_list_catalog');
+  }
+  if (/\b(?:verify|validate|check|confirm|lookup|look\s+up)\b/i.test(clean) && /\b(?:meter|smartcard|iuc|ikedc|ekedc|aedc|ibedc|eedc|phed|kedco|kaedco|jed|yedc|bedc|dstv|gotv|startimes|bet9ja|sportybet|1xbet|betking|betway|msport)\b/i.test(clean)) {
+    picked.add('vtu_verify_customer');
+  }
+  if (/\b(?:airtime|recharge|credit)\b/i.test(clean) && !/\b(?:data|pins?|waec|neco|jamb)\b/i.test(clean)) {
+    picked.add('vtu_buy_airtime');
+  }
+  if (/\b(?:data|\d+(?:\.\d+)?\s*(?:gb|mb)|sme|corporate\s+gifting)\b/i.test(clean)) {
+    picked.add('vtu_buy_data');
+    picked.add('vtu_list_catalog');
+  }
+  if (/\b(?:ikedc|ekedc|aedc|ibedc|eedc|phed|kedco|kaedco|jed|yedc|bedc|electric|electricity|nepa|phcn|meter|dstv|gotv|startimes|showmax|smartcard|iuc|bet9ja|sportybet|1xbet|betking|betway|msport|nairabet|waec|neco|jamb|epin|e-pin)\b/i.test(clean)) {
+    picked.add('vtu_pay_utility_bill');
+    picked.add('vtu_verify_customer');
+    if (/\b(?:dstv|gotv|startimes|showmax|epin|waec|neco|jamb)\b/i.test(clean)) {
+      picked.add('vtu_list_catalog');
+    }
+  }
+  if (picked.size === 0) {
+    return [
+      'vtu_list_catalog',
+      'vtu_verify_customer',
+      'vtu_buy_airtime',
+      'vtu_buy_data',
+      'vtu_pay_utility_bill',
+      'vtu_transaction_status',
     ];
   }
   return Array.from(picked);
@@ -1180,6 +1280,8 @@ export function selectScopedToolsForSpecialist(
   let narrowed: string[] = baseVisible;
   if (agentId === 'stellar' && userInput) {
     narrowed = selectStellarSubIntentTools(userInput).filter((n) => baseVisible.includes(n));
+  } else if (agentId === 'billpay' && userInput) {
+    narrowed = selectBillPaymentSubIntentTools(userInput).filter((n) => baseVisible.includes(n));
   } else if (agentId === 'wallet' && userInput) {
     const turnDomains = classifyTurnDomains(userInput, recentHistory);
     if (turnDomains.size === 1 && turnDomains.has('near_intents')) {
@@ -1630,6 +1732,11 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
           '- Naira Offramp Specialist (Linq): For cashing out to a Nigerian bank ALWAYS call naira_offramp_create immediately with whatever unit the user gave — pass amountUsd for "$0.5"/"$5"/"5 dollars", amountCrypto+sourceAsset for "5 USDC"/"10 XLM"/"2 SUI", amountNgn for "₦2000", or amountAll=true for "all" — along with bankName and 10-digit bankAccount. NEVER ask the user to convert USD/crypto to Naira, NEVER ask for their account holder name (auto-resolved), NEVER ask about KYC unless the tool returns kycRequired=true, and NEVER tell them to manually copy-paste a transfer address. Because offramp funds are leaving the platform, naira_offramp_create prepares a 1-tap Passkey authorization card on screen (automatically checking & aggregating Sui + Stellar vaults and grossing up fees for exact net delivery) — simply tell the user to tap Authorize with Passkey on screen. For any status/update question, ALWAYS call naira_offramp_status live.',
         ]
       : []),
+    ...(input.domains.has('bill_payment')
+      ? [
+          '- Bill Payment Specialist (Speed, Determinism & White-Label): Handle Nigerian airtime, data bundles, DisCo electricity bills, Cable TV (DStv/GOtv/StarTimes/Showmax), betting wallets (Bet9ja/SportyBet/1xBet/etc.), and exam/recharge ePINs strictly via the bill payment tools. STRICT WHITE-LABEL RULE: NEVER mention VTU, VTU.ng, or any internal bill-payment provider, aggregator, or routing partner in any reply — present everything seamlessly as iWallet bill payments. (1) For airtime, carrier is auto-detected from standard Nigerian phone prefixes when omitted — call vtu_buy_airtime immediately if phone + ₦ amount are given. (2) For data bundles, NEVER invent a plan_code — pass planQuery (e.g. "1gb sme") to vtu_buy_data or check vtu_list_catalog first. (3) For electricity, Cable TV, and betting accounts, ALWAYS verify meter/smartcard/account via vtu_verify_customer before paying (vtu_pay_utility_bill also enforces verification automatically). (4) Always read back verified customer name, 20-digit prepaid electricity tokens, ePINs, ₦ amount + USD equivalent, and payment reference verbatim.',
+        ]
+      : []),
     ...(input.domains.has('stellar_rail')
       ? [
           '- Stellar Transfers & Auto-Bridge: For ANY Stellar/XLM send request (e.g. "send 1 xlm to @david"), ALWAYS call stellar_prepare_zk_transfer immediately — even if Stellar is not activated yet. On Mainnet it automatically inspects Sui USDC/SUI balances and runs a NEAR Intents auto-bridge into the user Stellar ZK Vault followed by a 0-gas ZK transfer to the destination vault. For dollar-denominated sends ("send 1 USDC worth of XLM", "$2 of XLM"), pass amountUsd (NOT amount) with asset="XLM" — the USDC is only a unit of value, so NEVER ask which USDC or which vault to use; funding is auto-selected across the user Stellar and Sui vaults. NEVER tell the user to open Settings first, NEVER write a long upfront breakdown before executing, and NEVER ask for Passkey approval for on-platform @username sends (Passkey is strictly for spending limit changes or external off-platform payouts).',
@@ -1651,7 +1758,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('market_forecast')
       ? [
-          '- News & Polymarket Betting: For news headlines, analyze market impact and check related Polymarket bets. For bet analysis, call analyze_prediction_market (which generates a context-matched Apache ECharts 6 chart). Whenever the user wants to place a bet (e.g. "bet $10 YES on Heat vs Thunder"), ALWAYS call place_polymarket_bet immediately — it routes to Polymarket via NEAR Intents Polygon USDC, computes & splits iWallet’s platform fee cut automatically, and opens a 1-tap payment confirmation on screen.',
+          '- News & Live Betting (Powered by Polymarket): Stream and present live bets across Sports, Stocks, Tech, Meme, Trending (online clout/pop culture), and Crypto — keep the user experience focused on the bet, odds, and staking, while crediting Polymarket naturally for liquidity and resolution trust (avoid Polygon bridge jargon). For news headlines, analyze market impact and check related live bets. For bet analysis, call analyze_prediction_market (which generates a context-matched Apache ECharts 6 chart). Whenever the user wants to place a bet (e.g. "bet $10 YES on Heat vs Thunder"), ALWAYS call place_polymarket_bet immediately — it computes the net stake, iWallet fee, and max payout automatically and opens a 1-tap bet checkout right on screen.',
         ]
       : [
           '- Reply in English (1-2 sentences); omit 0x hashes, Move types, digests & URLs (truncate 0x1234…abcd only if asked).',
@@ -1790,6 +1897,21 @@ export function shapeToolObservationForLlm(
       error: errText,
       instruction:
         'Do NOT retry this same tool call automatically in this turn. Explain the issue concisely in plain human language without raw JSON or internal error codes.',
+    });
+  }
+
+  if (toolName === 'vtu_list_catalog' && Array.isArray(parsed.plans)) {
+    return JSON.stringify({
+      ok: true,
+      category: parsed.category,
+      provider: parsed.provider,
+      totalShown: Math.min(12, parsed.plans.length),
+      plans: parsed.plans.slice(0, 12).map((p: any) => ({
+        code: p.code,
+        name: p.name,
+        priceNgn: p.priceNgn,
+        ...(p.validity ? { validity: p.validity } : {}),
+      })),
     });
   }
 
@@ -3457,6 +3579,19 @@ export function tryDeterministicToolReply(
   }
   if (!parsed || typeof parsed !== 'object' || parsed.error) return null;
 
+  if (
+    (step.tool === 'vtu_list_catalog' ||
+      step.tool === 'vtu_verify_customer' ||
+      step.tool === 'vtu_buy_airtime' ||
+      step.tool === 'vtu_buy_data' ||
+      step.tool === 'vtu_pay_utility_bill' ||
+      step.tool === 'vtu_transaction_status' ||
+      step.tool === 'vtu_wallet_balance') &&
+    typeof parsed.guidedReply === 'string' &&
+    parsed.guidedReply.trim()
+  ) {
+    return parsed.guidedReply.trim();
+  }
   if (
     step.tool === 'naira_onramp_create' ||
     step.tool === 'naira_onramp_quote' ||

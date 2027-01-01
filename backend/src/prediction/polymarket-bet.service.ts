@@ -305,14 +305,14 @@ export async function preparePolymarketBet(
 ): Promise<PreparePolymarketBetResult> {
   const cleanRef = String(params.marketRef || '').trim();
   if (!cleanRef) {
-    throw new Error('Specify which Polymarket bet you want to place.');
+    throw new Error('Specify which bet you want to place.');
   }
   const amountUsd = Number(params.amountUsd);
   if (!Number.isFinite(amountUsd) || amountUsd < 1) {
-    throw new Error('Minimum Polymarket bet stake is $1.00 USDC.');
+    throw new Error('Minimum bet stake is $1.00.');
   }
   if (amountUsd > 100_000) {
-    throw new Error('Maximum single Polymarket bet stake is $100,000 USDC.');
+    throw new Error('Maximum single bet stake is $100,000.');
   }
 
   // 1. Resolve live Polymarket market
@@ -331,7 +331,7 @@ export async function preparePolymarketBet(
 
   if (!market) {
     throw new Error(
-      `No active Polymarket market matched "${cleanRef}". Open the Bets tab to pick a live market.`
+      `No active live bet matched "${cleanRef}". Open the Bets tab to pick a live market.`
     );
   }
 
@@ -378,7 +378,7 @@ export async function preparePolymarketBet(
 
   if (!polygonRecipientAddress) {
     throw new Error(
-      'Link a Polygon (0x...) address in Settings or configure POLYMARKET_EXECUTION_ADDRESS to route Polymarket USDC bets.'
+      'Bet settlement is temporarily unavailable — configure a settlement address in Settings or try again shortly.'
     );
   }
 
@@ -508,7 +508,7 @@ export async function preparePolymarketBet(
   });
 
   if (!quote.fundingPlan || !quote.depositAddress) {
-    throw new Error('Could not generate a live Polymarket Polygon USDC funding route.');
+    throw new Error('Could not prepare your bet checkout right now. Please try again in a moment.');
   }
 
   // 6. Attach atomic on-chain iWallet platform fee split on Sui vault payments
@@ -634,7 +634,7 @@ export async function preparePolymarketBet(
     createdAt: Date.now(),
   };
 
-  const guidedReply = `Prepared your $${econ.grossStakeUsd.toFixed(2)} ${side.outcomeLabel} bet on "${market.question}" routed via Polymarket (${econ.priceCents}¢ · ${econ.payoutMultiplier}x). Stake breakdown: $${econ.netStakeUsd.toFixed(2)} USDC routed to Polymarket + $${econ.platformFeeUsd.toFixed(2)} (${econ.platformFeePct}%) iWallet fee -> ~${econ.estimatedShares.toFixed(1)} shares (max payout $${econ.maxPayoutUsd.toFixed(2)}). Tap Pay & Place Bet on screen to settle right away from your ${selectedOriginChain.toUpperCase()} vault.`;
+  const guidedReply = `Prepared your $${econ.grossStakeUsd.toFixed(2)} ${side.outcomeLabel} bet on "${market.question}" via Polymarket (${econ.priceCents}¢ · ${econ.payoutMultiplier}x). Stake breakdown: $${econ.netStakeUsd.toFixed(2)} net stake + $${econ.platformFeeUsd.toFixed(2)} (${econ.platformFeePct}%) iWallet fee -> ~${econ.estimatedShares.toFixed(1)} shares (max payout $${econ.maxPayoutUsd.toFixed(2)}). Tap Pay & Place Bet on screen to settle right away from your ${selectedOriginChain.toUpperCase()} vault.`;
 
   return {
     ok: true,

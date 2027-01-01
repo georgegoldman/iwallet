@@ -99,27 +99,82 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   const now = new Date().toISOString();
   const args = step.args || {};
 
+  if (
+    (step.tool === 'vtu_buy_airtime' ||
+      step.tool === 'vtu_buy_data' ||
+      step.tool === 'vtu_pay_utility_bill') &&
+    parsed.ok === true &&
+    parsed.order
+  ) {
+    const o = parsed.order as Record<string, any>;
+    const amtNgn = Number(o.amountNgn || 0);
+    const feeNgn = Number(o.platformFeeNgn || 0);
+    const totalNgn = Number(o.totalNgn || amtNgn);
+    const eqUsd = Number(o.equivalentUsd || 0);
+    const cat = String(o.category || 'bill').toUpperCase();
+    const prov = String(o.provider || 'Bill Pay');
+    const beneficiary = String(o.beneficiary || '');
+    const tokenStr = o.token ? String(o.token) : null;
+    const pins: Array<{ pin: string; serial?: string }> = Array.isArray(o.pins) ? o.pins : [];
+
+    return {
+      type: 'TRANSFER',
+      title: `${prov} ${cat === 'AIRTIME' ? 'Airtime' : cat === 'DATA' ? 'Data' : cat === 'ELECTRICITY' ? 'Electricity' : cat === 'CABLE' ? 'Cable TV' : cat === 'BETTING' ? 'Betting' : 'ePIN'} — ₦${amtNgn.toLocaleString('en-NG')}`,
+      subtitle: `${o.customerName ? `${String(o.customerName)} · ` : ''}${beneficiary}${o.planName ? ` · ${String(o.planName)}` : ''}`,
+      status: String(o.status || '').toLowerCase() === 'failed' ? 'FAILED' : 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        String(o.message || `${prov} bill payment completed.`),
+        ...(tokenStr ? [`Prepaid Electricity Token: ${tokenStr}${o.units ? ` (${o.units} units)` : ''}`] : []),
+        ...(pins.length > 0 ? [`Issued ePIN(s): ${pins.map((p) => p.pin).join(', ')}`] : []),
+      ],
+      metrics: [
+        { label: 'Service', value: `${prov} ${cat}` },
+        { label: 'Beneficiary', value: beneficiary },
+        ...(o.customerName ? [{ label: 'Verified Customer', value: String(o.customerName) }] : []),
+        ...(o.planName ? [{ label: 'Plan / Bouquet', value: String(o.planName) }] : []),
+        { label: 'Bill Amount', value: `₦${amtNgn.toLocaleString('en-NG')}` },
+        ...(feeNgn > 0
+          ? [
+              {
+                label: `iWallet Fee (${Number(o.platformFeePct || 0)}%)`,
+                value: `₦${feeNgn.toLocaleString('en-NG')}`,
+              },
+            ]
+          : []),
+        { label: 'Total (USD Eq.)', value: `₦${totalNgn.toLocaleString('en-NG')} (≈ $${eqUsd.toFixed(2)})` },
+        ...(tokenStr ? [{ label: 'Electricity Token', value: tokenStr }] : []),
+        ...(o.units ? [{ label: 'Units', value: String(o.units) }] : []),
+        ...(pins.length > 0 ? [{ label: 'ePIN(s)', value: pins.map((p) => p.pin).join(', ') }] : []),
+        { label: 'Status', value: String(o.status || 'completed').toUpperCase() },
+      ],
+      transactions: [],
+      objects: o.orderId ? [{ label: 'Payment Reference', id: String(o.orderId) }] : [],
+    };
+  }
+
   if (step.tool === 'place_polymarket_bet' && parsed.ok === true && parsed.polymarketBet) {
     const bet = parsed.polymarketBet as Record<string, any>;
     return {
       type: 'BUY',
-      title: `Polymarket Bet · ${String(bet.outcome || 'YES')} @ ${Number(bet.priceCents || 50)}¢`,
-      subtitle: `${String(bet.question || 'Polymarket Market')} · Paid from ${String(bet.fundingChain || 'sui').toUpperCase()} Vault`,
+      title: `Bet Placed · ${String(bet.outcome || 'YES')} @ ${Number(bet.priceCents || 50)}¢`,
+      subtitle: `${String(bet.question || 'Live Market')} · Paid from ${String(bet.fundingChain || 'sui').toUpperCase()} Vault`,
       status: 'CONFIRMED',
       timestamp: now,
       summarySteps: [
         `Gross stake $${Number(bet.grossStakeUsd || 0).toFixed(2)} paid from your ${String(bet.fundingChain || 'sui').toUpperCase()} vault (${String(bet.fundingAsset || 'USDC')}).`,
-        `iWallet platform fee (${Number(bet.platformFeePct || 0)}% = $${Number(bet.platformFeeUsd || 0).toFixed(2)}) collected; $${Number(bet.netStakeUsd || 0).toFixed(2)} Polygon USDC routed to Polymarket (~${Number(bet.estimatedShares || 0).toFixed(2)} shares, max payout $${Number(bet.maxPayoutUsd || 0).toFixed(2)}).`,
+        `iWallet fee (${Number(bet.platformFeePct || 0)}% = $${Number(bet.platformFeeUsd || 0).toFixed(2)}) collected; $${Number(bet.netStakeUsd || 0).toFixed(2)} net stake placed (~${Number(bet.estimatedShares || 0).toFixed(2)} shares, max payout $${Number(bet.maxPayoutUsd || 0).toFixed(2)}).`,
       ],
       metrics: [
-        { label: 'Venue', value: 'Polymarket (Polygon USDC)' },
+        { label: 'Venue', value: 'Polymarket' },
+        { label: 'Category', value: String(bet.category || 'Live Bet') },
         { label: 'Side', value: `${String(bet.outcome || 'YES')} @ ${Number(bet.priceCents || 50)}¢ (${Number(bet.payoutMultiplier || 2)}x)` },
         { label: 'Total Stake', value: `$${Number(bet.grossStakeUsd || 0).toFixed(2)}` },
         {
           label: `iWallet Fee (${Number(bet.platformFeePct || 0)}%)`,
           value: `$${Number(bet.platformFeeUsd || 0).toFixed(2)}`,
         },
-        { label: 'Net to Polymarket', value: `$${Number(bet.netStakeUsd || 0).toFixed(2)} USDC` },
+        { label: 'Net Stake', value: `$${Number(bet.netStakeUsd || 0).toFixed(2)}` },
         { label: 'Est. Shares', value: `${Number(bet.estimatedShares || 0).toFixed(2)} shares` },
         { label: 'Max Payout', value: `$${Number(bet.maxPayoutUsd || 0).toFixed(2)}` },
       ],

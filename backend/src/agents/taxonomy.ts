@@ -235,13 +235,14 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
   prediction: {
     id: 'prediction',
     kind: 'core',
-    name: 'Prediction Markets Worker (A2A Sub-Agent)',
+    name: 'Live Betting Specialist',
     summary:
-      'Specialized multi-chain A2A prediction agent scanning live Polymarket & Sui Move on-chain markets, grading opportunities (S/A/B/C/D) on liquidity, momentum, payout asymmetry, urgency, spread, risk & Half-Kelly sizing, and executing outcome share bets.',
-    specialization: 'Multi-chain prediction markets (Polymarket + Sui), 6-factor bet grading, risk/chances analysis, outcome shares',
+      'Specialized live betting agent scanning active markets across Sports, Stocks, Tech, Meme, Trending (online clout), Crypto & Politics, quantitatively grading opportunities (S/A/B/C/D) on liquidity, momentum, payout asymmetry, urgency, spread, risk & Half-Kelly sizing, and preparing 1-tap vault bets.',
+    specialization: 'Live betting across Sports, Stocks, Tech, Meme, Trending & Crypto, 6-factor bet grading, odds analysis, direct stake execution',
     capabilities: [
       'list_prediction_markets',
       'analyze_prediction_market',
+      'place_polymarket_bet',
       'get_market_odds',
       'get_my_prediction_positions',
       'create_prediction_market',
@@ -414,6 +415,24 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'naira_offramp_quote',
       'naira_offramp_create',
       'naira_offramp_status',
+    ],
+  },
+  billpay: {
+    id: 'billpay',
+    kind: 'core',
+    name: 'Bill Payment Agent',
+    summary:
+      'Dedicated high-speed, deterministic Nigerian utility bill payment specialist: handles instant airtime (MTN/Airtel/Glo/9mobile with automatic phone prefix detection), catalog-grounded mobile data bundles (SME/CG/Direct), mandatory pre-verified electricity tokens across all 12 Nigerian DisCos, Cable TV renewals (DStv/GOtv/StarTimes/Showmax), betting wallet top-ups, exam/recharge ePINs, idempotent execution, and live transaction requery.',
+    specialization:
+      'Nigerian utility bill payments (Airtime, Data, Electricity DisCos, Cable TV, Betting Wallets & ePINs)',
+    capabilities: [
+      'vtu_list_catalog',
+      'vtu_verify_customer',
+      'vtu_buy_airtime',
+      'vtu_buy_data',
+      'vtu_pay_utility_bill',
+      'vtu_transaction_status',
+      'vtu_wallet_balance',
     ],
   },
 };
@@ -905,7 +924,8 @@ export type LegacyTurnDomain =
   | 'stellar_rail'
   | 'near_intents'
   | 'naira_onramp'
-  | 'naira_offramp';
+  | 'naira_offramp'
+  | 'bill_payment';
 
 /**
  * Derives `DOMAIN_CANONICAL_TOOLS` from the single-source-of-truth taxonomy so `context-engine.ts`
@@ -1024,5 +1044,6 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...canonical('offramp'),
       ...pick('offramp', ['get_agent_wallet_assets', 'get_sui_price']),
     ],
+    bill_payment: [...canonical('billpay')],
   };
 }

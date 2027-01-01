@@ -912,7 +912,7 @@ function synthesizeFromPredictionMarkets(parsed: Record<string, any>): EChartsVi
         variant: 'bubble',
         xAxisLabel: 'Liquidity ($K)',
         yAxisLabel: 'Quant Score (/100)',
-        scatterSeries: [{ name: 'Polymarket Bets', data: bubblePoints }],
+        scatterSeries: [{ name: 'Live Bets', data: bubblePoints }],
       },
     });
   }
@@ -942,7 +942,7 @@ function synthesizeFromPredictionMarkets(parsed: Record<string, any>): EChartsVi
   const totalVol = top.reduce((acc, m) => acc + Number(m.volume24hUsd ?? 0), 0);
 
   return buildMultiPerspectiveCard({
-    title: 'Polymarket Betting Landscape',
+    title: 'Live Betting Landscape',
     subtitle: `${top.length} live markets ranked by implied odds, liquidity & 6-factor score`,
     source: 'Polymarket · iWallet Quantitative Grading',
     unit: '%',

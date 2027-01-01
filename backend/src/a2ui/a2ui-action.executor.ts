@@ -455,7 +455,7 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
           ...(fundingAsset ? { fundingAsset } : {}),
           ...(polygonAddress ? { polygonAddress } : {}),
         },
-        userSummary: `Place $${amountUsd} ${outcome} bet on "${marketRef}" via Polymarket`,
+        userSummary: `Place $${amountUsd} ${outcome} bet on "${marketRef}"`,
       };
     }
 

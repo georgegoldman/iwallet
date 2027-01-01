@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   gradePredictionMarket,
+  inferCategory,
   predictionIntelServiceSingleton,
   type GradedPredictionMarket,
 } from './prediction-intel.service.js';
@@ -9,6 +10,8 @@ import {
   calculatePolymarketBetEconomics,
   preparePolymarketBet,
 } from './polymarket-bet.service.js';
+import { buildReceiptFromStep } from '../agent/receipts.js';
+import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { mapA2UIActionToMcpTool } from '../a2ui/a2ui-action.executor.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
 import {
@@ -326,6 +329,8 @@ describe('Polymarket Bet Routing, Platform Fee Cut & Context-Driven Bet Charts',
     const feeRaw = BigInt(res.pendingNearIntentsSwap.fundingPlan.platformFeeBaseUnits);
     assert.equal(grossRaw - feeRaw, 24_750_000n);
     assert.ok(feeRaw >= 249_999n && feeRaw <= 250_000n);
+    assert.match(res.guidedReply, /Polymarket/i);
+    assert.doesNotMatch(res.guidedReply, /polygon\s+usdc/i);
   });
 
   it('deterministically maps A2UI prediction.place_bet action to place_polymarket_bet MCP tool', () => {
@@ -447,5 +452,55 @@ describe('Polymarket Bet Routing, Platform Fee Cut & Context-Driven Bet Charts',
       binaryBaselineSpec.alternateViews.map((v: any) => v.chartType),
       ['radar', 'bar', 'line']
     );
+    assert.match(String(binaryLiveSpec.source || ''), /Polymarket/i);
+    assert.match(String(binaryBaselineSpec.source || ''), /Polymarket/i);
+  });
+
+  it('classifies Sports, Stocks, Tech, Meme, Trending (clout), Crypto & retains Polymarket trust without bridge jargon', async () => {
+    assert.equal(inferCategory(['NBA'], 'Nuggets vs. Timberwolves'), 'Sports');
+    assert.equal(inferCategory(['Soccer'], 'Leeds United FC vs. Everton FC'), 'Sports');
+    assert.equal(inferCategory(['UFC'], 'UFC: Who Will Ilia Topuria Fight Next?'), 'Sports');
+    assert.equal(inferCategory(['Earnings'], 'Will Nvidia (NVDA) beat Q4 FY2027 quarterly earnings?'), 'Stocks');
+    assert.equal(inferCategory(['Equities'], 'S&P 500 bear market by December?'), 'Stocks');
+    assert.equal(inferCategory(['Tech'], 'H100 average rental price in January 2027?'), 'Tech');
+    assert.equal(inferCategory(['Finance', 'Tech'], 'Jensen Huang out as NVIDIA CEO again by...?'), 'Tech');
+    assert.equal(inferCategory(['Dogecoin'], 'Dogecoin Up or Down today?'), 'Meme');
+    assert.equal(inferCategory(['YouTube'], '# of views of next MrBeast video on week 1?'), 'Trending');
+    assert.equal(inferCategory(['Pop Culture'], 'Elon Musk # tweets this week?'), 'Trending');
+    assert.equal(inferCategory(['Crypto'], 'Will Bitcoin close above $120k?'), 'Crypto');
+
+    // Bet receipt preserves Polymarket trust attribution while hiding Polygon bridge plumbing
+    const receipt = buildReceiptFromStep({
+      tool: 'place_polymarket_bet',
+      args: {},
+      result: JSON.stringify({
+        ok: true,
+        polymarketBet: {
+          betId: 'pm-bet-1',
+          question: 'Nuggets vs. Timberwolves',
+          category: 'Sports',
+          outcome: 'YES',
+          priceCents: 55,
+          payoutMultiplier: 1.82,
+          grossStakeUsd: 25,
+          platformFeePct: 1,
+          platformFeeUsd: 0.25,
+          netStakeUsd: 24.75,
+          estimatedShares: 45,
+          maxPayoutUsd: 45,
+          fundingChain: 'sui',
+          fundingAsset: 'USDC',
+        },
+      }),
+    });
+    assert.ok(receipt);
+    assert.ok(receipt!.metrics.some((m) => m.label === 'Venue' && m.value === 'Polymarket'));
+    assert.doesNotMatch(JSON.stringify(receipt), /polygon\s+usdc/i);
+
+    const scrubbed = sanitizeUserFacingReply(
+      'Placed your $10 YES bet via Polymarket (Polygon USDC).'
+    );
+    assert.match(scrubbed, /Polymarket/i);
+    assert.doesNotMatch(scrubbed, /polygon\s+usdc/i);
   });
 });

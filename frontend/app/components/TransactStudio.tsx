@@ -11204,7 +11204,7 @@ export default function TransactStudio({
       envelope.actionName === 'nft.open_launch_studio';
     const actionLabel =
       envelope.actionName === 'prediction.place_bet'
-        ? 'Preparing your Polymarket bet route & vault payment…'
+        ? 'Preparing your bet ticket…'
         : envelope.actionName === 'nft.mint'
         ? 'Minting your NFT on Sui…'
         : envelope.actionName === 'nft.launch_collection'
@@ -11381,7 +11381,7 @@ export default function TransactStudio({
           ? {}
           : {
               message: data.pendingNearIntentsSwap?.polymarketBet
-                ? 'Polymarket bet prepared — tap Pay & Place Bet below to settle from your vault.'
+                ? 'Bet ticket ready — tap Pay & Place Bet below to stake from your vault.'
                 : firstPendingZkId
                   ? 'Prepared — authorize your device proof below to finalize on Sui.'
                   : 'Submitted — check your receipt below.',
@@ -15813,7 +15813,7 @@ export default function TransactStudio({
               <span style={{ fontWeight: 700 }}>
                 {pendingNearIntentsSwap.polymarketBet ? (
                   <>
-                    Polymarket Bet · {pendingNearIntentsSwap.polymarketBet.outcome} @{' '}
+                    Live Bet · {pendingNearIntentsSwap.polymarketBet.outcome} @{' '}
                     {pendingNearIntentsSwap.polymarketBet.priceCents}¢ (
                     {pendingNearIntentsSwap.polymarketBet.payoutMultiplier}x)
                   </>
@@ -15860,12 +15860,13 @@ export default function TransactStudio({
                   border: '1px solid var(--hig-green-border)',
                 }}
               >
-                NEAR Intents ·{' '}
-                {formatNearIntentsEtaLabel(
-                  pendingNearIntentsSwap.originChain,
-                  pendingNearIntentsSwap.destinationChain,
-                  pendingNearIntentsSwap.timeEstimateSec
-                )}
+                {pendingNearIntentsSwap.polymarketBet
+                  ? 'Polymarket · Instant'
+                  : `NEAR Intents · ${formatNearIntentsEtaLabel(
+                      pendingNearIntentsSwap.originChain,
+                      pendingNearIntentsSwap.destinationChain,
+                      pendingNearIntentsSwap.timeEstimateSec
+                    )}`}
               </span>
             </div>
 
@@ -15905,9 +15906,9 @@ export default function TransactStudio({
                   </strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                  <span>Net Routed to Polymarket (Polygon USDC)</span>
+                  <span>Net Stake</span>
                   <strong style={{ color: 'var(--hig-label)' }}>
-                    ${pendingNearIntentsSwap.polymarketBet.netStakeUsd.toFixed(2)} USDC
+                    ${pendingNearIntentsSwap.polymarketBet.netStakeUsd.toFixed(2)}
                   </strong>
                 </div>
                 <div
@@ -16157,7 +16158,7 @@ export default function TransactStudio({
                 >
                   {nearIntentsSwapBusy
                     ? pendingNearIntentsSwap.polymarketBet
-                      ? 'Funding Polymarket Bet…'
+                      ? 'Placing Bet…'
                       : pendingNearIntentsSwap.originChain.toLowerCase() ===
                         pendingNearIntentsSwap.destinationChain.toLowerCase()
                       ? 'Swapping & Sending…'
@@ -16168,7 +16169,7 @@ export default function TransactStudio({
                         ? 'Bridging & Sending…'
                         : 'Swapping…'
                     : pendingNearIntentsSwap.polymarketBet
-                      ? `Pay $${pendingNearIntentsSwap.polymarketBet.grossStakeUsd.toFixed(2)} & Place Bet on Polymarket (0 Gas)`
+                      ? `Pay $${pendingNearIntentsSwap.polymarketBet.grossStakeUsd.toFixed(2)} & Place Bet (0 Gas)`
                       : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault' ||
                         pendingNearIntentsSwap.requiresPasskeyApproval
                       ? pendingNearIntentsSwap.postBridgeStellarSend ||

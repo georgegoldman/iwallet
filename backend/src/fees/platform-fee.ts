@@ -23,6 +23,7 @@ export type PlatformFeeServiceKind =
   | 'nft_trade'
   | 'naira_onramp'
   | 'naira_offramp'
+  | 'bill_payment'
   | 'other';
 
 export interface PlatformFeeTierResolutionParams {

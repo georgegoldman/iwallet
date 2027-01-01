@@ -68,6 +68,7 @@ export interface MarketNewsMarqueeProps {
 
 type FeedFilter = 'all' | 'headline' | 'prediction';
 
+const BET_CATEGORY_PREFS = ['All', 'Sports', 'Stocks', 'Tech', 'Meme', 'Trending', 'Crypto'] as const;
 const QUICK_STAKES_USD = [5, 10, 25, 50] as const;
 
 function formatRelativeTime(iso: string): string {
@@ -148,6 +149,7 @@ export default function MarketNewsMarquee({
   const isDark = theme.isDark;
   const [items, setItems] = useState<MarketMarqueeItemClient[]>([]);
   const [filter, setFilter] = useState<FeedFilter>('all');
+  const [betCategory, setBetCategory] = useState<string>('All');
   const [paused, setPaused] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [collapseHovered, setCollapseHovered] = useState(false);
@@ -219,9 +221,14 @@ export default function MarketNewsMarquee({
   }, [selectedItem]);
 
   const filteredItems = useMemo(() => {
-    if (filter === 'all') return items;
-    return items.filter((item) => item.kind === filter);
-  }, [items, filter]);
+    const byKind = filter === 'all' ? items : items.filter((item) => item.kind === filter);
+    if (betCategory === 'All' || filter === 'headline') return byKind;
+    return byKind.filter(
+      (item) =>
+        item.kind === 'prediction' &&
+        (item.category || '').toLowerCase() === betCategory.toLowerCase()
+    );
+  }, [items, filter, betCategory]);
 
   if (!enabled && !watcherFocus && !keepMountedWhenDisabled) return null;
 
@@ -237,15 +244,52 @@ export default function MarketNewsMarquee({
   const textSecondary = 'var(--hig-label-secondary)';
   const textMuted = 'var(--hig-label-tertiary)';
 
-  const badgeStyles = (kind: MarketMarqueeItemClient['kind'], severity: string) => {
-    if (kind === 'prediction') {
+  const badgeStyles = (item: MarketMarqueeItemClient) => {
+    if (item.kind === 'prediction') {
+      const cat = (item.category || item.badge || 'Bet').trim();
+      const lc = cat.toLowerCase();
+      if (lc === 'sports') {
+        return {
+          label: 'Sports',
+          bg: isDark ? 'rgba(48, 209, 88, 0.16)' : 'rgba(36, 138, 61, 0.10)',
+          color: 'var(--hig-green)',
+        };
+      }
+      if (lc === 'stocks' || lc === 'finance') {
+        return {
+          label: 'Stocks',
+          bg: isDark ? 'rgba(10, 132, 255, 0.16)' : 'rgba(0, 113, 227, 0.10)',
+          color: isDark ? '#64d2ff' : '#0071e3',
+        };
+      }
+      if (lc === 'tech') {
+        return {
+          label: 'Tech',
+          bg: isDark ? 'rgba(94, 92, 230, 0.20)' : 'rgba(88, 86, 214, 0.11)',
+          color: isDark ? '#a5b4fc' : '#5856d6',
+        };
+      }
+      if (lc === 'meme') {
+        return {
+          label: 'Meme',
+          bg: isDark ? 'rgba(255, 159, 10, 0.18)' : 'rgba(178, 80, 0, 0.10)',
+          color: 'var(--hig-orange)',
+        };
+      }
+      if (lc === 'trending' || lc === 'culture') {
+        return {
+          label: 'Trending',
+          bg: isDark ? 'rgba(255, 55, 95, 0.18)' : 'rgba(215, 0, 85, 0.10)',
+          color: isDark ? '#ff6482' : '#d70055',
+        };
+      }
       return {
-        label: 'Polymarket',
-        bg: isDark ? 'rgba(10, 132, 255, 0.16)' : 'rgba(0, 113, 227, 0.10)',
+        label: cat && cat.toLowerCase() !== 'polymarket' ? cat : 'Bet',
+        bg: isDark ? 'rgba(48, 176, 199, 0.16)' : 'rgba(0, 113, 227, 0.10)',
         color: isDark ? '#64d2ff' : '#0071e3',
       };
     }
-    if (severity === 'high') {
+    if (item.severity === 'high') {
       return {
         label: 'Breaking',
         bg: isDark ? 'rgba(255, 159, 10, 0.16)' : 'rgba(178, 80, 0, 0.10)',
@@ -261,7 +305,7 @@ export default function MarketNewsMarquee({
 
   const renderReaderModal = () => {
     if (!selectedItem || typeof document === 'undefined') return null;
-    const bs = badgeStyles(selectedItem.kind, selectedItem.severity);
+    const bs = badgeStyles(selectedItem);
     const isBet = selectedItem.kind === 'prediction';
 
     const yesCents = Math.max(
@@ -289,7 +333,7 @@ export default function MarketNewsMarquee({
           amountUsd: parsedStake,
         });
       } else {
-        onSelectPrompt(`Place a $${parsedStake} ${betSide} bet on "${question}" via Polymarket`);
+        onSelectPrompt(`Place a $${parsedStake} ${betSide} bet on "${question}"`);
       }
     };
 
@@ -297,7 +341,7 @@ export default function MarketNewsMarquee({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={isBet ? 'Polymarket bet overview' : 'Market news article'}
+        aria-label={isBet ? 'Live bet overview' : 'Market news article'}
         onClick={(e) => {
           if (e.target === e.currentTarget) setSelectedItem(null);
         }}
@@ -499,10 +543,10 @@ export default function MarketNewsMarquee({
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ fontSize: 12.5, fontWeight: 600, color: textPrimary }}>
-                  Quick Polymarket Bet
+                  Quick Bet
                 </span>
                 <span style={{ fontSize: 11.5, color: textMuted }}>
-                  Paid from your iWallet vault
+                  Powered by Polymarket
                 </span>
               </div>
 
@@ -628,7 +672,7 @@ export default function MarketNewsMarquee({
                   <span style={{ color: textPrimary, fontWeight: 550 }}>${feeUsd.toFixed(2)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>Net Routed to Polymarket (Polygon USDC)</span>
+                  <span>Net Stake</span>
                   <span style={{ color: textPrimary, fontWeight: 600 }}>${netUsd.toFixed(2)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -643,7 +687,7 @@ export default function MarketNewsMarquee({
             </div>
           ) : (
             <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: textSecondary }}>
-              Ask iWallet AI to evaluate this story’s impact and surface related Polymarket bets
+              Ask iWallet AI to evaluate this story’s impact and surface related live bets
               with live odds, risk grading, and context-matched charts.
             </p>
           )}
@@ -668,7 +712,7 @@ export default function MarketNewsMarquee({
                     boxShadow: 'var(--hig-tint-shadow)',
                   }}
                 >
-                  Place ${parsedStake} {betSide} on Polymarket
+                  Place ${parsedStake} {betSide} Bet
                 </button>
                 <button
                   type="button"
@@ -721,7 +765,7 @@ export default function MarketNewsMarquee({
                     const q = selectedItem.title;
                     setSelectedItem(null);
                     onSelectPrompt(
-                      `Show active Polymarket bets related to this news headline: "${q}"`
+                      `Show active live bets related to this news headline: "${q}"`
                     );
                   }}
                   style={{
@@ -781,7 +825,7 @@ export default function MarketNewsMarquee({
     return (
       <>
         <aside
-          aria-label="Live market news and Polymarket bets feed"
+          aria-label="Live market news and bets feed"
           style={{
             width: watcherFocus ? 316 : 284,
             minWidth: watcherFocus ? 316 : 284,
@@ -893,7 +937,7 @@ export default function MarketNewsMarquee({
                       type="button"
                       onClick={() =>
                         onSelectPrompt(
-                          'Show top quantitatively graded Polymarket bets with implied odds, risk grades, and Kelly sizing'
+                          'Show top quantitatively graded live bets across Sports, Stocks, Tech, Meme, and Trending with implied odds, risk grades, and Kelly sizing'
                         )
                       }
                       style={{
@@ -973,7 +1017,10 @@ export default function MarketNewsMarquee({
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setFilter(tab.id)}
+                        onClick={() => {
+                          setFilter(tab.id);
+                          if (tab.id === 'headline') setBetCategory('All');
+                        }}
                         style={{
                           padding: '5px 0',
                           borderRadius: 7.5,
@@ -992,6 +1039,51 @@ export default function MarketNewsMarquee({
                     );
                   })}
                 </div>
+
+                {/* Preferred Bet Category Chips: Sports, Stocks, Tech, Meme, Trending, Crypto */}
+                {filter !== 'headline' && (
+                  <div
+                    role="group"
+                    aria-label="Filter bets by category"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      overflowX: 'auto',
+                      paddingBottom: 2,
+                      scrollbarWidth: 'none',
+                    }}
+                  >
+                    {BET_CATEGORY_PREFS.map((cat) => {
+                      const active = betCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            setBetCategory(cat);
+                            if (cat !== 'All' && filter !== 'prediction') setFilter('prediction');
+                          }}
+                          style={{
+                            padding: '3.5px 9px',
+                            borderRadius: 999,
+                            border: `1px solid ${active ? 'var(--hig-tint)' : border}`,
+                            background: active ? 'var(--hig-tint)' : 'var(--hig-surface-secondary)',
+                            color: active ? 'var(--hig-tint-fg)' : textSecondary,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                            cursor: 'pointer',
+                            transition: 'all 130ms var(--hig-ease)',
+                          }}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Vertical Live Stream */}
@@ -1033,7 +1125,7 @@ export default function MarketNewsMarquee({
                   </div>
                 ) : (
                   filteredItems.map((item) => {
-                    const bs = badgeStyles(item.kind, item.severity);
+                    const bs = badgeStyles(item);
                     const isHovered = hoveredId === item.id;
                     return (
                       <button
@@ -1208,7 +1300,7 @@ export default function MarketNewsMarquee({
     <>
       <div
         role="region"
-        aria-label="Live market news and Polymarket bets ticker"
+        aria-label="Live market news and bets ticker"
         onMouseEnter={() => setPaused(true)}
         onMouseLeave={() => setPaused(false)}
         style={{
@@ -1294,7 +1386,7 @@ export default function MarketNewsMarquee({
               {[0, 1].map((dup) => (
                 <div key={dup} style={{ display: 'inline-flex', alignItems: 'center' }}>
                   {items.map((item) => {
-                    const bs = badgeStyles(item.kind, item.severity);
+                    const bs = badgeStyles(item);
                     return (
                       <button
                         key={`${dup}-${item.id}`}
@@ -1375,7 +1467,7 @@ export default function MarketNewsMarquee({
             type="button"
             onClick={() =>
               onSelectPrompt(
-                'Show top quantitatively graded Polymarket bets with implied odds, risk grades, and Kelly sizing'
+                'Show top quantitatively graded live bets across Sports, Stocks, Tech, Meme, and Trending with implied odds, risk grades, and Kelly sizing'
               )
             }
             style={{

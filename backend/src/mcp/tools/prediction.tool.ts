@@ -19,7 +19,7 @@ const SERVER = 'prediction' as const;
 export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'list_prediction_markets',
-    title: 'Scan & Grade On-Chain Prediction Markets (Polymarket + Sui)',
+    title: 'Scan & Grade Live Bets (Sports, Stocks, Tech, Meme, Trending, Crypto)',
     agent: 'prediction',
     mcpServer: SERVER,
     risk: 'R',
@@ -31,20 +31,20 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Pulls live active on-chain prediction markets across Polymarket and Sui Move native markets, quantitatively graded (S/A/B/C/D) on liquidity depth, 24h smart-money momentum, asymmetric payout, catalyst urgency, spread efficiency, risk level, and Half-Kelly stake sizing. Always call this when the user asks about bets, prediction markets, odds, Polymarket, or on-chain wagers.',
+      'Pulls live active bets across Sports, Stocks, Tech, Meme, Trending (online clout/pop culture), Crypto, and Politics, quantitatively graded (S/A/B/C/D) on liquidity depth, 24h momentum, asymmetric payout, catalyst urgency, spread efficiency, risk level, and Half-Kelly stake sizing. Always call this when the user asks about bets, sports odds, stocks bets, tech bets, meme bets, trending clout bets, or wagers.',
     schema: {
       category: z
         .string()
         .optional()
-        .describe('Optional category filter (e.g., "crypto", "finance", "politics", "sports", "tech", "culture")'),
-      search: z.string().optional().describe('Optional keyword search across millions of on-chain markets (e.g., "bitcoin", "fed", "elon", "nba", "sui")'),
+        .describe('Optional category filter: "sports", "stocks", "tech", "meme", "trending", "crypto", "politics"'),
+      search: z.string().optional().describe('Optional keyword search across active markets (e.g., "nba", "nvidia", "dogecoin", "elon", "bitcoin")'),
       venue: z.enum(['all', 'polymarket', 'sui', 'solana']).default('all').describe('Optional venue filter'),
       sortBy: z
         .enum(['grade', 'volume24h', 'volume', 'liquidity', 'ending_soon', 'momentum'])
         .default('grade')
         .describe('Sort order (default "grade" ranks best risk-adjusted opportunities first)'),
-      includeResolved: z.boolean().default(false).describe('Include resolved Sui native markets'),
-      limit: z.number().int().min(1).max(20).default(8),
+      includeResolved: z.boolean().default(false).describe('Include resolved native markets'),
+      limit: z.number().int().min(1).max(30).default(12),
     },
     handler: async (args) => {
       const startedAtMs = Date.now();
@@ -70,11 +70,11 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
             predictionBoard: {
               kind: 'prediction_market_board',
               title: args.search
-                ? `Polymarket Bets · "${args.search}"`
+                ? `Live Bets · "${args.search}"`
                 : args.category && args.category !== 'all'
-                  ? `Top ${args.category} Polymarket Bets`
-                  : 'Polymarket Betting Markets',
-              subtitle: `Scanned ${intel.totalScanned} active Polymarket markets · Pay directly from your iWallet vault (${feePct}% platform fee)`,
+                  ? `Top ${args.category} Bets`
+                  : 'Live Betting Markets',
+              subtitle: `Scanned ${intel.totalScanned} active markets · Stake directly from your balance (${feePct}% platform fee)`,
               search: intel.search,
               category: intel.category,
               sortBy: intel.sortBy,
@@ -88,7 +88,7 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
           }
         );
       } catch (err) {
-        return asStructuredError({ server: SERVER, tool: 'list_prediction_markets', startedAtMs }, 'Error listing prediction markets', err);
+        return asStructuredError({ server: SERVER, tool: 'list_prediction_markets', startedAtMs }, 'Error listing live bets', err);
       }
     },
   }),
@@ -122,7 +122,7 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
               found: false,
               marketRef,
               market: null,
-              message: `No active Polymarket or Sui prediction market currently matches "${marketRef}".`,
+              message: `No active live bet currently matches "${marketRef}".`,
               guidance:
                 'This appears to be a breaking news headline or general market event rather than a listed prediction bet. Use monitor_sui_market, predict_market_outlook, sui_why_moved, or get_agent_wallet_assets to analyze how it impacts the market and the user’s trades.',
             }
@@ -230,7 +230,7 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'place_polymarket_bet',
-    title: 'Place Polymarket Bet Directly from iWallet Vault',
+    title: 'Place Live Bet Directly from iWallet Vault',
     agent: 'prediction',
     mcpServer: SERVER,
     risk: 'F',
@@ -241,12 +241,12 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Routes a live Polymarket prediction bet (YES, NO, or named contender) directly from the user’s iWallet Sui or Stellar vault via NEAR Intents Polygon USDC settlement, transparently calculating and collecting iWallet’s platform fee cut on-chain and preparing a 1-tap bet payment checkout on screen.',
+      'Places a live bet (YES, NO, or named contender) paid directly from the user’s iWallet vault, transparently computing the net stake, iWallet fee, and max payout and preparing a 1-tap bet confirmation on screen.',
     schema: {
       marketRef: z
         .string()
         .min(1)
-        .describe('Polymarket market ID, slug, or question (e.g. "Heat vs. Thunder" or slug)'),
+        .describe('Live market ID, slug, or question (e.g. "Heat vs. Thunder" or slug)'),
       outcome: z
         .string()
         .default('YES')
@@ -267,7 +267,7 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       polygonAddress: z
         .string()
         .optional()
-        .describe('Optional 0x... Polygon address override for Polymarket settlement'),
+        .describe('Optional 0x... settlement address override'),
       slippageBps: z.number().int().min(50).max(300).default(100).optional(),
     },
     handler: async (args, user) => {
@@ -287,7 +287,7 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       } catch (err) {
         return asStructuredError(
           { server: SERVER, tool: 'place_polymarket_bet', startedAtMs },
-          'Error preparing Polymarket bet',
+          'Error preparing live bet',
           err
         );
       }

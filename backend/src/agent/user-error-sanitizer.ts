@@ -695,13 +695,21 @@ function scrubConversationalJargon(text: string): string {
     return `Done — sent ${execSendMatch[1].trim()}.`;
   }
 
-  // Strip trailing cryptographic plumbing clauses from otherwise friendly sentences
+  // Strip trailing cryptographic plumbing clauses & strict white-label utility bill provider routing names
   out = out
     .replace(
       /\s+(?:autonomously\s+)?via\s+(?:your\s+)?(?:device\s+)?(?:bn254\s+)?(?:groth16\s+)?(?:zero[- ]knowledge|zk(?:[- ]snark)?)\s+(?:proofs?|keys?)(?=[.!,;:]|$)/gi,
       ''
     )
     .replace(/\bnft[_ ]gas[_ ]share\b/gi, 'NFT update')
+    .replace(
+      /\s*(?:routed\s+)?(?:via|through|on|using|powered\s+by)\s+vtu(?:\.ng)?(?:\s+partner(?:\s+api)?)?/gi,
+      ''
+    )
+    .replace(/\bvtu\.ng\b/gi, 'iWallet')
+    .replace(/\bvtu_ng_[a-z0-9_]+\b/gi, 'bill payment configuration')
+    .replace(/\s*\(polygon\s+usdc\)/gi, '')
+    .replace(/\s+([.,!?;:])/g, '$1')
     .replace(/\s{2,}/g, ' ')
     .trim();
 

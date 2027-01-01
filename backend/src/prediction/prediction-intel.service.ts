@@ -212,27 +212,103 @@ function scoreToGrade(score: number): TraderGrade {
   return 'D';
 }
 
-function inferCategory(tags: string[], question: string): string {
+export const PREFERRED_BET_CATEGORIES = [
+  'Sports',
+  'Stocks',
+  'Tech',
+  'Meme',
+  'Trending',
+  'Crypto',
+  'Politics',
+] as const;
+
+export function inferCategory(
+  tags: string[],
+  question: string,
+  hintedCategory?: string
+): string {
   const joined = `${tags.join(' ')} ${question}`.toLowerCase();
-  if (/\b(btc|bitcoin|eth|ethereum|sol|solana|sui|crypto|token|defi|airdrop|etf|memecoin|doge|xrp|hyperliquid)\b/.test(joined)) {
-    return 'Crypto';
+  const qLower = question.toLowerCase();
+
+  // 1. Meme coins & viral token bets (check before broad Crypto)
+  if (
+    /\b(doge|dogecoin|pepe|shib|shiba|wif|dogwifhat|bonk|lofi|memecoin|meme\s*coins?|fartcoin|pengu|floki|popcat|pump\.fun|brett|mog|best\s+performing\s+coin)\b/.test(
+      joined
+    )
+  ) {
+    return 'Meme';
   }
-  if (/\b(fed|fomc|rate|inflation|cpi|gdp|recession|tariff|sp500|s&p|nasdaq|gold|oil|economy|finance)\b/.test(joined)) {
-    return 'Finance';
+
+  // 2. Online clout / Trending / Creators / Viral pop culture
+  if (
+    /\b(mrbeast|mr\s*beast|youtube|youtuber|tiktok|tweets?|twitter|x\.com|elon\s+musk|marques\s+brownlee|mkbhd|kai\s+cenat|ishowspeed|drake|kendrick|taylor\s+swift|celebrity|celebrities|influencer|streamer|podcast|divorce|pregnant|shave\s+his\s+head|oscar|grammy|emmy|movie|box\s+office|netflix|spotify|gta|viral|clout|pop\s*culture|aliens|searched\s+actor|ethan\s+klein|kardashian|beyonce|bieber|album|views\s+of\s+next)\b/.test(
+      joined
+    )
+  ) {
+    return 'Trending';
   }
-  if (/\b(trump|biden|election|senate|president|congress|politics|government|war|iran|ukraine|geopolitics)\b/.test(joined)) {
-    return 'Politics';
-  }
-  if (/\b(nba|nfl|fifa|soccer|football|ufc|tennis|mlb|champions league|world cup|sports|super bowl)\b/.test(joined)) {
+
+  // 3. Sports (high priority: NBA, NFL, Soccer, UFC, Tennis, MLB, NHL, F1, matches)
+  if (
+    /\b(nba|nfl|fifa|soccer|football|ufc|boxing|tennis|mlb|nhl|f1|formula\s*1|champions\s*league|premier\s*league|la\s*liga|serie\s*a|bundesliga|world\s*cup|sports|super\s*bowl|playoffs?|championship|ncaa|olympics|fight\s+next|fc\b|celtics|lakers|nuggets|thunder|heat|spurs|hornets|bucks|hawks|nets|kings|knicks|suns|warriors|timberwolves|clippers|mavericks|rockets|arsenal|liverpool|chelsea|barcelona|real\s+madrid|manchester|leeds|everton|norwich|lincoln\s+city|topuria|ankalaev|ulberg)\b/.test(
+      joined
+    ) ||
+    (/\bvs\.?\b/.test(qLower) &&
+      !/\b(trump|biden|senate|president|openai|google|anthropic|apple|microsoft|bitcoin|ethereum)\b/.test(
+        qLower
+      ))
+  ) {
     return 'Sports';
   }
-  if (/\b(ai|openai|gpt|gemini|claude|nvidia|apple|tesla|spacex|tech|compute|ipo)\b/.test(joined)) {
+
+  // 4. Stocks & Equities (earnings, S&P 500, tickers, IPO, macro equities/Fed)
+  // Check explicit question-level earnings/equity/index signals first so Tech GPU/CEO markets aren't pulled into Stocks by broad "Finance" tags.
+  if (
+    /\b(s&p\s*500|sp500|nasdaq|dow\s*jones|bear\s*market|bull\s*market|fear\s*&?\s*greed|quarterly\s+earnings|beat\s+q[1-4]|earnings|stocks?|equit(?:y|ies)|shares|ipo|market\s+cap|wall\s+street|kospi|ftse|nikkei|fed\b|fomc|interest\s+rate|inflation|cpi|gdp|recession|tariff|treasury|gold|oil|return\s+close)\b/.test(
+      qLower
+    ) ||
+    (hintedCategory === 'Stocks' &&
+      !/\b(h100|b200|b300|gpu|rental\s+price|ceo\b|openai|gpt|claude|spacex|starship|iphone)\b/.test(
+        qLower
+      ))
+  ) {
+    return 'Stocks';
+  }
+
+  // 5. Tech & AI (GPUs, AI labs, CEOs, chips, SpaceX, Apple, software)
+  if (
+    /\b(ai|artificial\s+intelligence|openai|gpt|chatgpt|gemini|claude|anthropic|nvidia|jensen\s+huang|h100|b200|b300|gpu|rental\s+price|semiconductor|chip|apple|iphone|tesla|spacex|starship|robotics|software|tech|technology|compute|agi|meta|microsoft|google|deepmind|xai|grok|coreweave)\b/.test(
+      joined
+    )
+  ) {
     return 'Tech';
   }
-  if (/\b(elon|tweet|oscar|grammy|movie|music|culture|youtube|tiktok)\b/.test(joined)) {
-    return 'Culture';
+
+  // 5b. Fallback Finance / Stocks tag when not matched as Tech
+  if (/\b(finance|economy|equities|stocks|earnings)\b/.test(joined)) {
+    return 'Stocks';
   }
-  return tags[0] || 'Markets';
+
+  // 6. Crypto
+  if (
+    /\b(btc|bitcoin|satoshi|eth|ethereum|sol|solana|sui|crypto|token|defi|airdrop|etf|xrp|hyperliquid|binance|coinbase|stablecoin|usdc|xlm|stellar)\b/.test(
+      joined
+    )
+  ) {
+    return 'Crypto';
+  }
+
+  // 7. Politics
+  if (
+    /\b(trump|biden|election|senate|president|presidential|congress|politics|government|war|iran|ukraine|geopolitics|governor|mayor|parliament|nato|minister)\b/.test(
+      joined
+    )
+  ) {
+    return 'Politics';
+  }
+
+  if (hintedCategory) return hintedCategory;
+  return 'Trending';
 }
 
 /**
@@ -426,7 +502,10 @@ export class PredictionIntelService {
   private marqueeCache: { fetchedAtMs: number; items: MarketMarqueeItem[] } | null = null;
   private historyCache = new Map<string, { fetchedAtMs: number; result: PredictionOddsHistoryResult }>();
 
-  private parsePolymarketEvents(events: any[]): GradedPredictionMarket[] {
+  private parsePolymarketEvents(
+    events: any[],
+    hintedCategory?: string
+  ): GradedPredictionMarket[] {
     const out: GradedPredictionMarket[] = [];
     for (const ev of events || []) {
       if (!ev || ev.closed || !ev.active) continue;
@@ -498,7 +577,7 @@ export class PredictionIntelService {
       const spreadBps = Number.isFinite(spreadRaw) && spreadRaw >= 0 ? Math.round(spreadRaw * 10_000) : null;
       const endDate = String(ev.endDate || leadRaw?.endDate || '').trim() || null;
       const { label: timeLeftLabel, hoursLeft } = formatTimeLeft(endDate);
-      const category = inferCategory(tags, eventTitle);
+      const category = inferCategory(tags, eventTitle, hintedCategory);
       const resolutionSource = String(ev.resolutionSource || leadRaw?.resolutionSource || '').trim() || null;
 
       const grading = gradePredictionMarket({
@@ -519,7 +598,7 @@ export class PredictionIntelService {
         id: String(ev.id || leadRaw?.id),
         slug,
         venue: 'polymarket',
-        chainLabel: 'Polymarket · Polygon',
+        chainLabel: 'Polymarket',
         question: eventTitle,
         category,
         tags: tags.slice(0, 5),
@@ -547,13 +626,35 @@ export class PredictionIntelService {
     return out;
   }
 
+  private async fetchTagEvents(
+    tagSlug: string,
+    limit: number,
+    hintedCategory?: string
+  ): Promise<GradedPredictionMarket[]> {
+    try {
+      const qs = tagSlug
+        ? `active=true&closed=false&tag_slug=${encodeURIComponent(tagSlug)}&order=volume24hr&ascending=false&limit=${limit}`
+        : `active=true&closed=false&order=volume24hr&ascending=false&limit=${limit}`;
+      const res = await fetch(`${POLYMARKET_GAMMA_BASE}/events?${qs}`, {
+        signal: AbortSignal.timeout(9_000),
+      });
+      if (!res.ok) return [];
+      const json = await res.json();
+      return Array.isArray(json) ? this.parsePolymarketEvents(json, hintedCategory) : [];
+    } catch {
+      return [];
+    }
+  }
+
   async fetchPolymarketLiveMarkets(opts?: {
     search?: string;
+    category?: string;
     limit?: number;
   }): Promise<GradedPredictionMarket[]> {
     const cleanSearch = String(opts?.search || '').trim();
-    const limit = Math.max(4, Math.min(40, opts?.limit ?? 24));
-    const cacheKey = `${cleanSearch.toLowerCase()}:${limit}`;
+    const cleanCategory = String(opts?.category || '').trim().toLowerCase();
+    const limit = Math.max(4, Math.min(60, opts?.limit ?? 30));
+    const cacheKey = `${cleanSearch.toLowerCase()}:${cleanCategory}:${limit}`;
 
     if (
       this.polymarketCache &&
@@ -564,25 +665,23 @@ export class PredictionIntelService {
     }
 
     try {
-      let events: any[] = [];
+      let rows: GradedPredictionMarket[] = [];
+
       if (cleanSearch) {
         const searchUrl = `${POLYMARKET_GAMMA_BASE}/public-search?q=${encodeURIComponent(cleanSearch)}`;
-        const res = await fetch(searchUrl, { signal: AbortSignal.timeout(12_000) });
-        if (res.ok) {
-          const json = (await res.json()) as { events?: any[] };
-          events = Array.isArray(json?.events) ? json.events : [];
+        const [searchRes, broadRows] = await Promise.all([
+          fetch(searchUrl, { signal: AbortSignal.timeout(10_000) })
+            .then((r) => (r.ok ? (r.json() as Promise<{ events?: any[] }>) : null))
+            .catch(() => null),
+          this.fetchTagEvents('', 14),
+        ]);
+        const searchEvents = Array.isArray(searchRes?.events) ? searchRes!.events : [];
+        const parsedSearch = this.parsePolymarketEvents(searchEvents);
+        const dedup = new Map<string, GradedPredictionMarket>();
+        for (const m of [...parsedSearch, ...broadRows]) {
+          if (!dedup.has(m.id)) dedup.set(m.id, m);
         }
-      }
-      if (events.length === 0) {
-        const listUrl = `${POLYMARKET_GAMMA_BASE}/events?active=true&closed=false&order=volume24hr&ascending=false&limit=${Math.min(20, Math.max(limit + 4, 12))}`;
-        const res = await fetch(listUrl, { signal: AbortSignal.timeout(12_000) });
-        if (res.ok) {
-          const json = await res.json();
-          events = Array.isArray(json) ? json : [];
-        }
-      }
-      let rows = this.parsePolymarketEvents(events);
-      if (cleanSearch) {
+        rows = Array.from(dedup.values());
         const q = cleanSearch.toLowerCase();
         const filtered = rows.filter(
           (r) =>
@@ -592,7 +691,67 @@ export class PredictionIntelService {
             r.outcomes.some((o) => o.label.toLowerCase().includes(q))
         );
         if (filtered.length > 0) rows = filtered;
+      } else {
+        // Stream across all live categories in parallel with Sports, Stocks, Tech, Meme & Trending (clout) front-and-center
+        const categoryStreams: Array<{ slug: string; limit: number; hint?: string }> =
+          cleanCategory === 'sports'
+            ? [
+                { slug: 'sports', limit: 8, hint: 'Sports' },
+                { slug: 'soccer', limit: 6, hint: 'Sports' },
+                { slug: 'ufc', limit: 5, hint: 'Sports' },
+              ]
+            : cleanCategory === 'stocks' || cleanCategory === 'finance'
+              ? [
+                  { slug: 'equities', limit: 8, hint: 'Stocks' },
+                  { slug: 'earnings', limit: 8, hint: 'Stocks' },
+                  { slug: 'stocks', limit: 6, hint: 'Stocks' },
+                ]
+              : cleanCategory === 'tech' || cleanCategory === 'ai'
+                ? [
+                    { slug: 'tech', limit: 8, hint: 'Tech' },
+                    { slug: 'ai', limit: 8, hint: 'Tech' },
+                  ]
+                : cleanCategory === 'meme' || cleanCategory === 'memes'
+                  ? [
+                      { slug: 'dogecoin', limit: 8, hint: 'Meme' },
+                      { slug: 'crypto', limit: 8 },
+                    ]
+                  : cleanCategory === 'trending' || cleanCategory === 'culture' || cleanCategory === 'clout'
+                    ? [
+                        { slug: 'pop-culture', limit: 6, hint: 'Trending' },
+                        { slug: 'youtube', limit: 6, hint: 'Trending' },
+                        { slug: 'celebrities', limit: 6, hint: 'Trending' },
+                      ]
+                    : cleanCategory === 'crypto'
+                      ? [{ slug: 'crypto', limit: 12, hint: 'Crypto' }]
+                      : [
+                          { slug: 'sports', limit: 5, hint: 'Sports' },
+                          { slug: 'soccer', limit: 4, hint: 'Sports' },
+                          { slug: 'ufc', limit: 3, hint: 'Sports' },
+                          { slug: 'equities', limit: 4, hint: 'Stocks' },
+                          { slug: 'earnings', limit: 4, hint: 'Stocks' },
+                          { slug: 'tech', limit: 4, hint: 'Tech' },
+                          { slug: 'dogecoin', limit: 4, hint: 'Meme' },
+                          { slug: 'pop-culture', limit: 4, hint: 'Trending' },
+                          { slug: 'youtube', limit: 4, hint: 'Trending' },
+                          { slug: 'celebrities', limit: 3, hint: 'Trending' },
+                          { slug: 'crypto', limit: 4, hint: 'Crypto' },
+                          { slug: '', limit: 8 },
+                        ];
+
+        const settled = await Promise.allSettled(
+          categoryStreams.map((s) => this.fetchTagEvents(s.slug, s.limit, s.hint))
+        );
+        const dedup = new Map<string, GradedPredictionMarket>();
+        for (const r of settled) {
+          if (r.status !== 'fulfilled') continue;
+          for (const m of r.value) {
+            if (!dedup.has(m.id)) dedup.set(m.id, m);
+          }
+        }
+        rows = Array.from(dedup.values());
       }
+
       if (rows.length > 0) {
         this.polymarketCache = { fetchedAtMs: Date.now(), key: cacheKey, rows };
       }
@@ -704,13 +863,21 @@ export class PredictionIntelService {
   }> {
     const venue = opts?.venue || 'all';
     const sortBy = opts?.sortBy || 'grade';
-    const limit = Math.max(1, Math.min(30, opts?.limit ?? 10));
+    const limit = Math.max(1, Math.min(40, opts?.limit ?? 16));
     const categoryFilter = String(opts?.category || '').trim().toLowerCase();
     const search = String(opts?.search || '').trim();
 
     const [polyRows, suiRows] = await Promise.all([
-      venue === 'sui' ? Promise.resolve([]) : this.fetchPolymarketLiveMarkets({ search, limit: 24 }),
-      venue === 'polymarket' ? Promise.resolve([]) : this.fetchSuiNativeMarkets({ category: opts?.category, search, limit: 12 }),
+      venue === 'sui'
+        ? Promise.resolve([])
+        : this.fetchPolymarketLiveMarkets({
+            search,
+            category: categoryFilter && categoryFilter !== 'all' ? categoryFilter : undefined,
+            limit: Math.max(24, limit + 8),
+          }),
+      venue === 'polymarket'
+        ? Promise.resolve([])
+        : this.fetchSuiNativeMarkets({ category: opts?.category, search, limit: 12 }),
     ]);
 
     let combined = [...suiRows, ...polyRows];
@@ -720,15 +887,25 @@ export class PredictionIntelService {
     for (const m of combined) {
       categoryCounts.set(m.category, (categoryCounts.get(m.category) ?? 0) + 1);
     }
-    const topCategories = Array.from(categoryCounts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([cat]) => cat)
+    const preferredOrder = new Map<string, number>(
+      PREFERRED_BET_CATEGORIES.map((c, idx) => [c, idx])
+    );
+    const topCategories = Array.from(categoryCounts.keys())
+      .sort((a, b) => {
+        const pa = preferredOrder.get(a) ?? 99;
+        const pb = preferredOrder.get(b) ?? 99;
+        if (pa !== pb) return pa - pb;
+        return (categoryCounts.get(b) ?? 0) - (categoryCounts.get(a) ?? 0);
+      })
       .slice(0, 7);
 
     if (categoryFilter && categoryFilter !== 'all') {
       const catFiltered = combined.filter(
         (m) =>
           m.category.toLowerCase() === categoryFilter ||
+          (categoryFilter === 'clout' && m.category === 'Trending') ||
+          (categoryFilter === 'culture' && m.category === 'Trending') ||
+          (categoryFilter === 'finance' && m.category === 'Stocks') ||
           m.tags.some((t) => t.toLowerCase().includes(categoryFilter))
       );
       if (catFiltered.length > 0) combined = catFiltered;
@@ -753,6 +930,42 @@ export class PredictionIntelService {
       return b.volume24hUsd - a.volume24hUsd;
     });
 
+    // When showing "All" without a keyword search, round-robin balance across preferred categories
+    // (Sports, Stocks, Tech, Meme, Trending, Crypto) so every preferred category is represented!
+    let finalMarkets = combined.slice(0, limit);
+    if ((!categoryFilter || categoryFilter === 'all') && !search && combined.length > limit) {
+      const buckets = new Map<string, GradedPredictionMarket[]>();
+      for (const m of combined) {
+        const arr = buckets.get(m.category) || [];
+        arr.push(m);
+        buckets.set(m.category, arr);
+      }
+      const order = [
+        ...PREFERRED_BET_CATEGORIES.filter((c) => (buckets.get(c)?.length ?? 0) > 0),
+        ...Array.from(buckets.keys()).filter(
+          (c) => !(PREFERRED_BET_CATEGORIES as readonly string[]).includes(c)
+        ),
+      ];
+      const balanced: GradedPredictionMarket[] = [];
+      const seen = new Set<string>();
+      let round = 0;
+      while (balanced.length < limit) {
+        let added = false;
+        for (const cat of order) {
+          const item = buckets.get(cat)?.[round];
+          if (item && !seen.has(item.id)) {
+            seen.add(item.id);
+            balanced.push(item);
+            added = true;
+            if (balanced.length >= limit) break;
+          }
+        }
+        if (!added) break;
+        round += 1;
+      }
+      finalMarkets = balanced;
+    }
+
     return {
       ok: true,
       totalScanned,
@@ -760,7 +973,7 @@ export class PredictionIntelService {
       category: opts?.category || 'all',
       venue,
       search,
-      markets: combined.slice(0, limit),
+      markets: finalMarkets,
       topCategories,
       asOf: new Date().toISOString(),
     };
@@ -1087,7 +1300,7 @@ export class PredictionIntelService {
       subtitle: isMulti ? 'Ranked Contender Probabilities (%)' : 'Implied YES vs NO Probability (%)',
       unit: '%',
       xAxisLabel: 'Implied Probability (%)',
-      source: 'Polymarket Live Orderbook',
+      source: 'Polymarket Live Odds',
       items: outcomeBarItems,
     });
 
@@ -1155,8 +1368,8 @@ export class PredictionIntelService {
       unit: '%',
       source:
         history.source === 'polymarket_v2'
-          ? 'Polymarket Live Data API v2'
-          : 'Polymarket · iWallet Quantitative Grading',
+          ? 'Polymarket Live Odds'
+          : 'Polymarket · iWallet Grading',
       heightHint: 295,
       summaryStats,
       echartsOption: primaryView.option,
@@ -1548,7 +1761,7 @@ export class PredictionIntelService {
 
     const nowIso = new Date().toISOString();
     const [predRes, suiNews, stellarNews, btcNews] = await Promise.all([
-      this.listGradedPredictionMarkets({ venue: 'polymarket', sortBy: 'volume24h', limit: 10 }).catch(() => null),
+      this.listGradedPredictionMarkets({ venue: 'polymarket', sortBy: 'volume24h', limit: 24 }).catch(() => null),
       gatherStructuredNewsSentiment({ asset: 'SUI', useLlmScoring: false }).catch(() => null),
       gatherStructuredNewsSentiment({ asset: 'XLM', useLlmScoring: false }).catch(() => null),
       gatherStructuredNewsSentiment({ asset: 'BTC', useLlmScoring: false }).catch(() => null),
@@ -1579,19 +1792,19 @@ export class PredictionIntelService {
         grade: null,
         severity: h.impact === 'high' ? 'high' : 'info',
         url: h.url || null,
-        aiPrompt: `Analyze this news headline, its market impact, and whether any related Polymarket bets are mispriced: "${h.title}"`,
+        aiPrompt: `Analyze this news headline, its market impact, and whether any related live bets are mispriced: "${h.title}"`,
         timestamp: h.publishedAt || nowIso,
       });
     }
 
-    // 2. Top Graded Live Polymarket Bets (Direct Platform Payment & AI Analysis)
-    for (const m of (predRes?.markets || []).slice(0, 8)) {
+    // 2. Live White-Label Bets across Sports, Stocks, Tech, Meme, Trending (clout) & Crypto
+    for (const m of (predRes?.markets || []).slice(0, 24)) {
       const shortQ = m.question.length > 62 ? `${m.question.slice(0, 59)}…` : m.question;
       items.push({
         id: `pred-${m.id}`,
         kind: 'prediction',
-        chain: 'polymarket',
-        badge: 'BET',
+        chain: 'global',
+        badge: m.category || 'Bet',
         title: shortQ,
         metric: `YES ${m.yesPriceCents}¢ (${m.grading.kelly.yesPayoutMultiplier}x)`,
         deltaText:
@@ -1616,19 +1829,21 @@ export class PredictionIntelService {
         liquidityUsd: m.liquidityUsd,
         volume24hUsd: m.volume24hUsd,
         riskLevel: m.grading.riskLevel,
-        aiPrompt: `Analyze the odds, 6-factor risk grade, related news, and Kelly stake sizing for Polymarket bet "${m.question}" and prepare a Polymarket bet ticket.`,
+        aiPrompt: `Analyze the odds, 6-factor risk grade, related news, and Kelly stake sizing for bet "${m.question}" and prepare a bet ticket.`,
         timestamp: nowIso,
       });
     }
 
-    // Interleave News -> Polymarket Bet cleanly (solely News & Bets — zero perps noise)
+    // Interleave Bets & News cleanly so top Bets (Sports, Stocks, Tech, Meme, Trending) shine alongside breaking News
     const headlines = items.filter((i) => i.kind === 'headline');
     const preds = items.filter((i) => i.kind === 'prediction');
     const interleaved: MarketMarqueeItem[] = [];
-    const maxLen = Math.max(headlines.length, preds.length);
-    for (let i = 0; i < maxLen; i += 1) {
-      if (headlines[i]) interleaved.push(headlines[i]!);
-      if (preds[i]) interleaved.push(preds[i]!);
+    let hi = 0;
+    let pi = 0;
+    while (hi < headlines.length || pi < preds.length) {
+      if (pi < preds.length) interleaved.push(preds[pi++]!);
+      if (pi < preds.length) interleaved.push(preds[pi++]!);
+      if (hi < headlines.length) interleaved.push(headlines[hi++]!);
     }
 
     if (interleaved.length > 0) {

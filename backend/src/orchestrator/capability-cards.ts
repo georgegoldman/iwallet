@@ -30,6 +30,7 @@ const FUND_MOVING_CAPABILITIES = new Set<string>([
   'enter_yield_vault',
   'stake_lst',
   'buy_outcome_shares',
+  'place_polymarket_bet',
   'launch_token',
   'buy_from_curve',
   'sell_to_curve',
@@ -37,6 +38,9 @@ const FUND_MOVING_CAPABILITIES = new Set<string>([
   'stellar_prepare_zk_transfer',
   'near_intents_prepare_swap',
   'naira_offramp_create',
+  'vtu_buy_airtime',
+  'vtu_buy_data',
+  'vtu_pay_utility_bill',
 ]);
 
 export interface PlanValidationResult {

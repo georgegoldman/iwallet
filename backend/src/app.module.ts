@@ -27,6 +27,7 @@ import { StatusModule } from './status/status.module.js';
 import { UiModule } from './ui/ui.module.js';
 import { UserDataModule } from './user-data/user-data.module.js';
 import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
+import { VtuModule } from './vtu/vtu.module.js';
 
 @Module({
   imports: [
@@ -58,6 +59,7 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     SuiGuardModule,
     UserDataModule,
     UiModule,
+    VtuModule,
   ],
 })
 export class AppModule {}

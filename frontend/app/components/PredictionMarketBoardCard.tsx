@@ -143,11 +143,17 @@ export default function PredictionMarketBoardCard({
   const [stakeByMarket, setStakeByMarket] = useState<Record<string, string>>({});
 
   const categories = useMemo(() => {
-    const set = new Set<string>(['All']);
+    const preferred = ['Sports', 'Stocks', 'Tech', 'Meme', 'Trending', 'Crypto', 'Politics'];
+    const present = new Set<string>();
     for (const m of markets) {
-      if (m.category) set.add(m.category);
+      if (m.category) present.add(m.category);
     }
-    return Array.from(set).slice(0, 7);
+    const ordered = [
+      'All',
+      ...preferred.filter((c) => present.has(c)),
+      ...Array.from(present).filter((c) => !preferred.includes(c)),
+    ];
+    return ordered.slice(0, 8);
   }, [markets]);
 
   const visibleMarkets = useMemo(() => {
@@ -190,7 +196,7 @@ export default function PredictionMarketBoardCard({
           fontFamily: 'var(--iw-font-sans)',
         }}
       >
-        No live Polymarket bets matched your filter right now.
+        No live bets matched your filter right now.
       </div>
     );
   }
@@ -235,7 +241,7 @@ export default function PredictionMarketBoardCard({
                 color: 'var(--hig-label)',
               }}
             >
-              {board.title || 'Polymarket Betting Markets'}
+              {board.title || 'Live Betting Markets'}
             </h3>
             <span
               style={{
@@ -247,7 +253,7 @@ export default function PredictionMarketBoardCard({
                 color: isDark ? '#64d2ff' : '#0071e3',
               }}
             >
-              Polymarket · {feePct}% fee
+              Powered by Polymarket · {feePct}% fee
             </span>
           </div>
           {board.subtitle && (
@@ -649,7 +655,7 @@ export default function PredictionMarketBoardCard({
                   }}
                 >
                   <span>
-                    Net to Polymarket: <strong style={{ color: 'var(--hig-label)' }}>${netUsd.toFixed(2)}</strong>
+                    Net Stake: <strong style={{ color: 'var(--hig-label)' }}>${netUsd.toFixed(2)}</strong>
                     {' · '}iWallet Fee ({feePct}%): <strong style={{ color: 'var(--hig-label)' }}>${feeUsd.toFixed(2)}</strong>
                   </span>
                   <span>
@@ -694,8 +700,8 @@ export default function PredictionMarketBoardCard({
                     }}
                   >
                     {isBetBusy
-                      ? 'Preparing Polymarket Route…'
-                      : `Place $${parsedStake} ${selectedOutcome} on Polymarket`}
+                      ? 'Preparing Bet Ticket…'
+                      : `Place $${parsedStake} ${selectedOutcome} Bet`}
                   </button>
 
                   <button
@@ -705,7 +711,7 @@ export default function PredictionMarketBoardCard({
                       onDispatchAction({
                         name: 'market.ask_ai',
                         payload: {
-                          prompt: `Run a deep AI analysis with context-matched charts, 6-factor risk grading, related news, and Kelly sizing for Polymarket bet "${m.question}".`,
+                          prompt: `Run a deep AI analysis with context-matched charts, 6-factor risk grading, related news, and Kelly sizing for bet "${m.question}".`,
                         },
                       })
                     }
@@ -897,7 +903,7 @@ export default function PredictionMarketBoardCard({
                           textDecoration: 'none',
                         }}
                       >
-                        View Market on Polymarket ↗
+                        Verify on Polymarket ↗
                       </a>
                     </div>
                   )}

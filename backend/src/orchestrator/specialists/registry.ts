@@ -26,6 +26,16 @@ import {
   executeNairaOnrampCreate,
   parseDirectNairaOnrampRequest,
 } from '../../mcp/tools/naira.tool.js';
+import {
+  executeVtuBuyAirtime,
+  executeVtuBuyData,
+  executeVtuListCatalog,
+  executeVtuPayUtilityBill,
+  executeVtuTransactionStatus,
+  executeVtuVerifyCustomer,
+  executeVtuWalletBalance,
+} from '../../mcp/tools/vtu.tool.js';
+import { parseDirectBillPaymentIntent } from '../../vtu/billpay-fastpath.js';
 import { resolveLiveVaultExactBalanceForAsset } from '../../iwallet_zk.js';
 import { REGISTERED_AGENT_IDS, type AgentId } from '../../mcp/tools/types.js';
 import { WalletRoutePlanner } from '../../agents/wallet/route-planner.js';
@@ -1211,6 +1221,93 @@ export class SpecialistRegistry {
                 receipts: receipt ? [receipt] : [],
               };
             }
+          }
+          return runViaAgentService(ctx);
+        },
+      };
+    }
+
+    if (agentId === 'billpay') {
+      return {
+        id: 'billpay',
+        run: async (ctx: SpecialistRunContext): Promise<TaskResult> => {
+          if (ctx.signal.aborted) {
+            return {
+              taskId: ctx.task.id,
+              specialist: 'billpay',
+              capability: ctx.task.capability,
+              status: 'cancelled',
+              reply: 'Task cancelled.',
+            };
+          }
+          // Zero-LLM deterministic fast path (<0.5ms parsing, 0 LLM tokens!) for unambiguous
+          // VTU.ng airtime, data, electricity, cable TV, betting, ePIN, catalog, verify & status calls.
+          const direct = parseDirectBillPaymentIntent(ctx.task.goal);
+          if (direct) {
+            const execCtx = createExecutionContext({
+              user: ctx.user,
+              sessionId: ctx.sessionId,
+            });
+            const emit = createAgentProgressReporter(
+              ctx.onProgress,
+              'wallet-execution-agent',
+              'BillPay',
+              ctx.slice.sharedMemory?.versionTag
+            );
+            emit(direct.tool, 'running', `Processing ${direct.tool.replace(/^vtu_/, '').replace(/_/g, ' ')}…`);
+            const toolRes = await runWithExecutionContext(execCtx, async () => {
+              switch (direct.kind) {
+                case 'wallet_balance':
+                  return executeVtuWalletBalance();
+                case 'list_catalog':
+                  return executeVtuListCatalog(direct.args);
+                case 'verify_customer':
+                  return executeVtuVerifyCustomer(direct.args);
+                case 'transaction_status':
+                  return executeVtuTransactionStatus(direct.args, ctx.user);
+                case 'buy_airtime':
+                  return executeVtuBuyAirtime(direct.args, ctx.user);
+                case 'buy_data':
+                  return executeVtuBuyData(direct.args, ctx.user);
+                case 'pay_utility':
+                  return executeVtuPayUtilityBill(direct.args, ctx.user);
+              }
+            });
+            const rawText = toolRes?.content?.[0]?.text || '{}';
+            let parsedOut: Record<string, any> = {};
+            try {
+              parsedOut = JSON.parse(rawText) as Record<string, any>;
+            } catch {
+              parsedOut = { ok: false, error: rawText };
+            }
+            const step = {
+              tool: direct.tool,
+              args: direct.args as Record<string, unknown>,
+              result: rawText,
+            };
+            const receipt = buildReceiptFromStep(step);
+            const failed = Boolean(toolRes?.isError || parsedOut.ok === false);
+            emit(
+              direct.tool,
+              failed ? 'error' : 'done',
+              failed ? 'Bill payment needs attention' : 'Bill payment completed'
+            );
+            const reply = String(
+              parsedOut.guidedReply ||
+                parsedOut.message ||
+                parsedOut.error ||
+                (failed ? rawText : 'Bill payment completed.')
+            ).trim();
+            return {
+              taskId: ctx.task.id,
+              specialist: 'billpay',
+              capability: direct.tool,
+              status: failed ? 'failed' : 'done',
+              reply,
+              steps: [step],
+              receipts: receipt ? [receipt] : [],
+              ...(failed ? { errorMessage: reply } : {}),
+            };
           }
           return runViaAgentService(ctx);
         },

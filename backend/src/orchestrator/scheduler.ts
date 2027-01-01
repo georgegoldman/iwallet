@@ -7,6 +7,7 @@ import {
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
+  selectBillPaymentSubIntentTools,
   selectNearIntentsSubIntentTools,
   selectSchedulerSubIntentCapability,
   selectStellarSubIntentTools,
@@ -355,7 +356,15 @@ const FAST_LANE_COMMIT_CAPABILITIES = new Set<string>([
   'stellar_prepare_zk_transfer',
   'near_intents_prepare_swap',
   'naira_offramp_create',
+  'vtu_buy_airtime',
+  'vtu_buy_data',
+  'vtu_pay_utility_bill',
 ]);
+
+function pickBillPaymentCapability(request: string): string {
+  const picked = selectBillPaymentSubIntentTools(request);
+  return picked[0] || 'vtu_list_catalog';
+}
 
 function pickNairaOnrampCapability(
   request: string
@@ -427,6 +436,15 @@ export function detectReadOnlyFastLane(
       specialist: 'onramp',
       capability,
       domain: 'naira_onramp',
+    };
+  }
+  if (preDomains.size === 1 && preDomains.has('bill_payment')) {
+    const capability = pickBillPaymentCapability(request);
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) return null;
+    return {
+      specialist: 'billpay',
+      capability,
+      domain: 'bill_payment',
     };
   }
   if (preDomains.size === 1 && preDomains.has('naira_offramp')) {
@@ -627,6 +645,22 @@ export function detectDirectSingleCommitFastLane(
     return null;
   }
 
+  if (preDomains.size === 1 && preDomains.has('bill_payment')) {
+    const capability = pickBillPaymentCapability(clean);
+    if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
+      return {
+        id: 'fast_billpay_1',
+        specialist: 'billpay',
+        capability,
+        goal: clean,
+        inputs: {},
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+    return null;
+  }
+
   if (preDomains.size === 1 && preDomains.has('naira_offramp')) {
     const capability = pickNairaOfframpCapability(clean);
     if (FAST_LANE_COMMIT_CAPABILITIES.has(capability)) {
@@ -677,7 +711,8 @@ export function detectDirectSingleCommitFastLane(
   if (
     preDomains.has('scheduled_payments') ||
     preDomains.has('stellar_rail') ||
-    preDomains.has('near_intents')
+    preDomains.has('near_intents') ||
+    preDomains.has('bill_payment')
   ) {
     return null;
   }

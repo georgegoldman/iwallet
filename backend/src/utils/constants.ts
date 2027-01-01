@@ -1176,6 +1176,50 @@ export function getPolymarketExecutionAddress(): string | null {
 }
 
 // ============================================================================
+// VTU.ng Partner REST API v1 (Nigerian Bill Payments Specialist Rail)
+// ============================================================================
+
+export type VtuNgEnvironment = 'sandbox' | 'live';
+
+export function getVtuNgApiKey(): string {
+  return readEnv('VTU_NG_API_KEY') || readEnv('VTU_API_KEY');
+}
+
+export function getVtuNgEnvironment(): VtuNgEnvironment {
+  const explicit = readEnv('VTU_NG_ENV').toLowerCase();
+  if (explicit === 'live' || explicit === 'production' || explicit === 'prod') return 'live';
+  if (explicit === 'sandbox' || explicit === 'test') return 'sandbox';
+  const key = getVtuNgApiKey();
+  if (key.startsWith('vtu_sk_live_')) return 'live';
+  return 'sandbox';
+}
+
+export function getVtuNgApiBaseUrl(env: VtuNgEnvironment = getVtuNgEnvironment()): string {
+  const explicit = readEnv('VTU_NG_API_BASE_URL');
+  if (explicit) return explicit.replace(/\/+$/, '');
+  return env === 'live' ? 'https://api.vtu.ng/v1' : 'https://sandbox.vtu.ng/v1';
+}
+
+export function getVtuNgWebhookSecret(): string {
+  return readEnv('VTU_NG_WEBHOOK_SECRET');
+}
+
+export function getVtuNgPlatformFeeBps(): number {
+  const raw = readEnvNumber('VTU_NG_PLATFORM_FEE_BPS', 100);
+  if (!Number.isFinite(raw)) return 100;
+  return Math.max(0, Math.min(500, Math.trunc(raw)));
+}
+
+export function getVtuNgPlatformFeePct(): number {
+  return Number((getVtuNgPlatformFeeBps() / 100).toFixed(4));
+}
+
+export function getVtuNgNgnPerUsdFallback(): number {
+  const raw = readEnvNumber('VTU_NG_NGN_PER_USD_FALLBACK', 1550);
+  return Number.isFinite(raw) && raw > 100 ? raw : 1550;
+}
+
+// ============================================================================
 // Linq B2B Onramp API (Nigeria NGN -> XLM / Stellar USDC / Sui USDC)
 // ============================================================================
 
