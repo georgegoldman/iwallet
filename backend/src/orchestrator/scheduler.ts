@@ -26,7 +26,11 @@ import {
 import { resolveTransferRecipient } from '../suins_match.js';
 import { findIWalletAgentStrict } from '../index.js';
 import { evaluateRiskGuard } from './risk-guard.js';
-import type { SpecialistRegistry } from './specialists/registry.js';
+import {
+  inferMissingSwapAssetFromHistory,
+  isValidSwapAssetSymbol,
+  type SpecialistRegistry,
+} from './specialists/registry.js';
 import type { TransactionFlowBlueprint } from './transaction-flow.js';
 import type {
   OrchestratorNarrationPhase,
@@ -132,7 +136,7 @@ const MUTATING_OR_COMPOUND_HINT_RE =
   /\b(?:and\s+then|then\s+|after\s+that|remember|forget|send|transfer|pay|bulk|payroll|payout|batch|split|swap|buy|sell|launch|deploy|mint|limit\s+order|market\s+order|(?:place|submit|create)\s+(?:a\s+)?(?:limit|market)?\s*order|cancel|deposit|withdraw|stage|allowlist|policy|confirm|close\s+tunnel|graduate)\b/i;
 
 const DIRECT_COMMIT_COMPOUND_OR_ALIAS_RE =
-  /\b(?:and\b|then\b|after\b|also\b|remember\b|forget\b|if\b|when\b|plus\b|before\b|while\b|or\b|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|slush|personal\s+wallet|external\s+wallet|contact|alias|passkey|direct\s+send|limit\s+order|all\b|max\b|everything|entire|worth\s+of|quote|estimate|simulate|how\s+much|what(?:'s|\s+is)|should\s+i|can\s+i|check|show)\b|[$€£₦¥₹]/i;
+  /\b(?:and\b|then\b|after\b|also\b|remember\b|forget\b|if\b|when\b|plus\b|before\b|while\b|or\b|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|slush|personal\s+wallet|external\s+wallet|contact|alias|passkey|direct\s+send|limit\s+order|worth\s+of|quote|estimate|simulate|how\s+much|what(?:'s|\s+is)|should\s+i|can\s+i|check|show)\b|[$€£₦¥₹]/i;
 
 const FIAT_CODES_SET = new Set([
   'USD',
@@ -737,6 +741,121 @@ export function detectDirectSingleCommitFastLane(
         dependsOn: [],
         kind: 'commit',
       };
+    }
+  }
+
+  // 1C. Direct single swap-all ("Swap all my LOFI to USDC", "Please swap all the LOFI to USDC",
+  //     "Convert 100% of my LOFI into USDC", "Please swap all the LOFI together" with recent destination)
+  const swapAllPairMatch = clean.match(
+    /^(?:please\s+)?(?:swap|convert|exchange|sell)\s+(?:(?:(?:100%|all)(?:\s+of)?|entire|full|whole|max(?:imum)?)\s+(?:my\s+|the\s+|remaining\s+)?|(?:my\s+|the\s+)(?:entire|full|whole|remaining)\s+)\$?([a-z0-9]{2,12})(?:\s+(?:tokens?|balance|holdings?))?(?:\s+together)?\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})(?:\s+on\s+(deepbook|curve|launchpad))?(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
+  );
+  if (swapAllPairMatch) {
+    const fromAsset = swapAllPairMatch[1]!.toUpperCase();
+    const toAsset = swapAllPairMatch[2]!.toUpperCase();
+    const venueRaw = swapAllPairMatch[3]?.toLowerCase();
+    if (
+      isValidSwapAssetSymbol(fromAsset) &&
+      isValidSwapAssetSymbol(toAsset) &&
+      fromAsset !== toAsset &&
+      !FIAT_CODES_SET.has(fromAsset) &&
+      !FIAT_CODES_SET.has(toAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(fromAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(toAsset)
+    ) {
+      const preferredVenue =
+        venueRaw === 'deepbook'
+          ? 'deepbook'
+          : venueRaw === 'curve' || venueRaw === 'launchpad'
+            ? 'launchpad'
+            : undefined;
+      return {
+        id: 'fast_swap_all_1',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: clean,
+        inputs: {
+          fromAsset,
+          toAsset,
+          swapAll: true,
+          ...(preferredVenue ? { preferredVenue } : {}),
+        },
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+  }
+
+  const swapAllFromOnlyMatch = clean.match(
+    /^(?:please\s+)?(?:swap|convert|exchange|sell)\s+(?:(?:(?:100%|all)(?:\s+of)?|entire|full|whole|max(?:imum)?)\s+(?:my\s+|the\s+|remaining\s+)?|(?:my\s+|the\s+)(?:entire|full|whole|remaining)\s+)\$?([a-z0-9]{2,12})(?:\s+(?:tokens?|balance|holdings?))?(?:\s+together)?(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
+  );
+  if (swapAllFromOnlyMatch) {
+    const fromAsset = swapAllFromOnlyMatch[1]!.toUpperCase();
+    if (
+      isValidSwapAssetSymbol(fromAsset) &&
+      !FIAT_CODES_SET.has(fromAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(fromAsset)
+    ) {
+      const inferredTo = inferMissingSwapAssetFromHistory(history, {
+        excludeSymbol: fromAsset,
+        wantSide: 'to',
+      });
+      if (
+        inferredTo &&
+        inferredTo !== fromAsset &&
+        !FIAT_CODES_SET.has(inferredTo) &&
+        !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(inferredTo)
+      ) {
+        return {
+          id: 'fast_swap_all_1',
+          specialist: 'wallet',
+          capability: 'swap',
+          goal: clean,
+          inputs: {
+            fromAsset,
+            toAsset: inferredTo,
+            swapAll: true,
+          },
+          dependsOn: [],
+          kind: 'commit',
+        };
+      }
+    }
+  }
+
+  const swapAllToOnlyMatch = clean.match(
+    /^(?:please\s+)?(?:swap|convert|exchange|sell)\s+(?:(?:100%|all)(?:\s+of)?(?:\s+(?:it|that|them|my\s+(?:tokens?|balance)|that\s+token))?|everything|max(?:imum)?)\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
+  );
+  if (swapAllToOnlyMatch) {
+    const toAsset = swapAllToOnlyMatch[1]!.toUpperCase();
+    if (
+      isValidSwapAssetSymbol(toAsset) &&
+      !FIAT_CODES_SET.has(toAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(toAsset)
+    ) {
+      const inferredFrom = inferMissingSwapAssetFromHistory(history, {
+        excludeSymbol: toAsset,
+        wantSide: 'from',
+      });
+      if (
+        inferredFrom &&
+        inferredFrom !== toAsset &&
+        !FIAT_CODES_SET.has(inferredFrom) &&
+        !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(inferredFrom)
+      ) {
+        return {
+          id: 'fast_swap_all_1',
+          specialist: 'wallet',
+          capability: 'swap',
+          goal: clean,
+          inputs: {
+            fromAsset: inferredFrom,
+            toAsset,
+            swapAll: true,
+          },
+          dependsOn: [],
+          kind: 'commit',
+        };
+      }
     }
   }
 

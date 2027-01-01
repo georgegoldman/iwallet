@@ -971,10 +971,17 @@ export async function executePendingZkIntentOnServer(
         preferredProtocol: p.preferredProtocol,
         allowBlendedSplit: p.allowBlendedSplit,
       };
+      const amountBaseStr =
+        p.amountInBaseUnits !== undefined && String(p.amountInBaseUnits).trim() !== ''
+          ? String(p.amountInBaseUnits).trim()
+          : intent.amountBase
+            ? String(intent.amountBase).trim()
+            : undefined;
       result = (await spotProtocolRouterSingleton.executeSpotSwap({
         fromAsset: String(p.fromAsset || intent.asset),
         toAsset: String(p.toAsset || ''),
         amount: Number(p.amount),
+        ...(amountBaseStr ? { amountInBaseUnits: amountBaseStr } : {}),
         slippageBps: p.slippageBps !== undefined ? Number(p.slippageBps) : undefined,
         preferredProtocol: p.preferredProtocol ? String(p.preferredProtocol) : undefined,
         allowBlendedSplit: typeof p.allowBlendedSplit === 'boolean' ? p.allowBlendedSplit : true,

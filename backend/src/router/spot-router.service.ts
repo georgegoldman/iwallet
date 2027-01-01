@@ -34,6 +34,7 @@ import {
   getAgentCustodyMode,
   prepareZkIntentForAction,
   resolveIWalletAgent,
+  resolveLiveVaultExactBalanceForAsset,
   tryAppendVaultGasReimbursementToTx,
   tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
@@ -763,6 +764,7 @@ export class SpotProtocolRouterService {
     fromAsset: string;
     toAsset: string;
     amount: number | string;
+    amountInBaseUnits?: string | bigint;
     slippageBps?: number;
     preferredProtocol?: SpotProtocolId | string;
     allowBlendedSplit?: boolean;
@@ -770,8 +772,20 @@ export class SpotProtocolRouterService {
   }): Promise<BestSpotQuoteResult> {
     const activeNetwork = this.getNetwork();
     const preferred = normalizeSpotProtocolId(params.preferredProtocol);
-    const amountNum = Number(params.amount);
-    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+    let explicitAmountBase: bigint | null = null;
+    if (
+      params.amountInBaseUnits !== undefined &&
+      params.amountInBaseUnits !== null &&
+      String(params.amountInBaseUnits).trim() !== ''
+    ) {
+      const parsedBase = BigInt(String(params.amountInBaseUnits).trim());
+      if (parsedBase <= 0n) {
+        throw new Error(`Invalid swap amountInBaseUnits "${params.amountInBaseUnits}". Must be positive.`);
+      }
+      explicitAmountBase = parsedBase;
+    }
+    const rawAmountNum = Number(params.amount);
+    if (explicitAmountBase === null && (!Number.isFinite(rawAmountNum) || rawAmountNum <= 0)) {
       throw new Error(`Invalid swap amount "${params.amount}". Must be a positive number.`);
     }
     const slippageBps = Math.max(5, Math.min(5000, Math.round(Number(params.slippageBps ?? 100))));
@@ -816,7 +830,12 @@ export class SpotProtocolRouterService {
       throw new Error(`Cannot swap ${fromToken.symbol} to the same asset.`);
     }
 
-    const amountBase = toBaseUnitsBigInt(amountNum, fromToken.decimals);
+    const amountBase =
+      explicitAmountBase !== null ? explicitAmountBase : toBaseUnitsBigInt(rawAmountNum, fromToken.decimals);
+    const amountNum =
+      explicitAmountBase !== null
+        ? fromBaseUnitsNumber(amountBase, fromToken.decimals)
+        : rawAmountNum;
     const diagnostics: VenueQuoteDiagnostic[] = [];
     const routes: SpotRouteQuote[] = [];
 
@@ -1235,21 +1254,104 @@ export class SpotProtocolRouterService {
   async executeSpotSwap(params: {
     fromAsset: string;
     toAsset: string;
-    amount: number | string;
+    amount?: number | string;
+    amountInBaseUnits?: string | bigint;
+    swapAll?: boolean;
     slippageBps?: number;
     preferredProtocol?: SpotProtocolId | string;
     allowBlendedSplit?: boolean;
     clientProof?: ClientProofSubmission;
   }): Promise<SpotSwapExecutionResult> {
     const preferred = normalizeSpotProtocolId(params.preferredProtocol);
-    const quoted = await this.getBestSwapQuote({
+    const wantsSwapAll =
+      Boolean(params.swapAll) ||
+      /^(?:all|max|entire|everything|100%)$/i.test(String(params.amount ?? '').trim());
+
+    let effectiveAmount: number | string = params.amount ?? 0;
+    let effectiveAmountBase: string | bigint | undefined = params.amountInBaseUnits;
+
+    if (
+      wantsSwapAll &&
+      (effectiveAmountBase === undefined || effectiveAmountBase === null || String(effectiveAmountBase).trim() === '') &&
+      !this.deps.executeAtomicAggregatorSwapFn &&
+      !this.deps.executeDeepBookSwapFn
+    ) {
+      const liveBal = await resolveLiveVaultExactBalanceForAsset(params.fromAsset);
+      if (liveBal.availableRaw <= 0n) {
+        throw new Error(
+          `INSUFFICIENT_IWALLET_BALANCE: Your iWallet currently holds 0 ${liveBal.symbol}, so there is no ${liveBal.symbol} balance to swap.`
+        );
+      }
+      effectiveAmountBase = liveBal.availableRaw.toString();
+      effectiveAmount = liveBal.amountHuman;
+    }
+
+    let quoted = await this.getBestSwapQuote({
       fromAsset: params.fromAsset,
       toAsset: params.toAsset,
-      amount: params.amount,
+      amount: effectiveAmount,
+      ...(effectiveAmountBase !== undefined ? { amountInBaseUnits: effectiveAmountBase } : {}),
       slippageBps: params.slippageBps,
       preferredProtocol: preferred,
       allowBlendedSplit: params.allowBlendedSplit,
     });
+
+    // Display-rounding dust clamp & actionable shortfall guard (before ZK intent / proof signing):
+    // When a user or LLM passes a displayed rounded-up balance (e.g. `.toFixed(4)` / `.toFixed(6)`
+    // like `41580.571963` vs actual `41580.5719627` LOFI — within <= 0.5% of live vault balance),
+    // automatically clamp to exact `availableRaw` and re-quote so full-balance swaps never fail on dust.
+    if (
+      !params.clientProof &&
+      !this.deps.executeAtomicAggregatorSwapFn &&
+      !this.deps.executeDeepBookSwapFn
+    ) {
+      try {
+        const liveBal = await resolveLiveVaultExactBalanceForAsset(quoted.fromToken.coinType);
+        const requestedRaw = BigInt(quoted.bestRoute.inputAmountBase || '0');
+        if (requestedRaw > liveBal.availableRaw) {
+          if (liveBal.availableRaw <= 0n) {
+            throw new Error(
+              `INSUFFICIENT_IWALLET_BALANCE: Your iWallet currently holds 0 ${quoted.fromToken.symbol}, so there is no ${quoted.fromToken.symbol} balance to swap.`
+            );
+          }
+          const overshoot = requestedRaw - liveBal.availableRaw;
+          const pctTolerance = liveBal.availableRaw / 200n; // 0.5%
+          const dustFloor = BigInt(Math.pow(10, Math.max(0, quoted.fromToken.decimals - 3)));
+          const maxRoundingTolerance = pctTolerance > dustFloor ? pctTolerance : dustFloor;
+          if (wantsSwapAll || overshoot <= maxRoundingTolerance) {
+            quoted = await this.getBestSwapQuote({
+              fromAsset: params.fromAsset,
+              toAsset: params.toAsset,
+              amount: liveBal.amountHuman,
+              amountInBaseUnits: liveBal.availableRaw.toString(),
+              slippageBps: params.slippageBps,
+              preferredProtocol: preferred,
+              allowBlendedSplit: params.allowBlendedSplit,
+            });
+          } else {
+            const availFmt = liveBal.amountHuman.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 6,
+            });
+            const reqFmt = quoted.inputAmount.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 6,
+            });
+            throw new Error(
+              `INSUFFICIENT_IWALLET_BALANCE: Your iWallet currently holds ${availFmt} ${quoted.fromToken.symbol}, which is below the ${reqFmt} ${quoted.fromToken.symbol} requested. Say "swap all my ${quoted.fromToken.symbol} to ${quoted.toToken.symbol}" to convert your full ${quoted.fromToken.symbol} balance.`
+            );
+          }
+        }
+      } catch (balErr) {
+        if (
+          balErr instanceof Error &&
+          /INSUFFICIENT_IWALLET_BALANCE/i.test(balErr.message)
+        ) {
+          throw balErr;
+        }
+        // Non-balance lookup error (e.g. unit test without active vault): fall through to normal path
+      }
+    }
 
     // Pick winning route to execute on the active Sui network:
     // If user didn't force a mainnet-only protocol and an executable route exists on active network,
@@ -1424,6 +1526,7 @@ export class SpotProtocolRouterService {
             fromCoinType: quoted.fromToken.coinType,
             toCoinType: quoted.toToken.coinType,
             amount: quoted.inputAmount,
+            amountInBaseUnits: amountBaseUnits.toString(),
             slippageBps: quoted.slippageBps,
             preferredProtocol: preferred || targetRoute.protocol,
             allowBlendedSplit: params.allowBlendedSplit !== false,

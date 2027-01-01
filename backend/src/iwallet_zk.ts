@@ -3142,6 +3142,143 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
   };
 }
 
+export interface LiveVaultExactAssetBalance {
+  agentName: string;
+  identityId: string;
+  symbol: string;
+  coinType: string;
+  decimals: number;
+  availableRaw: bigint;
+  stagedRaw: bigint;
+  receivingRaw: bigint;
+  amountHuman: number;
+}
+
+/**
+ * Reads the exact on-chain raw integer balance (`stagedRaw + receivingRaw`) for a single asset
+ * inside the active user's `IIdentityV2` vault using canonical Move coinType matching.
+ * Used for `"swap all"` / `"convert max"` so 100% swaps never suffer `.toFixed()` or float64
+ * rounding overshoot (`INSUFFICIENT_IWALLET_BALANCE` by 1..N dust units).
+ */
+export async function resolveLiveVaultExactBalanceForAsset(
+  assetOrCoinType: string,
+  requestedAgentName?: string
+): Promise<LiveVaultExactAssetBalance> {
+  const agent = await resolveIWalletAgent(requestedAgentName);
+  if (!agent.identity_id) {
+    throw new Error(`Agent '${agent.name}' has no active IIdentityV2 vault object.`);
+  }
+  const portfolio = await getIWalletVaultPortfolio(agent.name);
+  const inputRaw = String(assetOrCoinType || 'SUI').trim();
+  const inputUpper = inputRaw.replace(/^\$/, '').toUpperCase();
+  const inputCanon = inputRaw.includes('::') ? canonicalCoinTypeKey(inputRaw) : '';
+
+  if (inputUpper === 'SUI' || (inputCanon && inputCanon === canonicalCoinTypeKey(SUI_COIN_TYPE))) {
+    const stagedRaw = BigInt(portfolio.sui.stagedMist || '0');
+    const receivingRaw = BigInt(portfolio.sui.receivingMist || '0');
+    const availableRaw = stagedRaw + receivingRaw;
+    return {
+      agentName: agent.name,
+      identityId: agent.identity_id,
+      symbol: 'SUI',
+      coinType: SUI_COIN_TYPE,
+      decimals: 9,
+      availableRaw,
+      stagedRaw,
+      receivingRaw,
+      amountHuman: Number(availableRaw) / 1e9,
+    };
+  }
+
+  if (
+    inputUpper === 'USDC' ||
+    (inputCanon &&
+      (inputCanon === canonicalCoinTypeKey(USDC_TESTNET_TYPE) ||
+        inputCanon === canonicalCoinTypeKey(USDC_MAINNET_TYPE)))
+  ) {
+    const stagedRaw = BigInt(portfolio.usdc.stagedRaw || '0');
+    const receivingRaw = BigInt(portfolio.usdc.receivingRaw || '0');
+    const availableRaw = stagedRaw + receivingRaw;
+    return {
+      agentName: agent.name,
+      identityId: agent.identity_id,
+      symbol: 'USDC',
+      coinType: ACTIVE_USDC_TYPE,
+      decimals: 6,
+      availableRaw,
+      stagedRaw,
+      receivingRaw,
+      amountHuman: Number(availableRaw) / 1e6,
+    };
+  }
+
+  // Match directly against discovered vault holdings first (exact canonical coinType OR symbol)
+  const matchedHolding = portfolio.tokens.find((t) => {
+    if (inputCanon && canonicalCoinTypeKey(t.coinType) === inputCanon) return true;
+    const sym = String(t.symbol || '').trim().replace(/^\$/, '').toUpperCase();
+    return Boolean(sym && sym === inputUpper);
+  });
+  if (matchedHolding) {
+    const stagedRaw = BigInt(matchedHolding.stagedRaw || '0');
+    const receivingRaw = BigInt(matchedHolding.receivingRaw || '0');
+    const availableRaw = stagedRaw + receivingRaw;
+    const decimals = Number.isFinite(matchedHolding.decimals) ? matchedHolding.decimals : 9;
+    return {
+      agentName: agent.name,
+      identityId: agent.identity_id,
+      symbol: matchedHolding.symbol || inputUpper,
+      coinType: matchedHolding.coinType,
+      decimals,
+      availableRaw,
+      stagedRaw,
+      receivingRaw,
+      amountHuman: Number(availableRaw) / Math.pow(10, decimals),
+    };
+  }
+
+  // Fallback: resolve canonical coinType metadata and inspect live Bag + incoming coins directly
+  const resolved = await resolveIWalletCoinType(inputRaw);
+  const resolvedKey = canonicalCoinTypeKey(resolved.coinType);
+  const secondMatch = portfolio.tokens.find(
+    (t) => canonicalCoinTypeKey(t.coinType) === resolvedKey
+  );
+  if (secondMatch) {
+    const stagedRaw = BigInt(secondMatch.stagedRaw || '0');
+    const receivingRaw = BigInt(secondMatch.receivingRaw || '0');
+    const availableRaw = stagedRaw + receivingRaw;
+    return {
+      agentName: agent.name,
+      identityId: agent.identity_id,
+      symbol: secondMatch.symbol || resolved.symbol,
+      coinType: secondMatch.coinType,
+      decimals: resolved.decimals,
+      availableRaw,
+      stagedRaw,
+      receivingRaw,
+      amountHuman: Number(availableRaw) / Math.pow(10, resolved.decimals),
+    };
+  }
+
+  const [stagedRes, incomingSrc] = await Promise.all([
+    readCanonicalStagedBalanceMist(agent.identity_id, resolved.coinType, IWALLET_PACKAGE_ID),
+    collectIncomingAssetSources(agent.identity_id, resolved.coinType),
+  ]);
+  const stagedRaw = stagedRes.totalStagedMist;
+  const receivingRaw = incomingSrc.totalIncomingMist;
+  const availableRaw = stagedRaw + receivingRaw;
+  return {
+    agentName: agent.name,
+    identityId: agent.identity_id,
+    symbol: resolved.symbol,
+    coinType: resolved.coinType,
+    decimals: resolved.decimals,
+    availableRaw,
+    stagedRaw,
+    receivingRaw,
+    amountHuman: Number(availableRaw) / Math.pow(10, resolved.decimals),
+  };
+}
+
 export interface FastLiveVaultBalanceToken {
   symbol: string;
   name: string;
@@ -4447,8 +4584,11 @@ async function resolveZkWithdrawalContext(params: {
             receivingRaw: BigInt(portfolio.usdc.receivingRaw),
           }
         : await (async () => {
+            const targetKey = canonicalCoinTypeKey(resolvedAsset.coinType);
             const found = portfolio.tokens.find(
-              (t) => t.coinType.toLowerCase() === resolvedAsset.coinType.toLowerCase()
+              (t) =>
+                canonicalCoinTypeKey(t.coinType) === targetKey ||
+                t.coinType.toLowerCase() === resolvedAsset.coinType.toLowerCase()
             );
             if (found) {
               return {
@@ -4457,10 +4597,11 @@ async function resolveZkWithdrawalContext(params: {
                 receivingRaw: BigInt(found.receivingRaw || '0'),
               };
             }
-            const [staged, incomingSrc] = await Promise.all([
-              readStagedBalanceMist(agent.identity_id!, resolvedAsset.coinType, packageId),
+            const [stagedRes, incomingSrc] = await Promise.all([
+              readCanonicalStagedBalanceMist(agent.identity_id!, resolvedAsset.coinType, packageId),
               collectIncomingAssetSources(agent.identity_id!, resolvedAsset.coinType),
             ]);
+            const staged = stagedRes.totalStagedMist;
             const rec = incomingSrc.totalIncomingMist;
             return {
               totalRaw: staged + rec,

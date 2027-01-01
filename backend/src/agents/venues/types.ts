@@ -11,6 +11,10 @@ export interface SwapRequest {
   fromAsset: string;
   toAsset: string;
   amount: number;
+  /** Optional exact integer base units (avoids JS float64/display rounding drift on swap-all). */
+  amountInBaseUnits?: string;
+  /** True when the user asked to swap 100% / all / max of their held vault balance of `fromAsset`. */
+  swapAll?: boolean;
   slippageBps?: number;
   /** Optional explicit venue override requested by the user (e.g. "on DeepBook"). */
   preferredVenue?: AgentId;

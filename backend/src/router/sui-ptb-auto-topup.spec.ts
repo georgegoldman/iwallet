@@ -19,9 +19,10 @@ import {
   detectDirectSingleCommitFastLane,
   pruneRedundantSelfSendAfterSwap,
 } from '../orchestrator/scheduler.js';
+import { parseSwapInputs } from '../orchestrator/specialists/registry.js';
 import { SUI_USDC_MAINNET_TYPE } from '../utils/constants.js';
 import { runAsUser, type AuthUser } from '../auth/user-context.js';
-import type { BestSpotQuoteResult } from './spot-router.service.js';
+import { SpotProtocolRouterService, type BestSpotQuoteResult } from './spot-router.service.js';
 
 const LOFI_COIN_TYPE =
   '0xf22da9a24ad027cccb5f2d496cbe91de953d363513db08a3a734d361c7c17503::LOFI::LOFI';
@@ -566,5 +567,120 @@ describe('Single-PTB Sui Vault Shortfall Auto-TopUp (LOFI / USDC -> SUI + Pay)',
       resolveRecipientFn: async () => ({ status: 'platform_exact', targetAddress: RECIPIENT_ADDR }),
     });
     assert.equal(keptThirdParty.length, 2);
+  });
+
+  it('repairs "Ple ase swa p all the low fight to ge ther." and supports exact raw-unit swapAll without rounding overshoot', async () => {
+    // 1. Voice ASR repair for "Ple ase swa p all the low fight to ge ther."
+    const repaired = normalizeVoiceAsrTranscript('Ple ase swa p all the low fight to ge ther.');
+    assert.equal(repaired, 'please swap all the LOFI together.');
+
+    // 2. Fast-lane swap-all detection (explicit pair + elliptical with prior LOFI->5 USDC turn)
+    const fastExplicit = detectDirectSingleCommitFastLane('Swap all my LOFI to USDC');
+    assert.ok(fastExplicit);
+    assert.equal(fastExplicit?.capability, 'swap');
+    assert.equal(fastExplicit?.inputs.fromAsset, 'LOFI');
+    assert.equal(fastExplicit?.inputs.toAsset, 'USDC');
+    assert.equal(fastExplicit?.inputs.swapAll, true);
+
+    const recentHistory = [
+      { role: 'user' as const, content: 'Convert my LOFI to 5 USDC' },
+    ];
+    const fastEllipticalFrom = detectDirectSingleCommitFastLane(repaired, recentHistory);
+    assert.ok(fastEllipticalFrom, 'Expected elliptical "please swap all the LOFI together." to infer USDC');
+    assert.equal(fastEllipticalFrom?.inputs.fromAsset, 'LOFI');
+    assert.equal(fastEllipticalFrom?.inputs.toAsset, 'USDC');
+    assert.equal(fastEllipticalFrom?.inputs.swapAll, true);
+
+    const fastEllipticalTo = detectDirectSingleCommitFastLane('Swap all of it to USDC', recentHistory);
+    assert.ok(fastEllipticalTo, 'Expected "Swap all of it to USDC" to infer LOFI');
+    assert.equal(fastEllipticalTo?.inputs.fromAsset, 'LOFI');
+    assert.equal(fastEllipticalTo?.inputs.toAsset, 'USDC');
+    assert.equal(fastEllipticalTo?.inputs.swapAll, true);
+
+    // 3. parseSwapInputs supports swapAll directly and via elliptical history
+    const parsedDirect = parseSwapInputs({
+      task: {
+        id: 't1',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: 'Convert 100% of my LOFI into USDC',
+        inputs: {},
+        dependsOn: [],
+        kind: 'commit',
+      },
+      history: [],
+    });
+    assert.equal(parsedDirect?.fromAsset, 'LOFI');
+    assert.equal(parsedDirect?.toAsset, 'USDC');
+    assert.equal(parsedDirect?.swapAll, true);
+
+    const parsedElliptical = parseSwapInputs({
+      task: {
+        id: 't2',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: repaired,
+        inputs: {},
+        dependsOn: [],
+        kind: 'commit',
+      },
+      history: recentHistory,
+    });
+    assert.equal(parsedElliptical?.fromAsset, 'LOFI');
+    assert.equal(parsedElliptical?.toAsset, 'USDC');
+    assert.equal(parsedElliptical?.swapAll, true);
+
+    // 4. SpotProtocolRouter preserves exact integer amountInBaseUnits with zero float64 rounding drift
+    const exactLofiRaw = '41580571962789';
+    let quotedRawSeen = '';
+    const router = new SpotProtocolRouterService({
+      getNetwork: () => 'mainnet',
+      tokenRegistry: {
+        resolveTokenMetadata: async (sym: string) =>
+          sym.toUpperCase() === 'USDC'
+            ? {
+                symbol: 'USDC',
+                name: 'USD Coin',
+                coinType: SUI_USDC_MAINNET_TYPE,
+                decimals: 6,
+                source: 'static',
+              }
+            : {
+                symbol: 'LOFI',
+                name: 'LOFI',
+                coinType: LOFI_COIN_TYPE,
+                decimals: 9,
+                source: 'static',
+              },
+      } as any,
+      quoteCetusFn: async (req) => {
+        quotedRawSeen = req.amountBase.toString();
+        return {
+          protocol: 'cetus_aggregator',
+          backingAdapter: 'cetus_sdk_v3',
+          network: 'mainnet',
+          estimatedOutputBase: 2_750_000n,
+          priceImpactBps: 15,
+          feeBps: 25,
+          routePath: ['LOFI -> USDC'],
+          subProtocols: ['cetus'],
+          sdkPayload: { kind: 'cetus', network: 'mainnet', routerData: {} as any },
+        };
+      },
+      quoteAftermathFn: async () => null,
+      quoteSevenKFn: async () => null,
+      quoteBluefinFn: async () => null,
+    });
+
+    const q = await router.getBestSwapQuote({
+      fromAsset: 'LOFI',
+      toAsset: 'USDC',
+      amount: 41580.571963, // rounded display value
+      amountInBaseUnits: exactLofiRaw, // exact raw integer balance
+      preferredProtocol: 'cetus_aggregator',
+      allowBlendedSplit: false,
+    });
+    assert.equal(quotedRawSeen, exactLofiRaw);
+    assert.equal(q.bestRoute.inputAmountBase, exactLofiRaw);
   });
 });

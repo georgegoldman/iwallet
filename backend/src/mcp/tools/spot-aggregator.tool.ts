@@ -97,7 +97,14 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
     schema: {
       fromAsset: z.string().min(1).describe('Source token symbol or Move Coin<T> type'),
       toAsset: z.string().min(1).describe('Destination token symbol (including long-tail Sui tokens) or Move Coin<T> type'),
-      amount: z.number().positive(),
+      amount: z
+        .union([z.number().positive(), z.enum(['ALL', 'MAX', 'all', 'max'])])
+        .optional()
+        .describe('Human-readable input amount, or "ALL"/"MAX" to swap 100% of the held balance'),
+      swapAll: z
+        .boolean()
+        .optional()
+        .describe('Set true to swap 100% of the exact live vault balance of fromAsset (zero rounding error)'),
       slippageBps: z.number().int().min(10).max(5000).default(100),
       preferredProtocol: z
         .enum(SPOT_PROTOCOL_ENUM)
@@ -251,7 +258,8 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
     schema: {
       fromAsset: z.string().min(1),
       toAsset: z.string().min(1),
-      amount: z.number().positive(),
+      amount: z.union([z.number().positive(), z.enum(['ALL', 'MAX', 'all', 'max'])]).optional(),
+      swapAll: z.boolean().optional(),
       slippageBps: z.number().int().min(10).max(5000).default(100),
       idempotencyKey: z.string().optional(),
     },
@@ -267,6 +275,7 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
               fromAsset: args.fromAsset,
               toAsset: args.toAsset,
               amount: args.amount,
+              swapAll: args.swapAll,
               slippageBps: args.slippageBps,
               preferredProtocol: 'cetus_aggregator',
               allowBlendedSplit: false,
@@ -348,7 +357,8 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
     schema: {
       fromAsset: z.string().min(1),
       toAsset: z.string().min(1),
-      amount: z.number().positive(),
+      amount: z.union([z.number().positive(), z.enum(['ALL', 'MAX', 'all', 'max'])]).optional(),
+      swapAll: z.boolean().optional(),
       slippageBps: z.number().int().min(10).max(5000).default(100),
       idempotencyKey: z.string().optional(),
     },
@@ -364,6 +374,7 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
               fromAsset: args.fromAsset,
               toAsset: args.toAsset,
               amount: args.amount,
+              swapAll: args.swapAll,
               slippageBps: args.slippageBps,
               preferredProtocol: 'aftermath_router',
               allowBlendedSplit: false,
@@ -445,7 +456,8 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
     schema: {
       fromAsset: z.string().min(1),
       toAsset: z.string().min(1),
-      amount: z.number().positive(),
+      amount: z.union([z.number().positive(), z.enum(['ALL', 'MAX', 'all', 'max'])]).optional(),
+      swapAll: z.boolean().optional(),
       slippageBps: z.number().int().min(10).max(5000).default(100),
       idempotencyKey: z.string().optional(),
     },
@@ -461,6 +473,7 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
               fromAsset: args.fromAsset,
               toAsset: args.toAsset,
               amount: args.amount,
+              swapAll: args.swapAll,
               slippageBps: args.slippageBps,
               preferredProtocol: 'sevenk_aggregator',
               allowBlendedSplit: false,
@@ -542,7 +555,8 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
     schema: {
       fromAsset: z.string().min(1),
       toAsset: z.string().min(1),
-      amount: z.number().positive(),
+      amount: z.union([z.number().positive(), z.enum(['ALL', 'MAX', 'all', 'max'])]).optional(),
+      swapAll: z.boolean().optional(),
       slippageBps: z.number().int().min(10).max(5000).default(100),
       idempotencyKey: z.string().optional(),
     },
@@ -558,6 +572,7 @@ export const SPOT_AGGREGATOR_TOOLS: McpToolDefinition<any>[] = [
               fromAsset: args.fromAsset,
               toAsset: args.toAsset,
               amount: args.amount,
+              swapAll: args.swapAll,
               slippageBps: args.slippageBps,
               preferredProtocol: 'bluefin_spot',
               allowBlendedSplit: false,
