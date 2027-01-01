@@ -24,6 +24,7 @@ import {
   type PtbLegSpec,
 } from './ptb-assembler.js';
 import { resolveTransferRecipient } from '../suins_match.js';
+import { findIWalletAgentStrict } from '../index.js';
 import { evaluateRiskGuard } from './risk-guard.js';
 import type { SpecialistRegistry } from './specialists/registry.js';
 import type { TransactionFlowBlueprint } from './transaction-flow.js';
@@ -657,9 +658,9 @@ export function detectDirectSingleCommitFastLane(
     return null;
   }
 
-  // 1. Direct single swap ("Swap 2 SUI to USDC", "Convert 5 SUI into DEEP")
+  // 1. Direct single swap ("Swap 2 SUI to USDC", "Convert 5 SUI into DEEP", "Convert 200 LOFI to USDC into my vault")
   const swapMatch = clean.match(
-    /^(?:please\s+)?(?:swap|convert|exchange)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})(?:\s+on\s+(deepbook|curve|launchpad))?\s*[.!]?$/i
+    /^(?:please\s+)?(?:swap|convert|exchange)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+tokens?)?\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})(?:\s+on\s+(deepbook|curve|launchpad))?(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
   );
   if (swapMatch) {
     const amount = Number(swapMatch[1]);
@@ -690,6 +691,47 @@ export function detectDirectSingleCommitFastLane(
           fromAsset,
           toAsset,
           amount,
+          ...(preferredVenue ? { preferredVenue } : {}),
+        },
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+  }
+
+  // 1B. Direct single target-output swap ("Convert my LOFI to 5 USDC", "Swap LOFI for 5 USDC into my vault")
+  const swapTargetMatch = clean.match(
+    /^(?:please\s+)?(?:swap|convert|exchange)\s+(?:my\s+|some\s+)?\$?([a-z0-9]{2,12})(?:\s+tokens?)?\s+(?:to|into|for)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+on\s+(deepbook|curve|launchpad))?(?:\s+(?:(?:in)?to\s+my\s+(?:iwallet\s+|sui\s+)?(?:vault|wallet|account)|for\s+me))?\s*[.!]?$/i
+  );
+  if (swapTargetMatch) {
+    const fromAsset = swapTargetMatch[1]!.toUpperCase();
+    const targetAmount = Number(swapTargetMatch[2]);
+    const toAsset = swapTargetMatch[3]!.toUpperCase();
+    const venueRaw = swapTargetMatch[4]?.toLowerCase();
+    if (
+      Number.isFinite(targetAmount) &&
+      targetAmount > 0 &&
+      fromAsset !== toAsset &&
+      !FIAT_CODES_SET.has(fromAsset) &&
+      !FIAT_CODES_SET.has(toAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(fromAsset) &&
+      !NON_SUI_DIRECT_FAST_LANE_ASSETS.has(toAsset)
+    ) {
+      const preferredVenue =
+        venueRaw === 'deepbook'
+          ? 'deepbook'
+          : venueRaw === 'curve' || venueRaw === 'launchpad'
+            ? 'launchpad'
+            : undefined;
+      return {
+        id: 'fast_swap_target_1',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: clean,
+        inputs: {
+          fromAsset,
+          toAsset,
+          targetAmount,
           ...(preferredVenue ? { preferredVenue } : {}),
         },
         dependsOn: [],
@@ -856,6 +898,101 @@ function isTestRunnerEnv(): boolean {
   );
 }
 
+const SELF_RECIPIENT_PHRASE_RE =
+  /^(?:me|myself|self|owner|user|my\s+(?:own\s+)?(?:sui\s+|iwallet\s+)?(?:vault|wallet|account|balance|address)|own\s+(?:vault|wallet|iwallet))$/i;
+
+/**
+ * Strips redundant `wallet.send_asset` tasks targeting the user's own iWallet vault/handle
+ * when paired with a `swap` task — because every Sui swap already deposits output directly
+ * back into the user's own `IIdentityV2` vault!
+ */
+export async function pruneRedundantSelfSendAfterSwap(
+  tasks: readonly PlannedTaskSpec[],
+  opts: {
+    selfVaultId?: string | null;
+    selfAddress?: string | null;
+    selfGmail?: string | null;
+    resolveRecipientFn?: (
+      raw: string,
+      options?: { selfVaultId?: string | null }
+    ) => Promise<{ status?: string; reason?: string; targetAddress?: string } | null>;
+  }
+): Promise<PlannedTaskSpec[]> {
+  if (!Array.isArray(tasks) || tasks.length < 2) return [...tasks];
+  const hasSwapTask = tasks.some(
+    (t) =>
+      t.capability === 'swap' ||
+      t.capability === 'deepbook_swap' ||
+      t.capability === 'execute_spot_swap'
+  );
+  const hasSendTask = tasks.some(
+    (t) => t.specialist === 'wallet' && t.capability === 'send_asset'
+  );
+  if (!hasSwapTask || !hasSendTask) return [...tasks];
+
+  let selfVaultLower = String(opts.selfVaultId || '').trim().toLowerCase();
+  const selfAddrLower = String(opts.selfAddress || '').trim().toLowerCase();
+  let selfAgentNameLower = '';
+  const useLiveResolver = !isTestRunnerEnv();
+  if ((!selfVaultLower || !selfAgentNameLower) && useLiveResolver && (opts.selfAddress || opts.selfGmail)) {
+    const foundAgent = await findIWalletAgentStrict(
+      opts.selfAddress || opts.selfGmail || undefined,
+      undefined,
+      { requireSpendCredentials: false }
+    ).catch(() => null);
+    if (!selfVaultLower && foundAgent?.identity_id) {
+      selfVaultLower = foundAgent.identity_id.trim().toLowerCase();
+    }
+    if (foundAgent?.name) {
+      selfAgentNameLower = foundAgent.name.trim().toLowerCase().replace(/^@/, '').replace(/\.iwallet\.sui$/, '');
+    }
+  }
+  const resolver =
+    opts.resolveRecipientFn ??
+    (useLiveResolver
+      ? (raw: string, o?: { selfVaultId?: string | null }) =>
+          resolveTransferRecipient(raw, o).catch(() => null)
+      : null);
+
+  const kept: PlannedTaskSpec[] = [];
+  for (const task of tasks) {
+    if (task.specialist === 'wallet' && task.capability === 'send_asset') {
+      const inputs = task.inputs || {};
+      const candidate = String(
+        inputs.recipientAddress || inputs.recipient || inputs.to || ''
+      ).trim();
+      const candLower = candidate.toLowerCase();
+      const candHandle = candLower.replace(/^@/, '').replace(/\.iwallet\.sui$/, '');
+      if (
+        !candidate ||
+        SELF_RECIPIENT_PHRASE_RE.test(candidate) ||
+        (selfVaultLower && candLower === selfVaultLower) ||
+        (selfAddrLower && candLower === selfAddrLower) ||
+        (selfAgentNameLower && candHandle === selfAgentNameLower)
+      ) {
+        continue;
+      }
+      if (resolver && selfVaultLower) {
+        const res = await resolver(candidate, { selfVaultId: selfVaultLower }).catch(() => null);
+        const resolvedAddr =
+          res && 'targetAddress' in res && typeof res.targetAddress === 'string'
+            ? res.targetAddress.toLowerCase()
+            : '';
+        const resolvedReason =
+          res && 'reason' in res && typeof res.reason === 'string' ? res.reason : '';
+        if (
+          (res?.status === 'invalid_address' && resolvedReason === 'self_vault') ||
+          (resolvedAddr && resolvedAddr === selfVaultLower)
+        ) {
+          continue;
+        }
+      }
+    }
+    kept.push(task);
+  }
+  return kept.length > 0 ? kept : [...tasks];
+}
+
 export class OrchestratorScheduler {
   private readonly ptbBundleExecutor: PtbBundleExecutor;
   private readonly recipientPreResolver?: RecipientPreResolver;
@@ -874,14 +1011,17 @@ export class OrchestratorScheduler {
 
   private async preResolveRecipientsForFusion(
     tasks: readonly PlannedTaskSpec[],
-    blackboard: OrchestratorBlackboard
+    blackboard: OrchestratorBlackboard,
+    selfVaultId?: string | null
   ): Promise<void> {
     const useLiveResolver = !isTestRunnerEnv();
     const resolver: RecipientPreResolver | null =
       this.recipientPreResolver ??
       (useLiveResolver
         ? async (raw: string) => {
-            const res: any = await resolveTransferRecipient(raw).catch(() => null);
+            const res: any = await resolveTransferRecipient(raw, {
+              selfVaultId: selfVaultId || undefined,
+            }).catch(() => null);
             if (res?.status === 'platform_exact' && res.targetAddress) {
               return { address: res.targetAddress, domain: res.domain, isExternal: false };
             }
@@ -1170,7 +1310,14 @@ export class OrchestratorScheduler {
     // and protect single-task swap/transfer/policy runs when planner paraphrasing drops an explicit
     // token or amount present in `input.request` (without overriding when planner enriched a pronoun
     // with a resolved token from history).
-    const normalizedPlanTasks = normalizeMisroutedSpotCurveTasks(plan.tasks, input.request);
+    const normalizedPlanTasks = await pruneRedundantSelfSendAfterSwap(
+      normalizeMisroutedSpotCurveTasks(plan.tasks, input.request),
+      {
+        selfVaultId: input.user?.agentId || null,
+        selfAddress: input.user?.address || null,
+        selfGmail: input.user?.gmail || null,
+      }
+    );
     let effectivePlanTasks: PlannedTaskSpec[] = normalizedPlanTasks;
     if (normalizedPlanTasks.length === 1 && normalizedPlanTasks[0]) {
       const single = normalizedPlanTasks[0]!;
@@ -1284,7 +1431,11 @@ export class OrchestratorScheduler {
       );
 
       if (fusibleCommitWave.length >= 2) {
-        await this.preResolveRecipientsForFusion(fusibleCommitWave, input.blackboard);
+        await this.preResolveRecipientsForFusion(
+          fusibleCommitWave,
+          input.blackboard,
+          input.user?.agentId || null
+        );
         const fusibility = checkTasksFusibility(fusibleCommitWave, input.blackboard);
         if (fusibility.fusible) {
           // Run deterministic Risk Guard on EVERY leg before fusing
@@ -1395,6 +1546,22 @@ export class OrchestratorScheduler {
       for (let i = 0; i < ready.length; i += 1) {
         const task = ready[i]!;
         const res = waveOutcomes[i]!;
+
+        // Defense-in-depth: if a redundant follow-up `send_asset` to the user's own vault ran
+        // alongside/after a swap (which already returns swapped proceeds to the user's vault),
+        // skip the self-vault error cleanly instead of masking the swap result!
+        const isRedundantSelfVaultSendFailure =
+          task.specialist === 'wallet' &&
+          task.capability === 'send_asset' &&
+          /is\s+your\s+own\s+iWallet\s+vault/i.test(`${res.reply || ''} ${res.errorMessage || ''}`) &&
+          (orderedResults.some((r) => r.capability === 'swap' || r.capability === 'deepbook_swap') ||
+            ready.some((r) => r.capability === 'swap' || r.capability === 'deepbook_swap'));
+        if (isRedundantSelfVaultSendFailure) {
+          totalExecuted += 1;
+          completed.set(task.id, { ...res, status: 'done', reply: '' });
+          continue;
+        }
+
         totalExecuted += 1;
         completed.set(task.id, res);
         orderedResults.push(res);

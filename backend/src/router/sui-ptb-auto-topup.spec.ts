@@ -15,6 +15,10 @@ import { normalizeVoiceAsrTranscript } from '../live-voice/live-voice.service.js
 import { classifyTurnDomains } from '../agent/context-engine.js';
 import { classifyMcpError } from '../mcp/tools/envelope.js';
 import { unwrapUserActionableToolError } from '../agent/user-error-sanitizer.js';
+import {
+  detectDirectSingleCommitFastLane,
+  pruneRedundantSelfSendAfterSwap,
+} from '../orchestrator/scheduler.js';
 import { SUI_USDC_MAINNET_TYPE } from '../utils/constants.js';
 import { runAsUser, type AuthUser } from '../auth/user-context.js';
 import type { BestSpotQuoteResult } from './spot-router.service.js';
@@ -501,5 +505,66 @@ describe('Single-PTB Sui Vault Shortfall Auto-TopUp (LOFI / USDC -> SUI + Pay)',
     assert.equal(unwrapped.isInternal, false);
     assert.match(unwrapped.reply || '', /too low for bridge/i);
     assert.doesNotMatch(unwrapped.reply || '', /There was a problem completing your request/i);
+  });
+
+  it('fast-paths target-output LOFI->USDC swaps and prunes redundant self-vault send_asset tasks after a swap', async () => {
+    const fastTarget = detectDirectSingleCommitFastLane('Convert my LOFI to 5 USDC');
+    assert.ok(fastTarget);
+    assert.equal(fastTarget?.capability, 'swap');
+    assert.equal(fastTarget?.inputs.fromAsset, 'LOFI');
+    assert.equal(fastTarget?.inputs.toAsset, 'USDC');
+    assert.equal(fastTarget?.inputs.targetAmount, 5);
+
+    const fastSelfVault = detectDirectSingleCommitFastLane(
+      'Convert 200 LOFI to USDC into my vault'
+    );
+    assert.ok(fastSelfVault);
+    assert.equal(fastSelfVault?.capability, 'swap');
+    assert.equal(fastSelfVault?.inputs.amount, 200);
+
+    const swapTask = {
+      id: 't1',
+      specialist: 'wallet' as const,
+      capability: 'swap',
+      goal: 'Convert LOFI to 5 USDC',
+      inputs: { fromAsset: 'LOFI', toAsset: 'USDC', targetAmount: 5 },
+      dependsOn: [],
+      kind: 'commit' as const,
+    };
+    const selfSendTask = {
+      id: 't2',
+      specialist: 'wallet' as const,
+      capability: 'send_asset',
+      goal: 'Send 5 USDC to @georgegoldman',
+      inputs: { recipientAddress: '@georgegoldman', asset: 'USDC', amount: 5 },
+      dependsOn: ['t1'],
+      kind: 'commit' as const,
+    };
+    const thirdPartySendTask = {
+      id: 't3',
+      specialist: 'wallet' as const,
+      capability: 'send_asset',
+      goal: 'Send 5 USDC to @david',
+      inputs: { recipientAddress: '@david', asset: 'USDC', amount: 5 },
+      dependsOn: ['t1'],
+      kind: 'commit' as const,
+    };
+
+    // Prunes self-vault handle (@georgegoldman) while preserving third-party recipient (@david)
+    const prunedSelf = await pruneRedundantSelfSendAfterSwap([swapTask, selfSendTask], {
+      selfVaultId: IDENTITY_ID,
+      resolveRecipientFn: async (raw) =>
+        raw.toLowerCase().includes('georgegoldman')
+          ? { status: 'invalid_address', reason: 'self_vault' }
+          : { status: 'platform_exact', targetAddress: RECIPIENT_ADDR },
+    });
+    assert.equal(prunedSelf.length, 1);
+    assert.equal(prunedSelf[0]?.capability, 'swap');
+
+    const keptThirdParty = await pruneRedundantSelfSendAfterSwap([swapTask, thirdPartySendTask], {
+      selfVaultId: IDENTITY_ID,
+      resolveRecipientFn: async () => ({ status: 'platform_exact', targetAddress: RECIPIENT_ADDR }),
+    });
+    assert.equal(keptThirdParty.length, 2);
   });
 });
