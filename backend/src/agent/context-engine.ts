@@ -1722,6 +1722,14 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
             : '- Cross-Chain (NEAR Intents 1Click): Supports funding the user own Sui/Stellar vault OR paying any @username from ANY external chain/token (ETH, Ethereum USDC, BNB, BSC USDC, SOL, BTC, Cardano ADA, Base/Polygon/Arbitrum USDC) with ZERO browser wallet or refund address required — near_intents_prepare_swap generates an instant QR + deposit address card right in chat/voice. NEVER guess/invent an amount (never default to 10 USDC), source token, or preferred destination vault (Sui vs Stellar) if omitted — ask concisely in 1 short sentence first, then call near_intents_prepare_swap immediately once the user specifies them.',
         ]
       : []),
+    ...(input.domains.has('transfer') ||
+    input.domains.has('stellar_rail') ||
+    input.domains.has('near_intents') ||
+    input.domains.has('deepbook_trade')
+      ? [
+          '- Insufficient Vault Balance Fallback: If an internal vault transfer, swap, or cross-chain bridge fails due to insufficient vault funds, state the shortfall clearly (use "or" for alternative funding tokens like USDC or SUI, NEVER "and") and suggest funding directly from an external wallet using the deposit address & QR code shown below (or bridging from another chain / ₦ Naira).',
+        ]
+      : []),
     ...(input.domains.has('naira_onramp')
       ? [
           '- Naira Onramp Specialist (Linq): ALWAYS call naira_onramp_create IMMEDIATELY with whatever unit the user gave — pass amountCrypto+asset for "1 USDC"/"10 XLM", amountUsd for "$5"/"5 dollars", or amountNgn for "₦10,000"/"5k naira" — along with destinationChain="sui"|"stellar" (or recipient="@username"). NEVER ask the user to convert USDC/XLM/USD into Naira and NEVER ask "how much Naira would you like to deposit?" when they already specified a USDC, XLM, or USD amount: Linq automatically calculates the exact ₦ Naira cost and immediately returns the live one-time NUBAN virtual bank account! Only ask if NO amount in ANY unit was given. Use naira_onramp_quote only for rate-only questions and naira_onramp_status for live deposit status. Always read back the calculated ₦ amount, bank name, 10-digit NUBAN account number, account name, recipient/destination vault, and expiry verbatim. Only ask for NIN if the tool returns kycRequired=true.',

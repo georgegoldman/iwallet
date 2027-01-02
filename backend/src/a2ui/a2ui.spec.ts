@@ -10,8 +10,11 @@ import {
   buildNftDropCardA2UISurface,
   buildNftMarketplaceBrowserA2UISurface,
   buildNftStudioA2UISurface,
+  buildVaultFundingA2UISurface,
+  detectVaultFundingOfferFromSteps,
 } from './a2ui-surfaces.builder.js';
 import { mapA2UIActionToMcpTool } from './a2ui-action.executor.js';
+import { classifyMcpError } from '../mcp/tools/envelope.js';
 
 describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces', () => {
   it('builds valid A2UI v1.0 surfaces for both NFT minting and collection launching', () => {
@@ -520,5 +523,169 @@ describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces',
     });
     assert.ok(inspectEnv);
     assert.equal(mapA2UIActionToMcpTool(inspectEnv), null);
+  });
+
+  it('builds & validates VaultFundingCard and detects external-funding fallbacks on bridge/vault shortfalls', () => {
+    const suiAddr = '0x' + 'ab'.repeat(32);
+    const stellarVault = 'C' + 'A'.repeat(55);
+    const stellarClassic = 'G' + 'B'.repeat(55);
+
+    const fundingSurface = buildVaultFundingA2UISurface({
+      reason: 'insufficient_balance',
+      primaryChain: 'stellar',
+      requestedAsset: 'USDC',
+      requestedAmount: '1',
+      shortfallNote: 'Sui vault needs ~0.72 USDC or ~1.39 SUI to bridge.',
+      sui: {
+        address: suiAddr,
+        suinsName: 'georgegoldman.iwallet.sui',
+        network: 'mainnet',
+        networkLabel: 'Sui Mainnet',
+      },
+      stellar: {
+        vaultAddress: stellarVault,
+        classicAddress: stellarClassic,
+        network: 'mainnet',
+        networkLabel: 'Stellar Mainnet',
+      },
+    });
+    const validated = validateA2UISurface(fundingSurface);
+    assert.ok(validated);
+    assert.equal(validated.presentation, 'inline');
+    assert.equal(validated.components[0]?.component, 'iwallet:VaultFundingCard');
+    assert.equal((validated.components[0]?.props?.funding as any)?.primaryChain, 'stellar');
+    assert.equal((validated.components[0]?.props?.funding as any)?.stellar?.vaultAddress, stellarVault);
+    assert.equal((validated.components[0]?.props?.funding as any)?.sui?.suinsName, 'georgegoldman.iwallet.sui');
+
+    // Exact shortfall scenario: "i want to send 1 usdc to my stellar vault" when Sui vault lacks funds
+    const bridgeShortfallErr =
+      'Could not auto-bridge 0.72 USDC from your Sui Mainnet vault via NEAR Intents (needs either USDC: needs ~0.72 USDC (have 0.0000) or SUI: needs ~1.39 SUI (have 0.0000)).';
+    assert.equal(classifyMcpError(bridgeShortfallErr).code, 'INSUFFICIENT_IWALLET_BALANCE');
+    assert.equal(classifyMcpError('InsufficientGas').code, 'GAS_STATION_UNAVAILABLE');
+    assert.equal(classifyMcpError('Below the minimum bridge amount').code, 'VALIDATION_ERROR');
+
+    const detectedStellar = detectVaultFundingOfferFromSteps({
+      steps: [
+        {
+          tool: 'near_intents_prepare_swap',
+          args: {
+            originAsset: 'USDC',
+            originChain: 'sui',
+            destinationAsset: 'USDC',
+            destinationChain: 'stellar',
+            amount: 1,
+          },
+          result: JSON.stringify({
+            ok: false,
+            errorCode: 'INSUFFICIENT_IWALLET_BALANCE',
+            error: bridgeShortfallErr,
+            tool: 'near_intents_prepare_swap',
+            server: 'wallet-kiosk-launch',
+          }),
+        },
+      ],
+      userInput: 'i want to send 1 usdc to my stellar vault',
+      reply: 'Insufficient funds in your Sui vault.',
+      hasPendingOrCompletedExecution: false,
+    });
+    assert.ok(detectedStellar);
+    assert.equal(detectedStellar.reason, 'insufficient_balance');
+    assert.equal(detectedStellar.primaryChain, 'stellar');
+    assert.equal(detectedStellar.requestedAsset, 'USDC');
+    assert.equal(detectedStellar.requestedAmount, '1');
+
+    // Sui transfer shortfall -> defaults to Sui vault
+    const detectedSui = detectVaultFundingOfferFromSteps({
+      steps: [
+        {
+          tool: 'send_asset',
+          args: { asset: 'SUI', amount: 5, recipientAddress: '@david' },
+          result: 'Error sending asset: INSUFFICIENT_IWALLET_BALANCE: Your Sui vault has 0.1 SUI.',
+        },
+      ],
+      userInput: 'send 5 sui to @david',
+      reply: 'Your Sui vault has 0.1 SUI.',
+      hasPendingOrCompletedExecution: false,
+    });
+    assert.ok(detectedSui);
+    assert.equal(detectedSui.primaryChain, 'sui');
+    assert.equal(detectedSui.requestedAsset, 'SUI');
+    assert.equal(detectedSui.requestedAmount, '5');
+
+    // Explicit deposit request -> triggers deposit_request card
+    const detectedDeposit = detectVaultFundingOfferFromSteps({
+      steps: [
+        {
+          tool: 'request_deposit_to_iwallet',
+          args: { asset: 'USDC', amount: 10 },
+          result: JSON.stringify({
+            status: 'ready_for_deposit',
+            asset: 'USDC',
+            amount: '10',
+            identityId: suiAddr,
+            suinsName: 'georgegoldman.iwallet.sui',
+          }),
+        },
+      ],
+      userInput: 'how do I deposit 10 usdc into my wallet?',
+      reply: 'You can deposit USDC into your iWallet.',
+      hasPendingOrCompletedExecution: false,
+    });
+    assert.ok(detectedDeposit);
+    assert.equal(detectedDeposit.reason, 'deposit_request');
+    assert.equal(detectedDeposit.suiAddressHint, suiAddr);
+
+    // Must NOT trigger on policy budget errors, gas station errors, or plain balance queries
+    const budgetSkip = detectVaultFundingOfferFromSteps({
+      steps: [
+        {
+          tool: 'send_asset',
+          args: { asset: 'USDC', amount: 100 },
+          result: JSON.stringify({
+            ok: false,
+            errorCode: 'EXCEEDS_POLICY_BUDGET',
+            error: 'EXCEEDS_POLICY_BUDGET: exceeds spending cap',
+            tool: 'send_asset',
+            server: 'wallet-kiosk-launch',
+          }),
+        },
+      ],
+      userInput: 'send 100 usdc to @david',
+      reply: 'Exceeds spending limit.',
+      hasPendingOrCompletedExecution: false,
+    });
+    assert.equal(budgetSkip, null);
+
+    const balanceQuerySkip = detectVaultFundingOfferFromSteps({
+      steps: [],
+      userInput: 'what is my balance?',
+      reply: 'Your Sui vault currently has 0 USDC.',
+      hasPendingOrCompletedExecution: false,
+      isDirectBalanceQuery: true,
+    });
+    assert.equal(balanceQuerySkip, null);
+
+    // Deterministic A2UI actions for Naira onramp & Sui balance sync
+    const nairaEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: validated.surfaceId,
+      actionName: 'wallet.fund_with_naira',
+      context: { destinationChain: 'stellar', asset: 'USDC', amountCrypto: 2 },
+    });
+    assert.ok(nairaEnv);
+    const mappedNaira = mapA2UIActionToMcpTool(nairaEnv);
+    assert.equal(mappedNaira?.toolName, 'naira_onramp_create');
+    assert.deepEqual(mappedNaira?.toolArgs, {
+      destinationChain: 'stellar',
+      asset: 'USDC',
+      amountCrypto: 2,
+    });
+
+    const stageEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: validated.surfaceId,
+      actionName: 'wallet.stage_received_assets',
+      context: {},
+    });
+    assert.ok(stageEnv);
+    assert.equal(mapA2UIActionToMcpTool(stageEnv)?.toolName, 'stage_received_assets');
   });
 });

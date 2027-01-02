@@ -66,7 +66,11 @@ export function classifyMcpError(error: unknown): {
   ) {
     return { code: 'GAS_STATION_UNAVAILABLE', message, retryable: false };
   }
-  if (/INSUFFICIENT_IWALLET_BALANCE|INSUFFICIENT_SUI_BALANCE|INSUFFICIENT_STELLAR_BALANCE|insufficient|currently\s+has\s+0\b|holds\s+[\d.]+\s+[A-Z]{2,10},\s+which\s+is\s+below/i.test(message)) {
+  if (
+    /INSUFFICIENT_IWALLET_BALANCE|INSUFFICIENT_SUI_BALANCE|INSUFFICIENT_STELLAR_BALANCE|insufficient|currently\s+has\s+0\b|has\s+0\s+[A-Z]{2,10}\b|does\s+not\s+hold\s+enough|not\s+enough\s+to\s+pull|holds\s+[\d.]+\s+[A-Z]{2,10},\s+which\s+is\s+(?:below|less\s+than)|needs\s+~?[\d.]+\s+[A-Z]{2,10}\s*\(have\s+[\d.]+/i.test(
+      message
+    )
+  ) {
     return { code: 'INSUFFICIENT_IWALLET_BALANCE', message, retryable: false };
   }
   if (/EXCEEDS_POLICY_BUDGET|spending cap/i.test(message)) {

@@ -390,6 +390,27 @@ export interface A2UIAutopilotCockpitSnapshotClient {
   disclaimer: string;
 }
 
+export interface A2UIVaultFundingCardDataClient {
+  kind: 'vault_funding_card';
+  reason: 'insufficient_balance' | 'deposit_request';
+  primaryChain: 'sui' | 'stellar';
+  requestedAsset?: string | null;
+  requestedAmount?: string | null;
+  shortfallNote?: string | null;
+  sui?: {
+    address: string;
+    suinsName?: string | null;
+    network: 'mainnet' | 'testnet' | 'devnet';
+    networkLabel: string;
+  } | null;
+  stellar?: {
+    vaultAddress?: string | null;
+    classicAddress?: string | null;
+    network: 'mainnet' | 'testnet';
+    networkLabel: string;
+  } | null;
+}
+
 export interface A2UISurfaceEnvelopeClient {
   version: '1.0';
   kind: 'a2ui_surface';

@@ -1,4 +1,9 @@
 import type { AutopilotCockpitSnapshot } from '../autopilot/autopilot.types.js';
+import type { ToolExecutionStep } from '../agent/receipts.js';
+import {
+  isSuccessfulToolJsonResult,
+  unwrapUserActionableToolError,
+} from '../agent/user-error-sanitizer.js';
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import {
   getDefaultMintAccessForTemplate,
@@ -1279,4 +1284,336 @@ export function buildPerpsTradeBoardA2UISurface(
       chain: String(board.chain || 'all'),
     },
   };
+}
+
+export interface A2UIVaultFundingCardInput {
+  reason: 'insufficient_balance' | 'deposit_request';
+  primaryChain: 'sui' | 'stellar';
+  requestedAsset?: string | null;
+  requestedAmount?: string | null;
+  shortfallNote?: string | null;
+  sui?: {
+    address: string;
+    suinsName?: string | null;
+    network: 'mainnet' | 'testnet' | 'devnet';
+    networkLabel: string;
+  } | null;
+  stellar?: {
+    vaultAddress?: string | null;
+    classicAddress?: string | null;
+    network: 'mainnet' | 'testnet';
+    networkLabel: string;
+  } | null;
+}
+
+/**
+ * Deterministic inline A2UI v1.0 External Wallet Funding Card (`iwallet:VaultFundingCard`).
+ * Surfaces scannable QR codes + copyable vault deposit addresses (Sui & Stellar), live NEAR Intents
+ * 1Click external-chain deposits (Base, ETH, SOL, BNB, Polygon, BTC, etc.), and 1-tap ₦ Naira NUBAN
+ * funding whenever an internal vault transfer/bridge hits insufficient balance or the user asks to deposit.
+ */
+export function buildVaultFundingA2UISurface(
+  input: A2UIVaultFundingCardInput
+): A2UISurfaceEnvelope {
+  const surfaceId = `a2ui-vault-funding-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const primaryChain: 'sui' | 'stellar' =
+    input.primaryChain === 'stellar' &&
+    (input.stellar?.vaultAddress || input.stellar?.classicAddress)
+      ? 'stellar'
+      : input.sui?.address
+        ? 'sui'
+        : input.primaryChain;
+  const cleanAsset = input.requestedAsset
+    ? String(input.requestedAsset).trim().toUpperCase().slice(0, 16)
+    : null;
+  const cleanAmount = input.requestedAmount
+    ? String(input.requestedAmount).trim().slice(0, 24)
+    : null;
+  const funding = {
+    kind: 'vault_funding_card' as const,
+    reason: input.reason,
+    primaryChain,
+    ...(cleanAsset ? { requestedAsset: cleanAsset } : {}),
+    ...(cleanAmount ? { requestedAmount: cleanAmount } : {}),
+    ...(input.shortfallNote ? { shortfallNote: String(input.shortfallNote).trim().slice(0, 260) } : {}),
+    ...(input.sui?.address
+      ? {
+          sui: {
+            address: String(input.sui.address).trim(),
+            ...(input.sui.suinsName ? { suinsName: String(input.sui.suinsName).trim() } : {}),
+            network: input.sui.network,
+            networkLabel: String(input.sui.networkLabel || 'Sui Mainnet').trim(),
+          },
+        }
+      : {}),
+    ...(input.stellar?.vaultAddress || input.stellar?.classicAddress
+      ? {
+          stellar: {
+            ...(input.stellar.vaultAddress
+              ? { vaultAddress: String(input.stellar.vaultAddress).trim() }
+              : {}),
+            ...(input.stellar.classicAddress
+              ? { classicAddress: String(input.stellar.classicAddress).trim() }
+              : {}),
+            network: input.stellar.network,
+            networkLabel: String(input.stellar.networkLabel || 'Stellar Mainnet').trim(),
+          },
+        }
+      : {}),
+  };
+
+  const targetLabel = primaryChain === 'stellar' ? 'Stellar Vault' : 'Sui Vault';
+  const title =
+    input.reason === 'insufficient_balance'
+      ? `Fund Your ${targetLabel} from an External Wallet`
+      : `Receive Funds into Your ${targetLabel}`;
+  const subtitle =
+    cleanAmount && cleanAsset
+      ? `Needed: ${cleanAmount} ${cleanAsset} · Scan QR, copy address, or bridge from another chain`
+      : 'Scan QR, copy your vault address, bridge from another chain, or deposit with ₦ Naira';
+
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'vault-funding-card',
+      component: 'iwallet:VaultFundingCard',
+      props: {
+        funding,
+      },
+    },
+  ];
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title,
+    subtitle,
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'vault-funding-card',
+    components,
+    dataModel: {
+      primaryChain,
+      ...(cleanAsset ? { requestedAsset: cleanAsset } : {}),
+      ...(cleanAmount ? { requestedAmount: cleanAmount } : {}),
+    },
+  };
+}
+
+export interface DetectedVaultFundingOffer {
+  reason: 'insufficient_balance' | 'deposit_request';
+  primaryChain: 'sui' | 'stellar';
+  requestedAsset: string | null;
+  requestedAmount: string | null;
+  shortfallNote: string | null;
+  suiAddressHint?: string | null;
+  suiSuinsHint?: string | null;
+}
+
+const VAULT_SHORTFALL_TEXT_RE =
+  /\b(?:insufficient\s+(?:funds?|balance|sui|usdc|xlm)|not\s+enough\s+(?:funds?|balance|usdc|sui|xlm)|doesn'?t\s+have\s+enough|does\s+not\s+hold\s+enough|does\s+not\s+have\s+enough|don'?t\s+have\s+enough|do\s+not\s+have\s+enough|currently\s+has\s+0\b|has\s+0\s+[a-z]{2,10}\b|not\s+enough\s+to\s+pull|holds\s+[\d.]+\s+[a-z]{2,10},\s+which\s+is\s+(?:below|less\s+than)|needs\s+~?[\d.]+\s+[a-z]{2,10}\s*\(have\s+[\d.]+)/i;
+
+const ACTIONABLE_FUND_INTENT_RE =
+  /\b(?:send|transfer|pay|tip|wire|bridge|swap|convert|buy|bet|stake|fund|deposit|top\s*up|add\s+funds)\b/i;
+
+function normalizeFundingSymbol(raw: unknown): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^0x0*2::sui::SUI$/i.test(s)) return 'SUI';
+  if (/::usdc::USDC$/i.test(s)) return 'USDC';
+  if (/^[A-Za-z0-9$]{2,12}$/.test(s)) return s.replace(/^\$/, '').toUpperCase();
+  return null;
+}
+
+function normalizeFundingAmount(raw: unknown): string | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(String(raw).replace(/,/g, '').trim());
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Number(n.toFixed(6)).toString();
+}
+
+function inferPrimaryVaultChain(
+  step: ToolExecutionStep | null,
+  userInput: string,
+  detailText: string
+): 'sui' | 'stellar' {
+  const args = step?.args || {};
+  const destChain = String(args.destinationChain || '').trim().toLowerCase();
+  const originChain = String(args.originChain || '').trim().toLowerCase();
+  const tool = String(step?.tool || '').toLowerCase();
+
+  if (destChain === 'stellar') return 'stellar';
+  if (destChain === 'sui') return 'sui';
+  if (tool === 'stellar_prepare_zk_transfer') return 'stellar';
+  if (
+    /\b(?:to|into|in|fund|deposit(?:\s+into)?)\s+(?:my\s+)?stellar(?:\s+(?:vault|wallet|account))?\b/i.test(
+      userInput
+    )
+  ) {
+    return 'stellar';
+  }
+  if (
+    /\b(?:to|into|in|fund|deposit(?:\s+into)?)\s+(?:my\s+)?sui(?:\s+(?:vault|wallet|account))?\b/i.test(
+      userInput
+    )
+  ) {
+    return 'sui';
+  }
+  if (
+    /\b(?:bridge|fund)\b[\s\S]{0,60}\bstellar\b/i.test(detailText) &&
+    !/\bfrom\s+your\s+stellar\b/i.test(detailText)
+  ) {
+    return 'stellar';
+  }
+  if (originChain === 'stellar' && !destChain) return 'stellar';
+  if (/\b(?:stellar|xlm|lumens?)\b/i.test(userInput) && !/\b(?:sui\s+vault|to\s+sui|into\s+sui)\b/i.test(userInput)) {
+    return 'stellar';
+  }
+  return 'sui';
+}
+
+/**
+ * Pure detector inspecting a turn's executed tool steps and final reply to decide whether an
+ * inline External Wallet Funding Card (`iwallet:VaultFundingCard`) should be attached.
+ *
+ * Triggers on:
+ * 1. Explicit `request_deposit_to_iwallet` (`status === 'ready_for_deposit'`).
+ * 2. Any insufficient-balance / cross-chain vault bridge shortfall failure.
+ * 3. Reply-level insufficient-funds fallback on actionable transfer/bridge/swap/fund turns.
+ */
+export function detectVaultFundingOfferFromSteps(params: {
+  steps: ReadonlyArray<ToolExecutionStep>;
+  userInput: string;
+  reply: string;
+  hasPendingOrCompletedExecution: boolean;
+  isDirectBalanceQuery?: boolean;
+}): DetectedVaultFundingOffer | null {
+  const { steps, userInput, reply, hasPendingOrCompletedExecution, isDirectBalanceQuery } = params;
+
+  // 1. Explicit deposit request always gets the interactive QR + copyable address card
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i]!;
+    if (step.tool !== 'request_deposit_to_iwallet') continue;
+    try {
+      const parsed = JSON.parse(step.result);
+      if (parsed?.status === 'ready_for_deposit') {
+        const primaryChain = inferPrimaryVaultChain(step, userInput, '');
+        return {
+          reason: 'deposit_request',
+          primaryChain,
+          requestedAsset: normalizeFundingSymbol(parsed.asset || step.args?.asset) || (primaryChain === 'stellar' ? 'USDC' : 'SUI'),
+          requestedAmount: normalizeFundingAmount(parsed.amount ?? step.args?.amount),
+          shortfallNote: null,
+          suiAddressHint: typeof parsed.identityId === 'string' ? parsed.identityId : null,
+          suiSuinsHint: typeof parsed.suinsName === 'string' ? parsed.suinsName : null,
+        };
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  }
+
+  if (hasPendingOrCompletedExecution) return null;
+
+  // 2. Tool-level insufficient balance / vault-to-vault bridge shortfall failure
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i]!;
+    const raw = String(step.result || '').trim();
+    if (!raw) continue;
+
+    let parsedObj: Record<string, any> | null = null;
+    if (raw.startsWith('{') && raw.endsWith('}')) {
+      try {
+        const p = JSON.parse(raw);
+        if (p && typeof p === 'object' && !Array.isArray(p)) {
+          parsedObj = p as Record<string, any>;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const explicitFlag = parsedObj?.insufficientBalance === true;
+    if (!explicitFlag && isSuccessfulToolJsonResult(raw)) continue;
+
+    const unwrapped = unwrapUserActionableToolError(step);
+    if (
+      unwrapped.isInternal ||
+      unwrapped.isBudgetExceeded ||
+      unwrapped.errorCode === 'GAS_STATION_UNAVAILABLE' ||
+      unwrapped.errorCode === 'EXCEEDS_POLICY_BUDGET' ||
+      unwrapped.errorCode === 'POLICY_EXPIRED'
+    ) {
+      continue;
+    }
+
+    const diagnosticText = String(unwrapped.reply || parsedObj?.message || parsedObj?.error || raw);
+    const isInsufficient =
+      explicitFlag ||
+      unwrapped.errorCode === 'INSUFFICIENT_IWALLET_BALANCE' ||
+      VAULT_SHORTFALL_TEXT_RE.test(diagnosticText);
+
+    if (!isInsufficient) continue;
+
+    const primaryChain = inferPrimaryVaultChain(step, userInput, diagnosticText);
+    const args = step.args || {};
+    const destChain = String(args.destinationChain || '').trim().toLowerCase();
+    const assetCandidate =
+      (destChain === primaryChain ? args.destinationAsset : null) ||
+      args.asset ||
+      args.destinationAsset ||
+      args.fromAsset ||
+      args.originAsset ||
+      args.sourceAsset ||
+      args.fundingAsset ||
+      args.token;
+    let requestedAsset = normalizeFundingSymbol(assetCandidate);
+    let requestedAmount = normalizeFundingAmount(
+      args.amount ?? args.amountCrypto ?? args.amountUsd ?? args.fundingAmountSui
+    );
+
+    if (!requestedAsset || !requestedAmount) {
+      const m =
+        diagnosticText.match(/(?:needs?\s+~?|pull\s+|below\s+(?:the\s+)?|less\s+than\s+|bridge\s+|fund\s+)([\d.]+)\s+([A-Z]{2,10})\b/i) ||
+        userInput.match(/\b([\d.]+)\s+(usdc|usdt|sui|xlm|sol|eth|btc|deep|wal|lofi)\b/i);
+      if (m) {
+        if (!requestedAmount) requestedAmount = normalizeFundingAmount(m[1]);
+        if (!requestedAsset) requestedAsset = normalizeFundingSymbol(m[2]);
+      }
+    }
+
+    return {
+      reason: 'insufficient_balance',
+      primaryChain,
+      requestedAsset: requestedAsset || (primaryChain === 'stellar' ? 'USDC' : 'SUI'),
+      requestedAmount,
+      shortfallNote:
+        unwrapped.reply && unwrapped.reply.length <= 260
+          ? unwrapped.reply
+          : diagnosticText.slice(0, 260),
+    };
+  }
+
+  // 3. Reply-level fallback when the model inspected balances and reported insufficient funds directly
+  if (
+    !isDirectBalanceQuery &&
+    ACTIONABLE_FUND_INTENT_RE.test(userInput) &&
+    VAULT_SHORTFALL_TEXT_RE.test(reply) &&
+    !/\b(?:spending\s+(?:limit|cap|budget)|policy\s+expired)\b/i.test(reply)
+  ) {
+    const primaryChain = inferPrimaryVaultChain(null, userInput, reply);
+    const m =
+      userInput.match(/\b([\d.]+)\s+(usdc|usdt|sui|xlm|sol|eth|btc|deep|wal|lofi)\b/i) ||
+      reply.match(/(?:need(?:s)?\s+(?:about\s+|~)?|required?\s+)([\d.]+)\s+(usdc|usdt|sui|xlm|sol|eth|btc|deep|wal|lofi)\b/i);
+    return {
+      reason: 'insufficient_balance',
+      primaryChain,
+      requestedAsset: m ? normalizeFundingSymbol(m[2]) : primaryChain === 'stellar' ? 'USDC' : 'SUI',
+      requestedAmount: m ? normalizeFundingAmount(m[1]) : null,
+      shortfallNote: reply.slice(0, 260),
+    };
+  }
+
+  return null;
 }

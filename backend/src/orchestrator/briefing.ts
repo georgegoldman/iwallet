@@ -849,7 +849,9 @@ export function buildStateGatedBrief(input: BriefInput): BriefOutput {
       const msg = sanitizeForSpeech(input.errorMessage || cleanRaw || 'Something went wrong.');
       return {
         spokenBrief: msg.startsWith('I ran into') ? msg : `I ran into an issue: ${msg}`,
-        instruction: 'Explain the issue briefly and clearly in one sentence without hex hashes.',
+        instruction: input.hasInteractiveUi
+          ? 'Explain the shortfall briefly in one sentence and let the user know they can fund their vault directly from an external wallet using the address, QR code, or cross-chain card shown on screen.'
+          : 'Explain the issue briefly and clearly in one sentence without hex hashes.',
       };
     }
   }

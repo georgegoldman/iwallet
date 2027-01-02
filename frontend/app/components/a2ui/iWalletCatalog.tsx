@@ -14,6 +14,7 @@ import PredictionMarketBoardCard, {
 import PerpsTradeBoardCard, {
   type PerpsTradeBoardData,
 } from '../PerpsTradeBoardCard';
+import VaultFundingCard from '../VaultFundingCard';
 import {
   ChatChartRenderer,
   isValidChatChartSpec,
@@ -37,6 +38,7 @@ import {
   type A2UINftMarketplaceCollectionItemClient,
   type A2UINftMarketplaceListingItemClient,
   type A2UITradePlanCardPropsClient,
+  type A2UIVaultFundingCardDataClient,
 } from '../../lib/a2ui';
 import { backendFetch } from '../../lib/backendFetch';
 import { getBackendBaseUrl } from '../../lib/googleAuth';
@@ -813,6 +815,19 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
       <PerpsTradeBoardCard
         board={board}
         isMobile={ctx.isMobile}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
+  },
+
+  'iwallet:VaultFundingCard': (props, _children, ctx) => {
+    const funding = props.funding as A2UIVaultFundingCardDataClient | undefined;
+    if (!funding || funding.kind !== 'vault_funding_card') return null;
+    return (
+      <VaultFundingCard
+        funding={funding}
+        isMobile={ctx.isMobile}
+        busyAction={ctx.busyAction}
         onDispatchAction={ctx.onDispatchAction}
       />
     );

@@ -11069,7 +11069,10 @@ export default function TransactStudio({
           setAiState(restoredIdleOrLiveState());
         }
 
-        if (data.pendingDeposit && effectiveUserAddress) {
+        const hasInlineVaultFundingCard = a2uiSurfaces.some((s) =>
+          s.components?.some((c) => c.component === 'iwallet:VaultFundingCard')
+        );
+        if (data.pendingDeposit && effectiveUserAddress && !hasInlineVaultFundingCard) {
           await executeAmbientDepositToIWallet(
             String(data.pendingDeposit.asset || 'SUI'),
             String(data.pendingDeposit.amount || '0.1')
@@ -12161,7 +12164,10 @@ export default function TransactStudio({
         }, 450);
       }
 
-      if (payload.pendingDeposit && effectiveUserAddress) {
+      const hasInlineVaultFundingCard = a2uiSurfaces.some((s) =>
+        s.components?.some((c) => c.component === 'iwallet:VaultFundingCard')
+      );
+      if (payload.pendingDeposit && effectiveUserAddress && !hasInlineVaultFundingCard) {
         void executeAmbientDepositToIWallet(
           String(payload.pendingDeposit.asset || 'SUI'),
           String(payload.pendingDeposit.amount || '0.1')

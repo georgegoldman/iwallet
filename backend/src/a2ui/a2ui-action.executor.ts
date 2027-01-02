@@ -15,7 +15,9 @@ export interface MappedMcpToolCall {
     | 'run_autopilot_scan'
     | 'pause_autopilot_to_yield'
     | 'recall_autopilot_session'
-    | 'place_polymarket_bet';
+    | 'place_polymarket_bet'
+    | 'naira_onramp_create'
+    | 'stage_received_assets';
   toolArgs: Record<string, unknown>;
   userSummary: string;
 }
@@ -456,6 +458,37 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
           ...(polygonAddress ? { polygonAddress } : {}),
         },
         userSummary: `Place $${amountUsd} ${outcome} bet on "${marketRef}"`,
+      };
+    }
+
+    case 'wallet.fund_with_naira': {
+      const rawChain = asTrimmedString(form.destinationChain || ctx.destinationChain || 'sui', 16).toLowerCase();
+      const destinationChain: 'sui' | 'stellar' = rawChain === 'stellar' ? 'stellar' : 'sui';
+      const rawAsset = asTrimmedString(form.asset || ctx.asset || 'USDC', 16).toUpperCase();
+      const asset = destinationChain === 'stellar' && rawAsset === 'XLM' ? 'XLM' : 'USDC';
+      const rawAmount = Number(form.amountCrypto ?? ctx.amountCrypto ?? form.amount ?? ctx.amount);
+      const amountCrypto =
+        Number.isFinite(rawAmount) && rawAmount > 0
+          ? Math.max(0.5, Math.min(100_000, Number(rawAmount.toFixed(4))))
+          : asset === 'XLM'
+            ? 10
+            : 2;
+      return {
+        toolName: 'naira_onramp_create',
+        toolArgs: {
+          destinationChain,
+          asset,
+          amountCrypto,
+        },
+        userSummary: `Fund my ${destinationChain === 'stellar' ? 'Stellar' : 'Sui'} vault with ${amountCrypto} ${asset} via ₦ Naira bank transfer`,
+      };
+    }
+
+    case 'wallet.stage_received_assets': {
+      return {
+        toolName: 'stage_received_assets',
+        toolArgs: {},
+        userSummary: 'Sync and stage received coins into my Sui vault',
       };
     }
 

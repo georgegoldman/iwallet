@@ -3751,7 +3751,12 @@ export class NearIntentsService {
       }
 
       if (input.symbol === 'XLM' || !senderLandingG) {
-        const notes = [...stellarAltNotes, ...directShortfalls].filter(Boolean);
+        const altPart = stellarAltNotes.length > 0 ? stellarAltNotes.join('; ') : '';
+        const suiPart =
+          directShortfalls.length > 1
+            ? `Sui vault needs either ${directShortfalls.join(' or ')}`
+            : directShortfalls[0] || '';
+        const notes = [altPart, suiPart].filter(Boolean);
         return {
           kind: 'unavailable',
           reason: `Could not fund ${input.transferAmountUi} ${input.symbol} from your Stellar or Sui Mainnet vaults via NEAR Intents (${notes.join('; ')}).`,
@@ -4008,9 +4013,13 @@ export class NearIntentsService {
     }
 
     if (!chosenOrigin) {
+      const formattedNotes =
+        shortfallNotes.length > 1
+          ? `needs either ${shortfallNotes.join(' or ')}`
+          : shortfallNotes.join('; ');
       return {
         kind: 'unavailable',
-        reason: `Could not auto-bridge ${bridgeAmountOutUi} ${bridgeDestSymbol} from your Sui Mainnet vault via NEAR Intents (${shortfallNotes.join('; ')}).`,
+        reason: `Could not auto-bridge ${bridgeAmountOutUi} ${bridgeDestSymbol} from your Sui Mainnet vault via NEAR Intents (${formattedNotes}).`,
       };
     }
 
@@ -4446,9 +4455,13 @@ export class NearIntentsService {
     }
 
     if (!chosenOrigin) {
+      const formattedNotes =
+        shortfallNotes.length > 1
+          ? `needs either ${shortfallNotes.join(' or ')}`
+          : shortfallNotes.join('; ');
       return {
         kind: 'unavailable',
-        reason: `Could not auto-bridge ${bridgeAmountOutUi} ${bridgedSuiSymbol} from your Stellar Mainnet funds via NEAR Intents (${shortfallNotes.join('; ')}).`,
+        reason: `Could not auto-bridge ${bridgeAmountOutUi} ${bridgedSuiSymbol} from your Stellar Mainnet funds via NEAR Intents (${formattedNotes}).`,
       };
     }
 

@@ -96,6 +96,8 @@ import {
   buildNftMarketplaceBrowserA2UISurface,
   buildNftStudioA2UISurface,
   buildTradePlanA2UISurface,
+  buildVaultFundingA2UISurface,
+  detectVaultFundingOfferFromSteps,
   type A2UINftCollectionChoiceItem,
   type A2UINftMarketplaceCollectionItem,
   type A2UINftMarketplaceListingItem,
@@ -136,7 +138,18 @@ import {
   type TurnDomain,
 } from './context-engine.js';
 import { lookupCrossChainBindingForUser } from '../cross-chain/cross-chain-directory.js';
-import { resolveBoundStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
+import {
+  deriveStellarVaultContractId,
+  resolveBoundStellarDeviceOwnerForUser,
+  resolveBoundStellarOwnerForUser,
+} from '../stellar/stellar-vault.service.js';
+import {
+  getStellarEnvironmentConfig,
+  getStellarNetwork,
+  getSuiNetwork,
+  isValidStellarAccountId,
+  isValidStellarContractId,
+} from '../utils/constants.js';
 import {
   OutOfScopeToolError,
   assertToolAllowed,
@@ -2265,6 +2278,176 @@ export class AgentService {
         attachedPerpsBoard
       ) {
         break;
+      }
+    }
+
+    // Smart External Wallet Funding Fallback:
+    // Whenever an internal transfer, swap, or cross-chain bridge cannot execute due to insufficient
+    // vault funds (or when the user asks how to deposit), attach an inline A2UI VaultFundingCard
+    // with copyable Sui & Stellar addresses, scannable QR codes, live NEAR Intents external-chain
+    // deposit generation, and 1-tap ₦ Naira bank transfer.
+    const hasPendingOrCompletedExecution =
+      receipts.length > 0 ||
+      pendingZkIntents.length > 0 ||
+      Boolean(pendingStellarZkIntent) ||
+      Boolean(pendingNearIntentsSwap) ||
+      Boolean(pendingOwnerSend) ||
+      Boolean(pendingPolicyBudget) ||
+      Boolean(pendingTrustedRecipient) ||
+      Boolean(pendingConfirmation);
+
+    const cleanUserInput = String(params.userInput || '');
+    const fundingOffer = detectVaultFundingOfferFromSteps({
+      steps,
+      userInput: cleanUserInput,
+      reply,
+      hasPendingOrCompletedExecution,
+      isDirectBalanceQuery: isDirectWalletBalanceQuery(cleanUserInput),
+    });
+
+    if (fundingOffer) {
+      try {
+        const suiNet = getSuiNetwork();
+        const stellarNet = getStellarNetwork();
+        const suiNetworkLabel =
+          suiNet === 'mainnet' ? 'Sui Mainnet' : suiNet === 'devnet' ? 'Sui Devnet' : 'Sui Testnet';
+        const stellarNetworkLabel =
+          stellarNet === 'mainnet' ? 'Stellar Mainnet' : 'Stellar Testnet';
+
+        let suiAddress =
+          fundingOffer.suiAddressHint ||
+          (ctx.vaultId && /^0x[0-9a-fA-F]{16,64}$/.test(ctx.vaultId) ? ctx.vaultId : '') ||
+          (ctx.user.agentId && /^0x[0-9a-fA-F]{16,64}$/.test(ctx.user.agentId)
+            ? ctx.user.agentId
+            : '');
+        let suiSuinsName = fundingOffer.suiSuinsHint || null;
+
+        if (!suiAddress || !suiSuinsName) {
+          const agentRec = await findIWalletAgentStrict(
+            ctx.suiAddress || ctx.user.gmail || ''
+          ).catch(() => null);
+          if (!suiAddress && agentRec?.identity_id && /^0x[0-9a-fA-F]{16,64}$/.test(agentRec.identity_id)) {
+            suiAddress = agentRec.identity_id;
+          }
+          if (!suiSuinsName && agentRec?.suins_name) {
+            suiSuinsName = agentRec.suins_name;
+          }
+        }
+
+        const stellarKeys = [
+          ctx.user.gmail,
+          ctx.user.address,
+          ctx.user.agentId,
+          ctx.user.sub,
+          ctx.vaultId,
+          suiAddress,
+        ];
+        let stellarOwner = resolveBoundStellarOwnerForUser(stellarKeys);
+        let stellarClassicG = resolveBoundStellarDeviceOwnerForUser(stellarKeys);
+        let stellarVaultC: string | null = null;
+
+        if (!stellarOwner || !stellarClassicG) {
+          const d1Binding = await lookupCrossChainBindingForUser({
+            chain: 'stellar',
+            network: stellarNet,
+            keys: stellarKeys,
+          }).catch(() => null);
+          if (d1Binding?.owner_address) {
+            if (!stellarOwner) stellarOwner = d1Binding.owner_address;
+            if (!stellarClassicG && isValidStellarAccountId(d1Binding.owner_address)) {
+              stellarClassicG = d1Binding.owner_address;
+            }
+          }
+          if (d1Binding?.vault_address && isValidStellarContractId(d1Binding.vault_address)) {
+            stellarVaultC = d1Binding.vault_address;
+          }
+        }
+
+        if (!stellarClassicG && stellarOwner && isValidStellarContractId(stellarOwner)) {
+          try {
+            const { StellarPasskeyService } = await import(
+              '../stellar/stellar-passkey.service.js'
+            );
+            const pkStatus = await new StellarPasskeyService()
+              .getPasskeyAccountStatus(stellarOwner, stellarNet)
+              .catch(() => null);
+            if (
+              pkStatus?.recoveryAccountId &&
+              isValidStellarAccountId(pkStatus.recoveryAccountId)
+            ) {
+              stellarClassicG = pkStatus.recoveryAccountId;
+            }
+          } catch {
+            // non-fatal
+          }
+        }
+
+        if (!stellarVaultC && stellarOwner) {
+          const envCfg = getStellarEnvironmentConfig(stellarNet);
+          if (envCfg.configured && envCfg.factoryContractId && envCfg.networkPassphrase) {
+            try {
+              const derived = deriveStellarVaultContractId(
+                envCfg.factoryContractId,
+                stellarOwner,
+                envCfg.networkPassphrase
+              );
+              if (isValidStellarContractId(derived)) {
+                stellarVaultC = derived;
+              }
+            } catch {
+              // ignore derivation failure on malformed owner
+            }
+          }
+        }
+
+        if (suiAddress || stellarVaultC || stellarClassicG) {
+          const fundingSurface = buildVaultFundingA2UISurface({
+            reason: fundingOffer.reason,
+            primaryChain: fundingOffer.primaryChain,
+            requestedAsset: fundingOffer.requestedAsset,
+            requestedAmount: fundingOffer.requestedAmount,
+            shortfallNote: fundingOffer.shortfallNote,
+            ...(suiAddress
+              ? {
+                  sui: {
+                    address: suiAddress,
+                    suinsName: suiSuinsName,
+                    network: suiNet,
+                    networkLabel: suiNetworkLabel,
+                  },
+                }
+              : {}),
+            ...(stellarVaultC || stellarClassicG
+              ? {
+                  stellar: {
+                    vaultAddress: stellarVaultC,
+                    classicAddress: stellarClassicG,
+                    network: stellarNet,
+                    networkLabel: stellarNetworkLabel,
+                  },
+                }
+              : {}),
+          });
+          a2uiSurfaces.push(fundingSurface);
+
+          if (
+            fundingOffer.reason === 'insufficient_balance' &&
+            !/\b(?:external\s+wallet|qr\s*code|copy\s+(?:your\s+)?(?:vault\s+)?address|deposit\s+address\s+below|card\s+below|shown\s+below|below\s+to\s+fund)\b/i.test(
+              reply
+            )
+          ) {
+            const targetVaultLabel =
+              fundingOffer.primaryChain === 'stellar' && (stellarVaultC || stellarClassicG)
+                ? 'Stellar vault'
+                : 'Sui vault';
+            reply = `${reply.trim().replace(/\s*Please add more funds\.?$/i, '')} You can fund your ${targetVaultLabel} directly from an external wallet using the address and QR code below, or bridge in from another chain.`.trim();
+          }
+        }
+      } catch (fundErr) {
+        console.warn(
+          '[AgentService] Non-fatal error attaching VaultFundingCard:',
+          fundErr instanceof Error ? fundErr.message : String(fundErr)
+        );
       }
     }
 
