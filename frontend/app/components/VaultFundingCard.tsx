@@ -91,8 +91,8 @@ export default function VaultFundingCard({
 
   const [mode, setMode] = useState<'direct' | 'other_chain' | 'naira'>('direct');
   const [selectedVault, setSelectedVault] = useState<'sui' | 'stellar'>(initialVault);
-  const [stellarAddressKind, setStellarAddressKind] = useState<'vault' | 'classic'>(
-    hasStellarVault ? 'vault' : 'classic'
+  const [stellarAddressKind, setStellarAddressKind] = useState<'classic' | 'vault'>(
+    hasStellarClassic ? 'classic' : 'vault'
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -182,16 +182,16 @@ export default function VaultFundingCard({
 
   const activeDirectAddress = useMemo(() => {
     if (selectedVault === 'stellar') {
-      if (stellarAddressKind === 'classic' && hasStellarClassic) {
-        return funding.stellar?.classicAddress || '';
+      if (stellarAddressKind === 'vault' && hasStellarVault) {
+        return funding.stellar?.vaultAddress || '';
       }
-      return funding.stellar?.vaultAddress || funding.stellar?.classicAddress || '';
+      return funding.stellar?.classicAddress || funding.stellar?.vaultAddress || '';
     }
     return funding.sui?.address || '';
   }, [
     selectedVault,
     stellarAddressKind,
-    hasStellarClassic,
+    hasStellarVault,
     funding.stellar?.classicAddress,
     funding.stellar?.vaultAddress,
     funding.sui?.address,
@@ -471,8 +471,8 @@ export default function VaultFundingCard({
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {(
                 [
-                  { id: 'vault', label: 'Soroban Vault (C…)' },
                   { id: 'classic', label: 'Classic Account (G…)' },
+                  { id: 'vault', label: 'Soroban Vault (C…)' },
                 ] as const
               ).map((opt) => {
                 const active = stellarAddressKind === opt.id;
@@ -549,8 +549,8 @@ export default function VaultFundingCard({
                     ·{' '}
                     {selectedVault === 'stellar'
                       ? stellarAddressKind === 'classic'
-                        ? 'Works with all exchanges & wallets (XLM / USDC)'
-                        : 'Soroban ZK Vault (USDC / XLM · no trustline needed)'
+                        ? 'Works with LOBSTR, exchanges & all Stellar wallets (XLM / USDC)'
+                        : 'Soroban contract wallets only (e.g. Freighter · USDC / XLM)'
                       : 'SUI, USDC, or any Sui token'}
                   </span>
                 </div>

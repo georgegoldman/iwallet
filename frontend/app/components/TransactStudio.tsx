@@ -25626,7 +25626,11 @@ export default function TransactStudio({
             suiNetworkLabel={`Sui ${formatSuiNetworkLabel(chainNetworks.sui)}`}
             stellarDepositAddress={stellarVault.vaultContractId || null}
             stellarOwnerAddress={
-              stellarVault.ownerAddress || stellarVault.deviceOwner?.ownerAddress || null
+              (stellarVault.ownerAddress && /^G[A-Z2-7]{55}$/.test(stellarVault.ownerAddress)
+                ? stellarVault.ownerAddress
+                : stellarVault.deviceOwner?.ownerAddress) ||
+              stellarVault.ownerAddress ||
+              null
             }
             stellarNetworkLabel={`Stellar ${formatStellarNetworkLabel(
               chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'

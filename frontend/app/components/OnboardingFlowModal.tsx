@@ -463,11 +463,15 @@ export default function OnboardingFlowModal({
   const brandAccentBorder = 'var(--hig-tint-border)';
 
   const activeDepositComingSoon = depositChain === 'stellar' && stellarComingSoon;
+  const preferredStellarDepositAddr =
+    stellarOwnerAddress && /^G[A-Z2-7]{55}$/.test(stellarOwnerAddress)
+      ? stellarOwnerAddress
+      : stellarDepositAddress || stellarOwnerAddress || '';
   const activeDepositAddr =
     depositChain === 'sui'
       ? suiDepositAddress || ''
       : depositChain === 'stellar'
-        ? stellarDepositAddress || stellarOwnerAddress || ''
+        ? preferredStellarDepositAddr
         : '';
   const activeNetworkName =
     depositChain === 'sui'
